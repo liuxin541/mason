@@ -326,6 +326,107 @@
             text-align: center;
         }
 
+        /* ★ 房间监控弹窗 */
+        .monitor-modal {
+            position: fixed;
+            width: 360px;
+            background: #0a1628;
+            border: 2px solid #4488ff;
+            border-radius: 8px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.7), 0 0 20px rgba(68,136,255,0.25);
+            z-index: 1100;
+            display: none;
+            flex-direction: column;
+            overflow: hidden;
+            user-select: none;
+        }
+        .monitor-modal.active { display: flex; }
+        .monitor-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 12px;
+            background: linear-gradient(180deg, #1a2a4a, #0a1628);
+            border-bottom: 1px solid rgba(68,136,255,0.4);
+            cursor: move;
+        }
+        .monitor-title {
+            color: #88aaff;
+            font-size: 13px;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .monitor-title .rec-dot {
+            width: 8px; height: 8px;
+            background: #ff4444;
+            border-radius: 50%;
+            animation: rec-blink 1s infinite;
+        }
+        @keyframes rec-blink { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
+        .monitor-close {
+            background: none;
+            border: none;
+            color: #88aaff;
+            font-size: 16px;
+            cursor: pointer;
+            padding: 2px 6px;
+            border-radius: 3px;
+        }
+        .monitor-close:hover { background: rgba(255,68,68,0.2); color: #ff6666; }
+        .monitor-body {
+            position: relative;
+            background: #000;
+            padding: 4px;
+        }
+        #monitor-canvas {
+            display: block;
+            width: 100%;
+            height: 240px;
+            background: #111;
+            border-radius: 4px;
+        }
+        .monitor-overlay {
+            position: absolute;
+            top: 8px; left: 8px;
+            color: #0f0;
+            font-family: 'Courier New', monospace;
+            font-size: 10px;
+            text-shadow: 0 0 3px #000;
+            pointer-events: none;
+        }
+        .monitor-overlay .cam-label {
+            background: rgba(0,0,0,0.6);
+            padding: 2px 6px;
+            border-radius: 3px;
+            margin-bottom: 4px;
+            display: inline-block;
+        }
+        .monitor-footer {
+            display: flex;
+            justify-content: space-around;
+            padding: 6px 8px;
+            background: #0d1a30;
+            border-top: 1px solid rgba(68,136,255,0.2);
+            font-size: 11px;
+            color: #9ab;
+        }
+        .monitor-footer .stat { text-align: center; }
+        .monitor-footer .stat-val {
+            color: #fff;
+            font-weight: bold;
+            font-size: 13px;
+        }
+        #minimap.monitor-mode { cursor: crosshair; }
+        .room-highlight {
+            position: absolute;
+            pointer-events: none;
+            border: 2px dashed #00ff88;
+            background: rgba(0,255,136,0.08);
+            z-index: 5;
+        }
+
         /* ★ 悬停 tooltip */
         #minimap-tooltip {
             position: absolute;
@@ -481,6 +582,7 @@
                             <button id="btn-fit" title="自动适配视图">适配</button>
                             <button id="btn-focus" title="点击地图定位主视图">定位</button>
                             <button id="btn-zoom" title="全屏放大查看">🔍 放大</button>
+                            <button id="btn-monitor" title="监控模式：点击房间查看监控">📹 监控</button>
                         </div>
                     </div>
                     <!-- ★ 悬停信息 -->
@@ -527,6 +629,30 @@
             <span>💡 滚轮缩放 · 左键拖动平移 · 双击定位 3D 视图 · ESC 关闭</span>
         </div>
     </div>
+    <!-- ★ 房间监控弹窗 -->
+    <div id="monitor-modal" class="monitor-modal">
+        <div class="monitor-header" id="monitor-drag-handle">
+            <div class="monitor-title">
+                <span class="rec-dot"></span>
+                <span id="monitor-room-name">监控 - 房间 #1</span>
+            </div>
+            <button class="monitor-close" id="monitor-close-btn" title="关闭">✕</button>
+        </div>
+        <div class="monitor-body">
+            <canvas id="monitor-canvas" width="352" height="240"></canvas>
+            <div class="monitor-overlay">
+                <div class="cam-label" id="monitor-cam-label">CAM-01 | 天花板俯瞰</div>
+                <div id="monitor-time-label">--:--:--</div>
+            </div>
+        </div>
+        <div class="monitor-footer">
+            <div class="stat"><div>人员</div><div class="stat-val" id="monitor-persons">0</div></div>
+            <div class="stat"><div>温度</div><div class="stat-val" id="monitor-temp">--</div></div>
+            <div class="stat"><div>烟雾</div><div class="stat-val" id="monitor-smoke">--</div></div>
+            <div class="stat"><div>火源</div><div class="stat-val" id="monitor-fire">0</div></div>
+        </div>
+    </div>
+
     <div class="control-bar">
         <button id="startBtn" class="start-btn">▶ 启动/重置</button>
         <button id="pauseBtn" class="pause-btn">⏸ 暂停</button>
@@ -640,6 +766,16 @@
     let minimapHover = null;   // {x, y, z, type} 当前悬停的格子
     let minimapOptions = { grid: true, overlay: false, scale: true, focus: true };
     let thumbCanvases = [];    // 侧边缩略条 canvas 列表
+    // ★ 房间监控系统
+    let roomMonitorMode = false;
+    let detectedRooms = [];
+    let roomLabelGrid = null;
+    let activeMonitorRoom = null;
+    let monitorRenderer = null;
+    let monitorCanvasEl = null;
+    let monitorDragState = { dragging: false, offsetX: 0, offsetY: 0 };
+    let lastRoomGridKey = '';
+
 
     // ★ 性能优化状态：平面图节流重绘 + 粒子次级火源增量更新
     let lastPlanDrawTime = 0;      // 平面图（小地图/缩略条/放大弹窗）上次重绘时间
@@ -776,12 +912,260 @@
     let cameraFramed = false;
     let lastGridKey = null;  // 记录上次网格尺寸, 切换地图后自动重置相机
 
+
+    // ================================================================
+    // ★ 房间监控系统：房间识别 + 监控相机 + 渲染
+    // ================================================================
+
+    function detectRooms() {
+        if (!currentData || !currentData.obstacle) return;
+        const gridKey = currentData.width + 'x' + currentData.height + 'x' + currentData.depth + '_' + (currentData.stride || 1);
+        if (gridKey === lastRoomGridKey && detectedRooms.length > 0) return;
+        lastRoomGridKey = gridKey;
+        detectedRooms = [];
+        const depth = currentData.depth || 1;
+        const w = currentData.width || 1;
+        const h = currentData.height || 1;
+        roomLabelGrid = new Array(depth);
+        for (let z = 0; z < depth; z++) {
+            roomLabelGrid[z] = new Array(w);
+            for (let x = 0; x < w; x++) {
+                roomLabelGrid[z][x] = new Int32Array(h).fill(-1);
+            }
+        }
+        let roomIdCounter = 0;
+        for (let z = 0; z < depth; z++) {
+            const slice = currentData.obstacle[z];
+            if (!slice) continue;
+            const visited = new Uint8Array(w * h);
+            for (let sx = 0; sx < w; sx++) {
+                for (let sy = 0; sy < h; sy++) {
+                    if (visited[sx * h + sy]) continue;
+                    if (slice[sx] && slice[sx][sy] === 1) { visited[sx * h + sy] = 1; continue; }
+                    const cells = [];
+                    const queue = [[sx, sy]];
+                    visited[sx * h + sy] = 1;
+                    let minX = sx, maxX = sx, minY = sy, maxY = sy;
+                    while (queue.length > 0) {
+                        const cur = queue.pop();
+                        const cx = cur[0], cy = cur[1];
+                        cells.push([cx, cy]);
+                        if (cx < minX) minX = cx;
+                        if (cx > maxX) maxX = cx;
+                        if (cy < minY) minY = cy;
+                        if (cy > maxY) maxY = cy;
+                        roomLabelGrid[z][cx][cy] = roomIdCounter;
+                        const nbrs = [[cx+1,cy],[cx-1,cy],[cx,cy+1],[cx,cy-1]];
+                        for (let ni = 0; ni < 4; ni++) {
+                            const nx = nbrs[ni][0], ny = nbrs[ni][1];
+                            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                            if (visited[nx * h + ny]) continue;
+                            if (slice[nx] && slice[nx][ny] === 1) continue;
+                            visited[nx * h + ny] = 1;
+                            queue.push([nx, ny]);
+                        }
+                    }
+                    if (cells.length >= 4) {
+                        detectedRooms.push({
+                            id: roomIdCounter,
+                            z: z,
+                            minX: minX, maxX: maxX,
+                            minY: minY, maxY: maxY,
+                            cx: Math.floor((minX + maxX) / 2),
+                            cy: Math.floor((minY + maxY) / 2),
+                            width: maxX - minX + 1,
+                            height: maxY - minY + 1,
+                            area: cells.length,
+                            cells: cells,
+                            camera: null
+                        });
+                        roomIdCounter++;
+                    } else {
+                        for (let ci = 0; ci < cells.length; ci++) {
+                            roomLabelGrid[z][cells[ci][0]][cells[ci][1]] = -1;
+                        }
+                    }
+                }
+            }
+        }
+        addLog('房间监控: 检测到 ' + detectedRooms.length + ' 个房间区域', 'info');
+    }
+
+    function createRoomCamera(room) {
+        if (!room) return null;
+        if (room.camera) return room.camera;
+        const xMin = room.minX * dx;
+        const xMax = (room.maxX + 1) * dx;
+        const zMin = room.minY * dx;
+        const zMax = (room.maxY + 1) * dx;
+        const roomWidth = xMax - xMin;
+        const roomDepth = zMax - zMin;
+        const camX = (xMin + xMax) / 2;
+        const camZ = (zMin + zMax) / 2;
+        const floorHeight = (room.z + 1) * dx * 2 + 1;
+        const camY = Math.max(floorHeight, 3);
+        const margin = Math.max(roomWidth, roomDepth) * 0.15;
+        const aspect = 352 / 240;
+        let viewWidth = roomWidth + margin * 2;
+        let viewHeight = roomDepth + margin * 2;
+        if (viewWidth / viewHeight > aspect) {
+            viewHeight = viewWidth / aspect;
+        } else {
+            viewWidth = viewHeight * aspect;
+        }
+        const cam = new THREE.OrthographicCamera(
+            -viewWidth / 2, viewWidth / 2,
+            viewHeight / 2, -viewHeight / 2,
+            0.1, 200
+        );
+        cam.position.set(camX, camY, camZ);
+        cam.lookAt(camX, 0, camZ);
+        cam.up.set(0, 0, -1);
+        cam.updateProjectionMatrix();
+        room.camera = cam;
+        return cam;
+    }
+
+    function initMonitorRenderer() {
+        if (monitorRenderer) return;
+        monitorCanvasEl = document.getElementById('monitor-canvas');
+        if (!monitorCanvasEl) return;
+        monitorRenderer = new THREE.WebGLRenderer({
+            canvas: monitorCanvasEl,
+            antialias: true,
+            alpha: false
+        });
+        monitorRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
+        monitorRenderer.setSize(352, 240, false);
+        monitorRenderer.setClearColor(0x0a0a12, 1);
+    }
+
+    function renderMonitor() {
+        if (!activeMonitorRoom || !monitorRenderer || !scene) return;
+        const cam = activeMonitorRoom.camera || createRoomCamera(activeMonitorRoom);
+        if (!cam) return;
+        const oldBg = scene.background;
+        scene.background = new THREE.Color(0x0a0a12);
+        monitorRenderer.render(scene, cam);
+        scene.background = oldBg;
+    }
+
+    function updateMonitorStats() {
+        if (!activeMonitorRoom || !currentData) return;
+        const room = activeMonitorRoom;
+        const z = room.z;
+        let personCount = 0;
+        if (currentData.persons) {
+            for (let pi = 0; pi < currentData.persons.length; pi++) {
+                const p = currentData.persons[pi];
+                if (p[2] === z && p[0] >= room.minX && p[0] <= room.maxX && p[1] >= room.minY && p[1] <= room.maxY) {
+                    personCount++;
+                }
+            }
+        }
+        let maxTemp = T_AMB;
+        if (currentData.fire && currentData.fire[z]) {
+            for (let x = room.minX; x <= room.maxX; x++) {
+                for (let y = room.minY; y <= room.maxY; y++) {
+                    const t = (currentData.fire[z][x] && currentData.fire[z][x][y]) || T_AMB;
+                    if (t > maxTemp) maxTemp = t;
+                }
+            }
+        }
+        let maxSmoke = 0;
+        if (currentData.smoke && currentData.smoke[z]) {
+            for (let x = room.minX; x <= room.maxX; x++) {
+                for (let y = room.minY; y <= room.maxY; y++) {
+                    const s = (currentData.smoke[z][x] && currentData.smoke[z][x][y]) || 0;
+                    if (s > maxSmoke) maxSmoke = s;
+                }
+            }
+        }
+        let fireCount = 0;
+        if (currentData.fireSources) {
+            for (let fi = 0; fi < currentData.fireSources.length; fi++) {
+                const f = currentData.fireSources[fi];
+                if (f.z === z && f.x >= room.minX && f.x <= room.maxX && f.y >= room.minY && f.y <= room.maxY) {
+                    fireCount++;
+                }
+            }
+        }
+        const pe = document.getElementById('monitor-persons');
+        const te = document.getElementById('monitor-temp');
+        const se = document.getElementById('monitor-smoke');
+        const fe = document.getElementById('monitor-fire');
+        if (pe) pe.textContent = personCount;
+        if (te) te.textContent = maxTemp > T_AMB + 1 ? Math.round(maxTemp) + 'K' : '正常';
+        if (se) se.textContent = maxSmoke > 0.1 ? maxSmoke.toFixed(2) : '无';
+        if (fe) fe.textContent = fireCount;
+        const tl = document.getElementById('monitor-time-label');
+        if (tl) {
+            const now = new Date();
+            tl.textContent = now.toLocaleTimeString('zh-CN', { hour12: false });
+        }
+    }
+
+    function openMonitor(room) {
+        if (!room) return;
+        activeMonitorRoom = room;
+        createRoomCamera(room);
+        initMonitorRenderer();
+        const modal = document.getElementById('monitor-modal');
+        if (!modal) return;
+        const floorIdx = detectedFloors.indexOf(room.z);
+        const floorLabel = floorIdx >= 0 ? 'F' + (floorIdx + 1) : 'z=' + room.z;
+        const nameEl = document.getElementById('monitor-room-name');
+        if (nameEl) nameEl.textContent = '监控 - 房间 #' + (room.id + 1) + ' (' + floorLabel + ')';
+        const camEl = document.getElementById('monitor-cam-label');
+        if (camEl) camEl.textContent = 'CAM-' + String(room.id + 1).padStart(2, '0') + ' | 天花板俯瞰 | ' + room.width + 'x' + room.height + '格';
+        modal.classList.add('active');
+        modal.style.left = (window.innerWidth - 380) + 'px';
+        modal.style.top = Math.max(80, (window.innerHeight - 360) / 2) + 'px';
+        updateMonitorStats();
+        addLog('打开房间 #' + (room.id + 1) + ' (' + floorLabel + ') 监控', 'info');
+    }
+
+    function closeMonitor() {
+        const modal = document.getElementById('monitor-modal');
+        if (modal) modal.classList.remove('active');
+        activeMonitorRoom = null;
+    }
+
+    function findRoomAt(vx, vy, vz) {
+        if (!roomLabelGrid || !roomLabelGrid[vz]) return null;
+        const col = roomLabelGrid[vz][vx];
+        if (!col) return null;
+        const rid = col[vy];
+        if (rid === undefined || rid < 0) return null;
+        for (let i = 0; i < detectedRooms.length; i++) {
+            if (detectedRooms[i].id === rid) return detectedRooms[i];
+        }
+        return null;
+    }
+
+    function toggleMonitorMode() {
+        roomMonitorMode = !roomMonitorMode;
+        const btn = document.getElementById('btn-monitor');
+        const mm = document.getElementById('minimap');
+        if (roomMonitorMode) {
+            if (btn) btn.classList.add('active');
+            if (mm) mm.classList.add('monitor-mode');
+            detectRooms();
+            addLog('监控模式已开启，点击房间查看监控', 'info');
+        } else {
+            if (btn) btn.classList.remove('active');
+            if (mm) mm.classList.remove('monitor-mode');
+            addLog('监控模式已关闭', 'info');
+        }
+    }
+
     function fetchState() {
         fetch('/state')
             .then(r => r.json())
             .then(d => {
                 currentData = d;
                 updateStats(d);
+                detectRooms();
                 update3DWorld(d);
                 // ★ GPU 粒子系统：同步火源物理参数与浓度场 (粒子烟雾已由体积渲染接管)
                 //   性能：仅当仿真步进或火源布局变化时才全网格扫描重建次级火源
@@ -803,6 +1187,7 @@
                 // ★ 平面图：数据到达后立即重绘一次（小地图/缩略条/放大弹窗），保证新数据及时显示
                 drawMinimap();
                 drawThumbStrip();
+                if (activeMonitorRoom) updateMonitorStats();
                 if (window.__isZoomOpen && window.__isZoomOpen()) {
                     window.__drawZoomMap && window.__drawZoomMap();
                 }
@@ -2020,6 +2405,10 @@
 
         renderer.render(scene, camera);
 
+        if (activeMonitorRoom && monitorRenderer) {
+            renderMonitor();
+        }
+
         // ★ 平面图节流重绘：数据更新后由 fetchState 立即重绘，动画循环内仅降频兜底
         //   （约 6fps），避免每帧全量 Canvas 重绘（BIM 模式每帧数十万次 fillRect）拖垮主线程
         const _planNow = performance.now();
@@ -3062,6 +3451,31 @@
         // ====== 事件绑定 ======
 
         document.getElementById('btn-zoom').addEventListener('click', openZoomModal);
+        // ★ 房间监控事件绑定
+        var monitorBtn = document.getElementById('btn-monitor');
+        if (monitorBtn) monitorBtn.addEventListener('click', toggleMonitorMode);
+        var monitorCloseBtn = document.getElementById('monitor-close-btn');
+        if (monitorCloseBtn) monitorCloseBtn.addEventListener('click', closeMonitor);
+        var monitorDragHandle = document.getElementById('monitor-drag-handle');
+        var monitorModal = document.getElementById('monitor-modal');
+        if (monitorDragHandle && monitorModal) {
+            monitorDragHandle.addEventListener('mousedown', function(e) {
+                monitorDragState.dragging = true;
+                var rect = monitorModal.getBoundingClientRect();
+                monitorDragState.offsetX = e.clientX - rect.left;
+                monitorDragState.offsetY = e.clientY - rect.top;
+                e.preventDefault();
+            });
+            document.addEventListener('mousemove', function(e) {
+                if (!monitorDragState.dragging) return;
+                monitorModal.style.left = (e.clientX - monitorDragState.offsetX) + 'px';
+                monitorModal.style.top = (e.clientY - monitorDragState.offsetY) + 'px';
+            });
+            document.addEventListener('mouseup', function() { monitorDragState.dragging = false; });
+        }
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape' && activeMonitorRoom) closeMonitor();
+        });
         document.getElementById('zoom-close').addEventListener('click', closeZoomModal);
 
         // 楼层切换
@@ -3268,9 +3682,9 @@
         });
         cvs().addEventListener('contextmenu', (e) => e.preventDefault());
 
-        // 左键点击 → 定位主视图
+        // 左键点击 → 定位主视图 / 监控模式下打开房间监控
         cvs().addEventListener('click', (e) => {
-            if (!minimapOptions.focus || !currentData) return;
+            if (!currentData) return;
             const rect = cvs().getBoundingClientRect();
             const mx = (e.clientX - rect.left) * (cvs().width / rect.width);
             const my = (e.clientY - rect.top) * (cvs().height / rect.height);
@@ -3278,9 +3692,18 @@
             const cellW = Math.min(cvs().width / w, cvs().height / h);
             const cellH = cellW;
             const v = screenToVoxel(mx, my, cellW, cellH);
-            if (v.x >= 0 && v.x < w && v.y >= 0 && v.y < h) {
-                focusMainView(v.x, v.y);
+            if (v.x < 0 || v.x >= w || v.y < 0 || v.y >= h) return;
+            if (roomMonitorMode) {
+                const room = findRoomAt(v.x, v.y, currentFloorZ);
+                if (room) {
+                    openMonitor(room);
+                } else {
+                    addLog('该位置不在任何房间内（可能是墙体或室外）', 'warn');
+                }
+                return;
             }
+            if (!minimapOptions.focus) return;
+            focusMainView(v.x, v.y);
         });
 
         // 悬停 tooltip
