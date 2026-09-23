@@ -595,7 +595,7 @@
                     <div class="lg-row"><span class="lg-swatch" style="background:#ff5722"></span>火源</div>
                     <div class="lg-row"><span class="lg-swatch" style="background:rgba(100,140,180,0.6)"></span>烟雾</div>
                     <div class="lg-row"><span class="lg-swatch" style="background:#ffffff"></span>人员</div>
-                    <div class="lg-row"><span class="lg-swatch" style="background:#ffff00"></span>相机</div>
+                    <div class="lg-row"><span class="lg-swatch" style="background:#00aaff"></span>监控点</div>
                 </div>
             </div>
         </div>
@@ -991,38 +991,49 @@
         addLog('房间监控: 检测到 ' + detectedRooms.length + ' 个房间区域', 'info');
     }
 
-    function createRoomCamera(room) {
-        if (!room) return null;
-        if (room.camera) return room.camera;
+    // 计算虚拟摄像头安装位置：选离中心最远的角落，天花板下方
+    function getCameraInstallPos(room) {
         const xMin = room.minX * dx;
         const xMax = (room.maxX + 1) * dx;
         const zMin = room.minY * dx;
         const zMax = (room.maxY + 1) * dx;
-        const roomWidth = xMax - xMin;
-        const roomDepth = zMax - zMin;
-        const camX = (xMin + xMax) / 2;
-        const camZ = (zMin + zMax) / 2;
-        const floorHeight = (room.z + 1) * dx * 2 + 1;
-        const camY = Math.max(floorHeight, 3);
-        const margin = Math.max(roomWidth, roomDepth) * 0.15;
-        const aspect = 352 / 240;
-        let viewWidth = roomWidth + margin * 2;
-        let viewHeight = roomDepth + margin * 2;
-        if (viewWidth / viewHeight > aspect) {
-            viewHeight = viewWidth / aspect;
-        } else {
-            viewWidth = viewHeight * aspect;
+        const centerX = (xMin + xMax) / 2;
+        const centerZ = (zMin + zMax) / 2;
+        // 四个角（向内缩0.2m避免穿墙）
+        const corners = [
+            { x: xMin + 0.2, z: zMin + 0.2 },
+            { x: xMax - 0.2, z: zMin + 0.2 },
+            { x: xMin + 0.2, z: zMax - 0.2 },
+            { x: xMax - 0.2, z: zMax - 0.2 }
+        ];
+        // 选离中心最远的角，视野覆盖最好
+        let best = corners[0];
+        let bestDist = 0;
+        for (let i = 0; i < corners.length; i++) {
+            const d = Math.sqrt((corners[i].x - centerX) ** 2 + (corners[i].z - centerZ) ** 2);
+            if (d > bestDist) { bestDist = d; best = corners[i]; }
         }
-        const cam = new THREE.OrthographicCamera(
-            -viewWidth / 2, viewWidth / 2,
-            viewHeight / 2, -viewHeight / 2,
-            0.1, 200
-        );
-        cam.position.set(camX, camY, camZ);
-        cam.lookAt(camX, 0, camZ);
-        cam.up.set(0, 0, -1);
+        // 安装高度：天花板下方 0.4m
+        const ceilingY = (room.z + 1) * dx * 2;
+        const installY = Math.max(ceilingY - 0.4, room.z * dx * 2 + 0.6);
+        return {
+            x: best.x, y: installY, z: best.z,
+            targetX: centerX, targetZ: centerZ,
+            targetY: room.z * dx * 2 + 0.5  // 看向房间中心地面偏上
+        };
+    }
+
+    function createRoomCamera(room) {
+        if (!room) return null;
+        if (room.camera) return room.camera;
+        const pos = getCameraInstallPos(room);
+        // 透视相机：85度广角，模拟真实监控摄像头
+        const cam = new THREE.PerspectiveCamera(85, 352 / 240, 0.05, 100);
+        cam.position.set(pos.x, pos.y, pos.z);
+        cam.lookAt(pos.targetX, pos.targetY, pos.targetZ);
         cam.updateProjectionMatrix();
         room.camera = cam;
+        room.installPos = pos;
         return cam;
     }
 
@@ -1117,7 +1128,7 @@
         const nameEl = document.getElementById('monitor-room-name');
         if (nameEl) nameEl.textContent = '监控 - 房间 #' + (room.id + 1) + ' (' + floorLabel + ')';
         const camEl = document.getElementById('monitor-cam-label');
-        if (camEl) camEl.textContent = 'CAM-' + String(room.id + 1).padStart(2, '0') + ' | 天花板俯瞰 | ' + room.width + 'x' + room.height + '格';
+        if (camEl) camEl.textContent = 'CAM-' + String(room.id + 1).padStart(2, '0') + ' | 房间内广角监控 | 85度 | ' + room.width + 'x' + room.height + '格';
         modal.classList.add('active');
         modal.style.left = (window.innerWidth - 380) + 'px';
         modal.style.top = Math.max(80, (window.innerHeight - 360) / 2) + 'px';
@@ -2824,6 +2835,38 @@
                     ctx.beginPath();
                     ctx.arc(px, py, Math.max(2, cellW * 0.3), 0, Math.PI * 2);
                     ctx.fill();
+                }
+            }
+        }
+
+        // 虚拟摄像头位置标记（蓝色小圆点，仅位置指示，非3D实物）
+        if (detectedRooms && detectedRooms.length > 0) {
+            for (let ri = 0; ri < detectedRooms.length; ri++) {
+                const room = detectedRooms[ri];
+                if (!zInThisFloor(room.z)) continue;
+                const pos = room.installPos || getCameraInstallPos(room);
+                const vx = pos.x / dx;
+                const vy = pos.z / dx;
+                const cx = vx * cellW + cellW / 2;
+                const cy = vy * cellH + cellH / 2;
+                const r = Math.max(3, cellW * 0.4);
+                // 外圈
+                ctx.fillStyle = `rgba(0,170,255,${0.85 * dim})`;
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                ctx.fill();
+                // 内点
+                ctx.fillStyle = `rgba(255,255,255,${0.9 * dim})`;
+                ctx.beginPath();
+                ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
+                ctx.fill();
+                // 监控模式下显示编号
+                if (roomMonitorMode && cellW > 8) {
+                    ctx.fillStyle = `rgba(0,170,255,${dim})`;
+                    ctx.font = `bold ${Math.max(8, cellW * 0.45)}px sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'bottom';
+                    ctx.fillText('CAM' + (room.id + 1), cx, cy - r - 2);
                 }
             }
         }
