@@ -49,39 +49,79 @@
         .info-content .stat-item.danger .stat-value { color: #ff5722; }
         .info-content .stat-item.warn .stat-value { color: #ffc107; }
         .info-content .stat-item.success .stat-value { color: #4caf50; }
-        /* ★ 楼层信息条（紧凑版） */
+        /* ★ 楼层信息条（现代卡片式） */
         #floor-info-bar {
             display: flex;
-            gap: 8px;
-            padding: 3px 8px;
-            background: rgba(15, 52, 96, 0.6);
-            border: 1px solid rgba(68, 136, 255, 0.5);
-            border-radius: 6px;
-            margin-bottom: 4px;
-            font-size: 11px;
-            color: #bcd;
+            gap: 5px;
+            padding: 4px 8px;
+            background: linear-gradient(135deg, rgba(30, 50, 90, 0.85), rgba(20, 35, 65, 0.85));
+            border: 1px solid rgba(100, 160, 255, 0.25);
+            border-radius: 8px;
+            margin-bottom: 6px;
+            font-size: 10px;
+            color: #a0b8d0;
             align-items: center;
             flex-wrap: wrap;
+            backdrop-filter: blur(8px);
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
         }
-        #floor-info-bar .fi-item { white-space: nowrap; }
-        #floor-info-bar strong { color: #fff; font-weight: 600; }
+        #floor-info-bar .fi-item {
+            white-space: nowrap;
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            padding: 1px 5px;
+            background: rgba(255,255,255,0.04);
+            border-radius: 4px;
+        }
+        #floor-info-bar strong { color: #e8f0ff; font-weight: 600; font-size: 12px; }
         #floor-info-bar .fi-pill {
-            background: linear-gradient(135deg, #4488ff, #2266dd);
+            background: linear-gradient(135deg, #5b9aff, #3a7bff);
             color: #fff;
-            padding: 2px 8px;
-            border-radius: 10px;
-            font-weight: bold;
-            font-size: 11px;
+            padding: 3px 10px;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 12px;
             letter-spacing: 0.5px;
+            box-shadow: 0 2px 6px rgba(59, 123, 255, 0.4);
         }
-        #fi-status.fire { color: #ff5722; font-weight: bold; }
-        #fi-status.smoke { color: #ffc107; font-weight: bold; }
-        #fi-status.normal { color: #4caf50; font-weight: bold; }
+        #fi-status.fire { color: #ff6b4a; font-weight: 700; }
+        #fi-status.smoke { color: #ffc107; font-weight: 700; }
+        #fi-status.normal { color: #4ade80; font-weight: 700; }
         /* ★ 平面图容器（替换原事件日志区块） */
-        .plan-body { position: relative; flex: 1; display: flex; gap: 8px; overflow: hidden; min-height: 0; }
-        .plan-box { background: #16213e; border-radius: 16px; padding: 12px; flex: 1; display: flex; flex-direction: column; overflow: visible; position: relative; min-height: 0; }
-        .plan-box > h3 { margin: 0 0 8px 0; font-size: 15px; color: #88aaff; flex: 0 0 auto; }
-        .plan-body { position: relative; flex: 1; display: flex; gap: 8px; overflow: hidden; min-height: 0; }
+        .plan-body { position: relative; flex: 1; display: flex; gap: 10px; overflow: hidden; min-height: 0; }
+        .plan-box {
+            background: linear-gradient(160deg, #1a2547 0%, #131c38 100%);
+            border-radius: 16px;
+            padding: 10px 12px;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: visible;
+            position: relative;
+            min-height: 0;
+            border: 1px solid rgba(100, 160, 255, 0.15);
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.05);
+        }
+        .plan-box > h3 {
+            margin: 0 0 10px 0;
+            font-size: 15px;
+            color: #7eb8ff;
+            flex: 0 0 auto;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .plan-box > h3::before {
+            content: "";
+            display: inline-block;
+            width: 3px;
+            height: 16px;
+            background: linear-gradient(180deg, #5b9aff, #3a7bff);
+            border-radius: 2px;
+        }
         .control-bar { background: #16213e; border-radius: 16px; padding: 12px 20px; display: flex; justify-content: center; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
         .control-bar button { padding: 6px 14px; font-weight: bold; border: none; border-radius: 40px; cursor: pointer; background: #0f3460; color: white; font-size: 13px; }
         .start-btn { background: #2e7d32; }
@@ -121,123 +161,150 @@
             flex: 1;
             min-width: 0;
             min-height: 0;
-            background: #05060a;
-            border: 2px solid #4488ff;
-            border-radius: 8px;
-            padding: 6px;
+            background: linear-gradient(180deg, #0a0e1a 0%, #060912 100%);
+            border: 1px solid rgba(100, 160, 255, 0.3);
+            border-radius: 12px;
+            padding: 8px;
             display: flex;
             flex-direction: column;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
-            overflow: hidden;  /* 内部溢出隐藏，确保子元素用 flex 正确分配空间 */
+            box-shadow: inset 0 2px 8px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.03);
+            overflow: hidden;
         }
         #minimap {
             width: 100%;
             display: block;
-            border-radius: 4px;
-            background: #000;
+            border-radius: 8px;
+            background: #050810;
             flex: 1 1 auto;
             max-width: 100%;
             min-height: 40px;
-            aspect-ratio: 1 / 1;  /* 默认正方形，JS 物理像素会按实际容器覆盖 */
+            aspect-ratio: 1 / 1;
             object-fit: contain;
         }
         #minimap-title {
-            color: #88aaff;
-            font-size: 12px;
-            font-weight: bold;
+            color: #6b9bd9;
+            font-size: 10px;
+            font-weight: 600;
             margin-bottom: 4px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 4px;
-            /* 禁止被压缩，保证标题和楼层控件永远可见 */
             flex: 0 0 auto;
+            text-transform: uppercase;
+            letter-spacing: 1px;
         }
         /* ★ 楼层选择控件 */
         #floor-controls {
             display: flex;
             align-items: center;
             gap: 3px;
+            background: rgba(255,255,255,0.05);
+            padding: 1px 3px;
+            border-radius: 6px;
         }
         #floor-controls button {
-            background: #0f3460;
-            color: white;
-            border: none;
-            width: 20px;
-            height: 20px;
+            background: rgba(59, 123, 255, 0.2);
+            color: #7eb8ff;
+            border: 1px solid rgba(59, 123, 255, 0.3);
+            width: 18px;
+            height: 18px;
             border-radius: 4px;
             cursor: pointer;
             font-size: 10px;
             padding: 0;
             line-height: 1;
+            transition: all 0.15s ease;
         }
-        #floor-controls button:hover { background: #1976d2; }
-        #floor-controls button:active { background: #ff5722; }
+        #floor-controls button:hover {
+            background: rgba(59, 123, 255, 0.4);
+            color: #fff;
+            transform: scale(1.05);
+        }
+        #floor-controls button:active { background: #3a7bff; }
         #floor-label {
-            color: #ffeb3b;
-            font-weight: bold;
-            font-size: 11px;
-            min-width: 24px;
+            color: #ffd93d;
+            font-weight: 700;
+            font-size: 12px;
+            min-width: 28px;
             text-align: center;
-            text-shadow: 0 0 4px #000;
+            text-shadow: 0 0 8px rgba(255, 217, 61, 0.5);
         }
 
-        #floor-label {
-            color: #ffeb3b;
-            font-weight: bold;
-            font-size: 11px;
-            min-width: 24px;
-            text-align: center;
-            text-shadow: 0 0 4px #000;
-        }
-
-        /* ★ 小地图工具栏（控制面板切换/叠加模式/图层） */
+        /* ★ 小地图工具栏（现代分组式） */
         #minimap-toolbar {
             display: flex;
             gap: 3px;
-            margin-top: 4px;
+            margin-top: 6px;
             flex-wrap: wrap;
-            flex: 0 0 auto;  /* 禁止被压缩 */
+            flex: 0 0 auto;
             min-height: 0;
+            padding: 3px;
+            background: rgba(255,255,255,0.03);
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.05);
         }
         #minimap-toolbar button {
-            background: #0f3460;
-            color: #bcd;
-            border: none;
-            border-radius: 4px;
-            padding: 2px 5px;
+            background: rgba(255,255,255,0.06);
+            color: #8aa5c4;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            padding: 3px 4px;
             font-size: 10px;
             cursor: pointer;
             flex: 1;
             min-width: 0;
+            font-weight: 500;
+            transition: all 0.15s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 2px;
+            white-space: nowrap;
         }
-        #minimap-toolbar button:hover { background: #1976d2; color: #fff; }
-        #minimap-toolbar button.active { background: #ff5722; color: #fff; }
+        #minimap-toolbar button:hover {
+            background: rgba(59, 123, 255, 0.2);
+            color: #fff;
+            border-color: rgba(59, 123, 255, 0.4);
+        }
+        #minimap-toolbar button.active {
+            background: linear-gradient(135deg, #3a7bff, #2563eb);
+            color: #fff;
+            border-color: rgba(59, 123, 255, 0.6);
+            box-shadow: 0 2px 8px rgba(59, 123, 255, 0.4);
+        }
+        #minimap-toolbar button#btn-monitor.active {
+            background: linear-gradient(135deg, #ff6b4a, #ef4444);
+            border-color: rgba(255, 107, 74, 0.6);
+            box-shadow: 0 2px 8px rgba(255, 107, 74, 0.4);
+        }
 
-        /* ★ 小地图图例（浮层） */
+        /* ★ 小地图图例（现代玻璃态浮层） */
         #minimap-legend {
             display: none;
             position: absolute;
             left: 70px;
             top: 130px;
             z-index: 100;
-            padding: 6px 8px;
-            background: rgba(0,0,0,0.75);
-            border: 1px solid #4488ff;
-            border-radius: 6px;
+            padding: 10px 12px;
+            background: rgba(15, 25, 50, 0.92);
+            border: 1px solid rgba(100, 160, 255, 0.3);
+            border-radius: 10px;
             font-size: 11px;
-            color: #bcd;
-            line-height: 1.6;
+            color: #a0b8d0;
+            line-height: 1.8;
             pointer-events: none;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            backdrop-filter: blur(10px);
         }
-        #minimap-legend .lg-row { display: flex; align-items: center; gap: 4px; }
+        #minimap-legend .lg-row { display: flex; align-items: center; gap: 8px; }
         #minimap-legend .lg-swatch {
             display: inline-block;
-            width: 10px; height: 10px;
-            border-radius: 2px;
-            border: 1px solid rgba(255,255,255,0.3);
+            width: 12px; height: 12px;
+            border-radius: 3px;
+            border: 1px solid rgba(255,255,255,0.2);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.3);
         }
 
         /* ★ 全屏放大弹窗 */
@@ -432,15 +499,16 @@
             position: absolute;
             display: none;
             pointer-events: none;
-            background: rgba(0,0,0,0.92);
-            color: #ffe;
-            border: 1px solid #4488ff;
-            border-radius: 4px;
-            padding: 4px 8px;
+            background: rgba(15, 25, 50, 0.95);
+            color: #e8f0ff;
+            border: 1px solid rgba(100, 160, 255, 0.4);
+            border-radius: 8px;
+            padding: 6px 10px;
             font-size: 11px;
             z-index: 20;
             white-space: nowrap;
-            box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            backdrop-filter: blur(8px);
         }
 
         /* ★ 楼层缩略条（平面图容器左侧竖向） */
@@ -450,28 +518,44 @@
             right: auto;
             display: flex;
             flex-direction: column-reverse;
-            gap: 6px;
+            gap: 8px;
             z-index: 1;
             max-height: 100%;
             overflow-y: auto;
-            padding: 2px;
+            padding: 4px 2px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(100,160,255,0.3) transparent;
         }
+        #floor-thumb-strip::-webkit-scrollbar { width: 3px; }
+        #floor-thumb-strip::-webkit-scrollbar-track { background: transparent; }
+        #floor-thumb-strip::-webkit-scrollbar-thumb { background: rgba(100,160,255,0.3); border-radius: 2px; }
         #floor-thumb-strip canvas {
-            width: 64px;
-            height: 64px;
-            border: 2px solid #334;
-            border-radius: 4px;
-            background: #000;
+            width: 60px;
+            height: 60px;
+            border: 2px solid rgba(100, 120, 160, 0.3);
+            border-radius: 8px;
+            background: #050810;
             cursor: pointer;
             display: block;
+            transition: all 0.15s ease;
+            opacity: 0.7;
         }
-        #floor-thumb-strip canvas.active { border-color: #ffeb3b; box-shadow: 0 0 6px #ffeb3b; }
-        #floor-thumb-strip canvas:hover { border-color: #4488ff; }
+        #floor-thumb-strip canvas.active {
+            border-color: #ffd93d;
+            box-shadow: 0 0 12px rgba(255, 217, 61, 0.5), 0 2px 8px rgba(0,0,0,0.4);
+            opacity: 1;
+            transform: scale(1.05);
+        }
+        #floor-thumb-strip canvas:hover {
+            border-color: #5b9aff;
+            opacity: 1;
+        }
         #floor-thumb-strip .thumb-label {
-            color: #88aaff;
+            color: #6b8bb0;
             font-size: 10px;
             text-align: center;
             margin-bottom: 2px;
+            font-weight: 600;
         }
 
         /* ★ 小地图容器（放大并支持交互，右侧主图） */
@@ -565,7 +649,7 @@
                     <!-- ★ 小地图（主图） -->
                     <div id="minimap-container">
                         <div id="minimap-title">
-                            <span>2D 俯视图</span>
+                            <span>◉ FLOOR PLAN</span>
                             <div id="floor-controls">
                                 <button id="floor-down" title="下一层">▼</button>
                                 <span id="floor-label">F1</span>
@@ -575,12 +659,12 @@
                         <canvas id="minimap" width="720" height="720"></canvas>
                         <!-- ★ 工具栏：图层切换 -->
                         <div id="minimap-toolbar">
-                            <button id="btn-legend" title="图例">图例</button>
-                            <button id="btn-grid" class="active" title="网格线">网格</button>
-                            <button id="btn-overlay" title="楼层偏移叠加">叠加</button>
-                            <button id="btn-scale" class="active" title="比例尺/指北针">比例</button>
-                            <button id="btn-fit" title="自动适配视图">适配</button>
-                            <button id="btn-focus" title="点击地图定位主视图">定位</button>
+                            <button id="btn-legend" title="图例">📋 图例</button>
+                            <button id="btn-grid" class="active" title="网格线">🔲 网格</button>
+                            <button id="btn-overlay" title="楼层偏移叠加">🗂️ 叠加</button>
+                            <button id="btn-scale" class="active" title="比例尺/指北针">📏 比例</button>
+                            <button id="btn-fit" title="自动适配视图">🖼️ 适配</button>
+                            <button id="btn-focus" title="点击地图定位主视图">🎯 定位</button>
                             <button id="btn-zoom" title="全屏放大查看">🔍 放大</button>
                             <button id="btn-monitor" title="监控模式：点击房间查看监控">📹 监控</button>
                         </div>
@@ -2740,6 +2824,7 @@
             currentFloorZ = best;
         }
         updateFloorLabel();
+        
         buildThumbStrip();
     }
 
@@ -4133,6 +4218,8 @@
         if (voxelMesh) { scene.remove(voxelMesh); voxelMesh.geometry.dispose(); voxelMesh.material.dispose(); voxelMesh = null; }
         lastWallGridKey = null;  // 重置墙体缓存, 强制重建
         cameraFramed = false;    // 重置相机框住状态, 确保新地图重新定位相机
+        __lastDetectStep = -1;   // 重置楼层检测, 新数据到达后重新检测楼层
+        detectedFloors = [];     // 清空旧楼层列表, 强制重建缩略条
     });
 
     // ★ 无火模式：只观察人员行为，不点火
