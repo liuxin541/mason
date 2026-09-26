@@ -917,6 +917,56 @@
     // ★ 房间监控系统：房间识别 + 监控相机 + 渲染
     // ================================================================
 
+    // 预计算门洞掩码：区分真正的门洞（短通道）和走廊（长通道）
+    function buildDoorwayMask(slice, w, h) {
+        const mask = new Uint8Array(w * h);
+        // 第一遍：标记所有狭窄通道候选（左右是墙 或 上下是墙）
+        const hCandidate = new Uint8Array(w * h); // 水平狭窄（左右是墙）
+        const vCandidate = new Uint8Array(w * h); // 垂直狭窄（上下是墙）
+        for (let x = 0; x < w; x++) {
+            for (let y = 0; y < h; y++) {
+                if (!slice[x] || slice[x][y] === 1) continue;
+                const leftWall = (x > 0 && slice[x-1] && slice[x-1][y] === 1);
+                const rightWall = (x < w-1 && slice[x+1] && slice[x+1][y] === 1);
+                const upWall = (y > 0 && slice[x] && slice[x][y-1] === 1);
+                const downWall = (y < h-1 && slice[x] && slice[x][y+1] === 1);
+                if (leftWall && rightWall) hCandidate[x * h + y] = 1;
+                if (upWall && downWall) vCandidate[x * h + y] = 1;
+            }
+        }
+        // 第二遍：对水平狭窄候选，检查垂直方向连续长度；>2则是走廊，不算门洞
+        for (let x = 0; x < w; x++) {
+            let runStart = -1;
+            for (let y = 0; y <= h; y++) {
+                const isHCand = (y < h && hCandidate[x * h + y]);
+                if (isHCand && runStart === -1) runStart = y;
+                if (!isHCand && runStart !== -1) {
+                    const runLen = y - runStart;
+                    if (runLen <= 2) {
+                        for (let yy = runStart; yy < y; yy++) mask[x * h + yy] = 1;
+                    }
+                    runStart = -1;
+                }
+            }
+        }
+        // 对垂直狭窄候选，检查水平方向连续长度；>2则是走廊，不算门洞
+        for (let y = 0; y < h; y++) {
+            let runStart = -1;
+            for (let x = 0; x <= w; x++) {
+                const isVCand = (x < w && vCandidate[x * h + y]);
+                if (isVCand && runStart === -1) runStart = x;
+                if (!isVCand && runStart !== -1) {
+                    const runLen = x - runStart;
+                    if (runLen <= 2) {
+                        for (let xx = runStart; xx < x; xx++) mask[xx * h + y] = 1;
+                    }
+                    runStart = -1;
+                }
+            }
+        }
+        return mask;
+    }
+
     function detectRooms() {
         if (!currentData || !currentData.obstacle) return;
         const gridKey = currentData.width + 'x' + currentData.height + 'x' + currentData.depth + '_' + (currentData.stride || 1);
@@ -937,11 +987,13 @@
         for (let z = 0; z < depth; z++) {
             const slice = currentData.obstacle[z];
             if (!slice) continue;
+            const doorwayMask = buildDoorwayMask(slice, w, h);
             const visited = new Uint8Array(w * h);
             for (let sx = 0; sx < w; sx++) {
                 for (let sy = 0; sy < h; sy++) {
                     if (visited[sx * h + sy]) continue;
                     if (slice[sx] && slice[sx][sy] === 1) { visited[sx * h + sy] = 1; continue; }
+                    if (doorwayMask[sx * h + sy]) { visited[sx * h + sy] = 1; continue; }
                     const cells = [];
                     const queue = [[sx, sy]];
                     visited[sx * h + sy] = 1;
@@ -961,6 +1013,7 @@
                             if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
                             if (visited[nx * h + ny]) continue;
                             if (slice[nx] && slice[nx][ny] === 1) continue;
+                            if (doorwayMask[nx * h + ny]) { visited[nx * h + ny] = 1; continue; }
                             visited[nx * h + ny] = 1;
                             queue.push([nx, ny]);
                         }
@@ -988,52 +1041,53 @@
                 }
             }
         }
-        addLog('房间监控: 检测到 ' + detectedRooms.length + ' 个房间区域', 'info');
+        addLog('房间监控: 检测到 ' + detectedRooms.length + ' 个房间区域（门洞分割）', 'info');
     }
 
-    // 计算虚拟摄像头安装位置：选离中心最远的角落，天花板下方
-    function getCameraInstallPos(room) {
+    // 计算房间中心和范围（用于正交相机裁剪和平面图标记）
+    function getRoomBounds(room) {
         const xMin = room.minX * dx;
         const xMax = (room.maxX + 1) * dx;
         const zMin = room.minY * dx;
         const zMax = (room.maxY + 1) * dx;
-        const centerX = (xMin + xMax) / 2;
-        const centerZ = (zMin + zMax) / 2;
-        // 四个角（向内缩0.2m避免穿墙）
-        const corners = [
-            { x: xMin + 0.2, z: zMin + 0.2 },
-            { x: xMax - 0.2, z: zMin + 0.2 },
-            { x: xMin + 0.2, z: zMax - 0.2 },
-            { x: xMax - 0.2, z: zMax - 0.2 }
-        ];
-        // 选离中心最远的角，视野覆盖最好
-        let best = corners[0];
-        let bestDist = 0;
-        for (let i = 0; i < corners.length; i++) {
-            const d = Math.sqrt((corners[i].x - centerX) ** 2 + (corners[i].z - centerZ) ** 2);
-            if (d > bestDist) { bestDist = d; best = corners[i]; }
-        }
-        // 安装高度：天花板下方 0.4m
-        const ceilingY = (room.z + 1) * dx * 2;
-        const installY = Math.max(ceilingY - 0.4, room.z * dx * 2 + 0.6);
         return {
-            x: best.x, y: installY, z: best.z,
-            targetX: centerX, targetZ: centerZ,
-            targetY: room.z * dx * 2 + 0.5  // 看向房间中心地面偏上
+            xMin: xMin, xMax: xMax, zMin: zMin, zMax: zMax,
+            centerX: (xMin + xMax) / 2,
+            centerZ: (zMin + zMax) / 2,
+            width: xMax - xMin,
+            depth: zMax - zMin
         };
     }
 
     function createRoomCamera(room) {
         if (!room) return null;
         if (room.camera) return room.camera;
-        const pos = getCameraInstallPos(room);
-        // 透视相机：85度广角，模拟真实监控摄像头
-        const cam = new THREE.PerspectiveCamera(85, 352 / 240, 0.05, 100);
-        cam.position.set(pos.x, pos.y, pos.z);
-        cam.lookAt(pos.targetX, pos.targetY, pos.targetZ);
+        const b = getRoomBounds(room);
+        // 正交相机：从房间正上方俯瞰，视野精确裁剪到房间边界
+        // 加0.5m边距，确保墙体完整可见
+        const margin = 0.5;
+        const viewW = b.width + margin * 2;
+        const viewH = b.depth + margin * 2;
+        // 适配监控canvas宽高比(352:240)，取较大者确保房间完整显示
+        const aspect = 352 / 240;
+        let halfW = viewW / 2;
+        let halfH = viewH / 2;
+        if (halfW / halfH > aspect) {
+            halfH = halfW / aspect;
+        } else {
+            halfW = halfH * aspect;
+        }
+        const cam = new THREE.OrthographicCamera(
+            -halfW, halfW, halfH, -halfH, 0.1, 200
+        );
+        // 相机放在房间中心正上方（天花板以上1m），垂直向下看
+        const camY = (room.z + 1) * dx * 2 + 1;
+        cam.position.set(b.centerX, camY, b.centerZ);
+        cam.lookAt(b.centerX, 0, b.centerZ);
+        cam.up.set(0, 0, -1);  // 让画面"上"方向对应平面图的-y方向，与平面图一致
         cam.updateProjectionMatrix();
         room.camera = cam;
-        room.installPos = pos;
+        room.bounds = b;
         return cam;
     }
 
@@ -1125,15 +1179,16 @@
         if (!modal) return;
         const floorIdx = detectedFloors.indexOf(room.z);
         const floorLabel = floorIdx >= 0 ? 'F' + (floorIdx + 1) : 'z=' + room.z;
+        const roomLabel = room.id >= 0 ? ('#' + (room.id + 1)) : '区域';
         const nameEl = document.getElementById('monitor-room-name');
-        if (nameEl) nameEl.textContent = '监控 - 房间 #' + (room.id + 1) + ' (' + floorLabel + ')';
+        if (nameEl) nameEl.textContent = '监控 - 房间 ' + roomLabel + ' (' + floorLabel + ')';
         const camEl = document.getElementById('monitor-cam-label');
-        if (camEl) camEl.textContent = 'CAM-' + String(room.id + 1).padStart(2, '0') + ' | 房间内广角监控 | 85度 | ' + room.width + 'x' + room.height + '格';
+        if (camEl) camEl.textContent = '房间俯瞰 | 仅本房间 | ' + room.width + 'x' + room.height + '格 | ' + room.area + '格';
         modal.classList.add('active');
         modal.style.left = (window.innerWidth - 380) + 'px';
         modal.style.top = Math.max(80, (window.innerHeight - 360) / 2) + 'px';
         updateMonitorStats();
-        addLog('打开房间 #' + (room.id + 1) + ' (' + floorLabel + ') 监控', 'info');
+        addLog('打开房间 ' + roomLabel + ' (' + floorLabel + ') 监控', 'info');
     }
 
     function closeMonitor() {
@@ -1152,6 +1207,73 @@
             if (detectedRooms[i].id === rid) return detectedRooms[i];
         }
         return null;
+    }
+
+    // 从点击点向四个方向找墙，得到所在空间的矩形边界
+    function growRoomAt(vx, vy, vz) {
+        if (!currentData || !currentData.obstacle) return null;
+        const slice = currentData.obstacle[vz];
+        if (!slice) return null;
+        const w = currentData.width, h = currentData.height;
+        // 如果点击点在墙体上，找相邻的非墙体格子
+        let sx = vx, sy = vy;
+        if (!slice[sx] || slice[sx][sy] === 1) {
+            const nbrs = [[vx+1,vy],[vx-1,vy],[vx,vy+1],[vx,vy-1]];
+            let found = false;
+            for (let i = 0; i < 4; i++) {
+                const nx = nbrs[i][0], ny = nbrs[i][1];
+                if (nx >= 0 && nx < w && ny >= 0 && ny < h && slice[nx] && slice[nx][ny] !== 1) {
+                    sx = nx; sy = ny; found = true; break;
+                }
+            }
+            if (!found) return null;
+        }
+        // 从点击点向左找墙
+        let minX = sx;
+        for (let x = sx - 1; x >= 0; x--) {
+            if (!slice[x] || slice[x][sy] === 1) break;
+            minX = x;
+        }
+        // 从点击点向右找墙
+        let maxX = sx;
+        for (let x = sx + 1; x < w; x++) {
+            if (!slice[x] || slice[x][sy] === 1) break;
+            maxX = x;
+        }
+        // 从点击点向上找墙
+        let minY = sy;
+        for (let y = sy - 1; y >= 0; y--) {
+            if (!slice[sx] || slice[sx][y] === 1) break;
+            minY = y;
+        }
+        // 从点击点向下找墙
+        let maxY = sy;
+        for (let y = sy + 1; y < h; y++) {
+            if (!slice[sx] || slice[sx][y] === 1) break;
+            maxY = y;
+        }
+        const width = maxX - minX + 1;
+        const height = maxY - minY + 1;
+        if (width < 2 || height < 2) return null;
+        // 收集边界框内的非墙体格子
+        const cells = [];
+        for (let x = minX; x <= maxX; x++) {
+            for (let y = minY; y <= maxY; y++) {
+                if (slice[x] && slice[x][y] !== 1) cells.push([x, y]);
+            }
+        }
+        if (cells.length < 4) return null;
+        return {
+            id: -1, z: vz,
+            minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+            cx: Math.floor((minX + maxX) / 2),
+            cy: Math.floor((minY + maxY) / 2),
+            width: width,
+            height: height,
+            area: cells.length,
+            cells: cells,
+            camera: null
+        };
     }
 
     function toggleMonitorMode() {
@@ -2844,7 +2966,8 @@
             for (let ri = 0; ri < detectedRooms.length; ri++) {
                 const room = detectedRooms[ri];
                 if (!zInThisFloor(room.z)) continue;
-                const pos = room.installPos || getCameraInstallPos(room);
+                const b = room.bounds || getRoomBounds(room);
+                const pos = { x: b.centerX, z: b.centerZ };
                 const vx = pos.x / dx;
                 const vy = pos.z / dx;
                 const cx = vx * cellW + cellW / 2;
@@ -3737,7 +3860,7 @@
             const v = screenToVoxel(mx, my, cellW, cellH);
             if (v.x < 0 || v.x >= w || v.y < 0 || v.y >= h) return;
             if (roomMonitorMode) {
-                const room = findRoomAt(v.x, v.y, currentFloorZ);
+                const room = growRoomAt(v.x, v.y, currentFloorZ);
                 if (room) {
                     openMonitor(room);
                 } else {
