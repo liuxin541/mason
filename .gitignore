@@ -66,3 +66,6 @@ __pycache__/
 build_tmp/
 *.bak_*
 
+# Internal-only docs (not for public repo; version separately in private wiki/repo)
+docs/internal/
+
