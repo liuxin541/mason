@@ -130,12 +130,25 @@ public class ScenarioConfig {
         public List<int[]> cells;
     }
 
+    /**
+     * §7.1 facilities[]（FR-13/14/16）。
+     *
+     * <p>{@code magnitude}/{@code magnitudeUnit}/{@code range} 描述 FacilityEffect（facility-plugin.md §4）；
+     * {@code activationTime} 为设施生效时刻（FR-16「到达时间」）；{@code breachSeconds} 为窗户破拆耗时
+     * （FR-14 AC-14-02）。缺省时按类型取默认：hydrant=extinguish/kW、window=escape/m、
+     * rescue=guide/person_per_s，magnitude 缺省取 capacity。
+     */
     public static class Facility {
         public String type;
         public String facilityId;
         public int[] cell;
         public boolean enabled = true;
         public double capacity;
+        public Double magnitude;
+        public String magnitudeUnit;
+        public double range = 1.0;
+        public double activationTime = 0.0;
+        public double breachSeconds = 0.0;
     }
 
     public static class Rescue {

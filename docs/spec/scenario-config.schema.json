@@ -5,10 +5,22 @@
   "$comment": "Synced with PRD-PROD v2.5-r3 (2026-11-10): fire/smoke model params, pathing weights, exitFlowWindowSeconds, coupled smoke thresholds in behavior, rescue params, normalized exit-cost weights. r3 removed pathing.algorithm and 4 behavior params with no PRD mechanism; PRD 7.1 now covers all leaf fields (zero-diff field audit). Frozen baseline: PRD-PROD v2.6 (2026-11-11); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
   "description": "建筑火灾疏散仿真场景配置。schemaVersion 主版本不兼容时拒绝启动（CFG-003）。",
   "type": "object",
-  "required": ["scenarioId", "schemaVersion", "building", "agents", "exits", "outputs", "simulation"],
+  "required": [
+    "scenarioId",
+    "schemaVersion",
+    "building",
+    "agents",
+    "exits",
+    "outputs",
+    "simulation"
+  ],
   "additionalProperties": false,
   "properties": {
-    "scenarioId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "scenarioId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "schemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
@@ -16,19 +28,39 @@
     },
     "building": {
       "type": "object",
-      "required": ["bimFormat", "origin"],
+      "required": [
+        "bimFormat",
+        "origin"
+      ],
       "additionalProperties": false,
       "properties": {
-        "bimFormat": { "enum": ["ifc-subset-v1", "json-geometry-v1"] },
+        "bimFormat": {
+          "enum": [
+            "ifc-subset-v1",
+            "json-geometry-v1"
+          ]
+        },
         "origin": {
-          "type": "array", "items": { "type": "number" },
-          "minItems": 3, "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
           "description": "世界坐标原点，单位 m"
         },
         "gridMax": {
-          "type": "array", "items": { "type": "integer", "minimum": 1 },
-          "minItems": 2, "maxItems": 2,
-          "default": [500, 500],
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "default": [
+            500,
+            500
+          ],
           "description": "网格运行目标值，≤ 硬上限 [500,500]；超限返回 CFG-008"
         }
       }
@@ -38,23 +70,53 @@
       "additionalProperties": false,
       "description": "显式网格参数；缺省时由 BIM 推导",
       "properties": {
-        "nx": { "type": "integer", "minimum": 1, "maximum": 500 },
-        "ny": { "type": "integer", "minimum": 1, "maximum": 500 },
-        "cellSizeM": { "type": "number", "exclusiveMinimum": 0, "default": 0.5 }
+        "nx": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "ny": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "cellSizeM": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.5
+        }
       }
     },
     "fireSources": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["startTime", "heatReleaseRate", "cell"],
+        "required": [
+          "startTime",
+          "heatReleaseRate",
+          "cell"
+        ],
         "additionalProperties": false,
         "properties": {
-          "startTime": { "type": "number", "minimum": 0, "default": 0, "description": "s" },
-          "heatReleaseRate": { "type": "number", "exclusiveMinimum": 0, "description": "kW" },
+          "startTime": {
+            "type": "number",
+            "minimum": 0,
+            "default": 0,
+            "description": "s"
+          },
+          "heatReleaseRate": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "kW"
+          },
           "cell": {
-            "type": "array", "items": { "type": "integer", "minimum": 0 },
-            "minItems": 2, "maxItems": 2,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
             "description": "火源 cell 坐标 [ix,iy]"
           }
         }
@@ -65,43 +127,107 @@
       "additionalProperties": false,
       "properties": {
         "fireBlockThreshold": {
-          "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.5,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.5,
           "description": "fireIntensity 阻断阈值 [0,1]；低于此值清除 fireBlocked（PRD FR-03）"
         },
-        "spreadRate": { "type": "number", "minimum": 0, "default": 0, "description": "cell/s；0 表示不蔓延（PRD FR-03）" }
+        "spreadRate": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "cell/s；0 表示不蔓延（PRD FR-03）"
+        }
       }
     },
     "smoke": {
       "type": "object",
-      "required": ["model"],
+      "required": [
+        "model"
+      ],
       "additionalProperties": false,
       "properties": {
-        "model": { "enum": ["simplified-v1", "none"] },
-        "diffusionCoeff": { "type": "number", "exclusiveMinimum": 0, "default": 0.2, "description": "D，1/s；显式欧拉扩散系数（PRD FR-04）" },
-        "decayRate": { "type": "number", "minimum": 0, "default": 0.001, "description": "λ，1/s；衰减系数" },
-        "smokeYield": { "type": "number", "minimum": 0, "default": 0.1, "description": "源项系数；source = fireIntensity × smokeYield × HRR / cellSizeM²" },
-        "maxConcentration": { "type": "number", "exclusiveMinimum": 0, "default": 1000000, "description": "ppm；SMOKE_MAX，SIM-001 发散判据上界" }
+        "model": {
+          "enum": [
+            "simplified-v1",
+            "none"
+          ]
+        },
+        "diffusionCoeff": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.2,
+          "description": "D，1/s；显式欧拉扩散系数（PRD FR-04）"
+        },
+        "decayRate": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.001,
+          "description": "λ，1/s；衰减系数"
+        },
+        "smokeYield": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.1,
+          "description": "源项系数；source = fireIntensity × smokeYield × HRR / cellSizeM²"
+        },
+        "maxConcentration": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1000000,
+          "description": "ppm；SMOKE_MAX，SIM-001 发散判据上界"
+        }
       }
     },
     "agents": {
       "type": "object",
-      "required": ["count", "seed", "moduleId", "spawnMode"],
+      "required": [
+        "count",
+        "seed",
+        "moduleId",
+        "spawnMode"
+      ],
       "additionalProperties": false,
       "properties": {
-        "count": { "type": "integer", "minimum": 0, "maximum": 1000 },
-        "seed": { "type": "integer" },
-        "moduleId": { "type": "string", "description": "本项目智能体模块 id" },
-        "moduleVersion": { "type": "string" },
-        "spawnMode": { "enum": ["explicit", "random"] },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "moduleId": {
+          "type": "string",
+          "description": "本项目智能体模块 id"
+        },
+        "moduleVersion": {
+          "type": "string"
+        },
+        "spawnMode": {
+          "enum": [
+            "explicit",
+            "random"
+          ]
+        },
         "spawnCells": {
           "type": "array",
           "items": {
-            "type": "array", "items": { "type": "integer", "minimum": 0 },
-            "minItems": 2, "maxItems": 2
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
           },
           "description": "explicit 模式必填，长度必须等于 count，坐标可通行，容量不超限"
         },
-        "spawnSeed": { "type": "integer", "description": "缺省由 SHA-256(masterSeed:spawn) 派生" }
+        "spawnSeed": {
+          "type": "integer",
+          "description": "缺省由 SHA-256(masterSeed:spawn) 派生"
+        }
       }
     },
     "exits": {
@@ -109,17 +235,36 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["exitId", "width"],
+        "required": [
+          "exitId",
+          "width"
+        ],
         "additionalProperties": false,
         "properties": {
-          "exitId": { "type": "string", "minLength": 1, "description": "必填唯一" },
-          "width": { "type": "number", "exclusiveMinimum": 0, "description": "m" },
-          "enabled": { "type": "boolean", "default": true },
+          "exitId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "必填唯一"
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "m"
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
           "cells": {
             "type": "array",
             "items": {
-              "type": "array", "items": { "type": "integer", "minimum": 0 },
-              "minItems": 2, "maxItems": 2
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
             },
             "description": "出口 cell 集合；缺省由 BIM 导出"
           }
@@ -130,16 +275,73 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["type", "facilityId", "cell"],
+        "required": [
+          "type",
+          "facilityId",
+          "cell"
+        ],
         "properties": {
-          "type": { "enum": ["hydrant", "window", "rescue", "extinguisher", "exit-blocker"] },
-          "facilityId": { "type": "string", "minLength": 1 },
-          "cell": {
-            "type": "array", "items": { "type": "integer", "minimum": 0 },
-            "minItems": 2, "maxItems": 2
+          "type": {
+            "enum": [
+              "hydrant",
+              "window",
+              "rescue",
+              "extinguisher",
+              "exit-blocker"
+            ]
           },
-          "enabled": { "type": "boolean", "default": true },
-          "capacity": { "type": "number", "minimum": 0 }
+          "facilityId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cell": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "capacity": {
+            "type": "number",
+            "minimum": 0
+          },
+          "magnitude": {
+            "type": "number",
+            "description": "效果数值；缺省取 capacity。extinguish 单位为 kW（FR-13）",
+            "exclusiveMinimum": 0
+          },
+          "magnitudeUnit": {
+            "enum": [
+              "kW",
+              "m",
+              "person_per_s"
+            ],
+            "description": "效果单位白名单；与 type 不匹配返回 CFG-008（FR-13 AC-13-05）"
+          },
+          "range": {
+            "type": "number",
+            "minimum": 0,
+            "default": 1,
+            "description": "影响半径（cell）；extinguish 作用于该半径内的火焰（FR-13）"
+          },
+          "activationTime": {
+            "type": "number",
+            "minimum": 0,
+            "default": 0,
+            "description": "设施生效时刻 s；到时前设施不参与效果（FR-16）"
+          },
+          "breachSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "default": 0,
+            "description": "窗户破拆耗时 s；0 表示可立即开启（FR-14 AC-14-02）"
+          }
         }
       }
     },
@@ -148,66 +350,253 @@
       "additionalProperties": false,
       "description": "救援队最小确定性机制参数（PRD FR-15）；maxTeams=0 或缺省时不生成救援队",
       "properties": {
-        "maxTeams": { "type": "integer", "minimum": 0, "maximum": 20, "default": 0 },
-        "startTime": { "type": "number", "minimum": 0, "default": 0, "description": "s" },
-        "entryCell": {
-          "type": "array", "items": { "type": "integer", "minimum": 0 },
-          "minItems": 2, "maxItems": 2, "description": "进入 cell [ix,iy]"
+        "maxTeams": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
         },
-        "searchRadius": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
-        "searchIntervalSteps": { "type": "integer", "minimum": 1, "maximum": 200, "default": 10 },
-        "guideDurationSteps": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 },
-        "spawnTimeoutSteps": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 }
+        "startTime": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "s"
+        },
+        "entryCell": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "进入 cell [ix,iy]"
+        },
+        "searchRadius": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        },
+        "searchIntervalSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 10
+        },
+        "guideDurationSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        },
+        "spawnTimeoutSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        }
       }
     },
     "simulation": {
       "type": "object",
-      "required": ["maxSteps", "maxTime", "timeStep"],
+      "required": [
+        "maxSteps",
+        "maxTime",
+        "timeStep"
+      ],
       "additionalProperties": false,
       "properties": {
-        "maxSteps": { "type": "integer", "minimum": 100, "maximum": 50000, "default": 7200 },
-        "maxTime": { "type": "number", "minimum": 10, "maximum": 3600, "default": 1200 },
-        "timeStep": { "type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.1, "description": "s；启动时校验 dt <= 1/(4D+λ)，违反返回 CFG-008" },
-        "maxExits": { "type": "integer", "minimum": 1, "default": 20 },
-        "flowfieldMemoryBudgetMB": { "type": "integer", "minimum": 1, "default": 100 },
-        "agentMemoryBudgetMB": { "type": "integer", "minimum": 1, "default": 50 }
+        "maxSteps": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 50000,
+          "default": 7200
+        },
+        "maxTime": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 3600,
+          "default": 1200
+        },
+        "timeStep": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 1.0,
+          "default": 0.1,
+          "description": "s；启动时校验 dt <= 1/(4D+λ)，违反返回 CFG-008"
+        },
+        "maxExits": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 20
+        },
+        "flowfieldMemoryBudgetMB": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100
+        },
+        "agentMemoryBudgetMB": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 50
+        }
       }
     },
     "pathing": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "recomputeInterval": { "type": "integer", "minimum": 10, "maximum": 200, "default": 50 },
-        "flowCostWeight": { "type": "number", "minimum": 0, "maximum": 10, "default": 1.0, "description": "α，归一化 flowCost F(e) 权重（无量纲，见 agent-module.md §4.6）" },
-        "smokeExposureWeight": { "type": "number", "minimum": 0, "maximum": 10, "default": 1.0, "description": "β，归一化路径暴露剂量 S(e) 权重（无量纲）" },
-        "smokePenaltyWeight": { "type": "number", "minimum": 0, "maximum": 10, "default": 2.0, "description": "flowCost 内逐 cell 瞬时浓度惩罚系数；上界即该系数的 cell 数（见 benchmark.md §9 标定备注，待校准）" },
-        "crowdWeight": { "type": "number", "minimum": 0, "maximum": 10, "default": 1.0, "description": "γ，归一化拥挤度 C(e) 权重（无量纲）" },
-        "exitCostEpsilon": { "type": "number", "exclusiveMinimum": 0, "default": 1e-6, "description": "归一化 cost 相等判定阈值" },
-        "emergencyRecomputeThreshold": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 }
+        "recomputeInterval": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 200,
+          "default": 50
+        },
+        "flowCostWeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1.0,
+          "description": "α，归一化 flowCost F(e) 权重（无量纲，见 agent-module.md §4.6）"
+        },
+        "smokeExposureWeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1.0,
+          "description": "β，归一化路径暴露剂量 S(e) 权重（无量纲）"
+        },
+        "smokePenaltyWeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 2.0,
+          "description": "flowCost 内逐 cell 瞬时浓度惩罚系数；上界即该系数的 cell 数（见 benchmark.md §9 标定备注，待校准）"
+        },
+        "crowdWeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1.0,
+          "description": "γ，归一化拥挤度 C(e) 权重（无量纲）"
+        },
+        "exitCostEpsilon": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1e-06,
+          "description": "归一化 cost 相等判定阈值"
+        },
+        "emergencyRecomputeThreshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 5
+        }
       }
     },
     "behavior": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "smokeAvoidThreshold": { "type": "number", "minimum": 100, "maximum": 5000, "default": 500, "description": "ppm；行为层避烟阈值；与 smokeBlockThreshold 同属 behavior 命名空间，构成耦合双阈值" },
-        "smokeBlockThreshold": { "type": "number", "minimum": 500, "maximum": 10000, "default": 2000, "description": "ppm；流场阻断阈值；启动校验 > behavior.smokeAvoidThreshold，否则 CFG-008（v2.5-r2 从 smoke 迁入 behavior）" },
-        "rerouteCooldown": { "type": "integer", "minimum": 5, "maximum": 100, "default": 20 },
-        "herdingWeight": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.3 },
-        "herdingRadius": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
-        "herdingMinNeighbors": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
-        "cellCapacity": { "type": "integer", "minimum": 1, "maximum": 5, "default": 2 },
-        "baseSpeed": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.2, "description": "cell/s" },
-        "smokeSpeedPenalty": { "type": "number", "minimum": 0, "maximum": 0.2, "default": 0.05 },
-        "stuckTimeout": { "type": "integer", "minimum": 20, "maximum": 500, "default": 100 },
-        "incapacitationSmokeDose": { "type": "number", "minimum": 5000, "maximum": 100000, "default": 30000, "description": "ppm·s" },
-        "maxCellsPerStep": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
-        "speedRounding": { "enum": ["half-even"], "default": "half-even" },
-        "removeIncapacitated": { "type": "boolean", "default": false },
-        "lateralAvoidEnabled": { "type": "boolean", "default": true },
-        "waitingResetOnRecompute": { "type": "boolean", "default": true },
+        "smokeAvoidThreshold": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 5000,
+          "default": 500,
+          "description": "ppm；行为层避烟阈值；与 smokeBlockThreshold 同属 behavior 命名空间，构成耦合双阈值"
+        },
+        "smokeBlockThreshold": {
+          "type": "number",
+          "minimum": 500,
+          "maximum": 10000,
+          "default": 2000,
+          "description": "ppm；流场阻断阈值；启动校验 > behavior.smokeAvoidThreshold，否则 CFG-008（v2.5-r2 从 smoke 迁入 behavior）"
+        },
+        "rerouteCooldown": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 100,
+          "default": 20
+        },
+        "herdingWeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.3
+        },
+        "herdingRadius": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3
+        },
+        "herdingMinNeighbors": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3
+        },
+        "cellCapacity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "default": 2
+        },
+        "baseSpeed": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 2.0,
+          "default": 1.2,
+          "description": "cell/s"
+        },
+        "smokeSpeedPenalty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.2,
+          "default": 0.05
+        },
+        "stuckTimeout": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 500,
+          "default": 100
+        },
+        "incapacitationSmokeDose": {
+          "type": "number",
+          "minimum": 5000,
+          "maximum": 100000,
+          "default": 30000,
+          "description": "ppm·s"
+        },
+        "maxCellsPerStep": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 2
+        },
+        "speedRounding": {
+          "enum": [
+            "half-even"
+          ],
+          "default": "half-even"
+        },
+        "removeIncapacitated": {
+          "type": "boolean",
+          "default": false
+        },
+        "lateralAvoidEnabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "waitingResetOnRecompute": {
+          "type": "boolean",
+          "default": true
+        },
         "lateralPriority": {
-          "enum": ["left-front-right-front-left-right-left-back-right-back-back"],
+          "enum": [
+            "left-front-right-front-left-right-left-back-right-back-back"
+          ],
           "default": "left-front-right-front-left-right-left-back-right-back-back",
           "description": "七方向优先级：左前>右前>左>右>左后>右后>后。v2.4 已采纳七方向，不可配置为其他值。"
         }
@@ -215,23 +604,46 @@
     },
     "outputs": {
       "type": "object",
-      "required": ["metrics"],
+      "required": [
+        "metrics"
+      ],
       "additionalProperties": false,
       "properties": {
         "metrics": {
           "type": "array",
           "items": {
             "enum": [
-              "evac_completion_time", "exit_flow", "congestion_density",
-              "smoke_exposure", "reroute_count", "facility_usage",
-              "rescue_arrival_time", "incapacitated_count",
-              "stuck_agent_count", "avg_waiting_steps"
+              "evac_completion_time",
+              "exit_flow",
+              "congestion_density",
+              "smoke_exposure",
+              "reroute_count",
+              "facility_usage",
+              "rescue_arrival_time",
+              "incapacitated_count",
+              "stuck_agent_count",
+              "avg_waiting_steps"
             ]
           }
         },
-        "trajectoryInterval": { "type": "number", "exclusiveMinimum": 0, "default": 1.0, "description": "s" },
-        "exitFlowWindowSeconds": { "type": "number", "exclusiveMinimum": 0, "default": 10, "description": "s；exit_flow 滑动窗口，取值写入 manifest" },
-        "logInfoSampleRate": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 }
+        "trajectoryInterval": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0,
+          "description": "s"
+        },
+        "exitFlowWindowSeconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 10,
+          "description": "s；exit_flow 滑动窗口，取值写入 manifest"
+        },
+        "logInfoSampleRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1.0
+        }
       }
     }
   }

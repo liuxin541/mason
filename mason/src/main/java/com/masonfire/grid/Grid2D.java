@@ -180,6 +180,21 @@ public final class Grid2D {
     }
 
     /**
+     * FR-14 AC-14-07：关闭出口 cell —— 按 §6.2.12 把该 cell 置 {@link #IMPASSABLE} 并清除 exitId
+     * （出口是 cell 集合，其余 cell 仍属同一 exitId）。
+     *
+     * @return 该 cell 原本是否为 EXIT
+     */
+    public boolean clearExitAt(int index) {
+        if (cellType[index] != EXIT) {
+            return false;
+        }
+        cellType[index] = IMPASSABLE;
+        exitId[index] = -1;
+        return true;
+    }
+
+    /**
      * 校验每个出口 cell 至少与一个可通行 cell 相邻（§6.2.12 约束 3 / CFG-013）。
      *
      * @return 首个不合法的 exitId，全部合法返回 null

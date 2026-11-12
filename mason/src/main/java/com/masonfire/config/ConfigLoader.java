@@ -46,7 +46,18 @@ public final class ConfigLoader {
             "maxSteps", "maxTime", "timeStep", "maxExits",
             "flowfieldMemoryBudgetMB", "agentMemoryBudgetMB", "count", "width",
             "cellCapacity", "herdingWeight", "smokeAvoidThreshold", "smokeBlockThreshold",
-            "trajectoryInterval", "exitFlowWindowSeconds", "logInfoSampleRate"));
+            "trajectoryInterval", "exitFlowWindowSeconds", "logInfoSampleRate",
+            // FR-13/14/16 设施参数
+            "capacity", "magnitude", "range", "activationTime", "breachSeconds",
+            // FR-15 救援队参数
+            "maxTeams", "startTime", "searchRadius", "searchIntervalSteps",
+            "guideDurationSteps", "spawnTimeoutSteps",
+            // 行为/寻路数值参数（越界同属 §7.5 CFG-008）
+            "maxCellsPerStep", "rerouteCooldown", "herdingRadius", "herdingMinNeighbors",
+            "baseSpeed", "smokeSpeedPenalty", "stuckTimeout", "incapacitationSmokeDose",
+            "recomputeInterval", "flowCostWeight", "smokeExposureWeight",
+            "smokePenaltyWeight", "crowdWeight", "exitCostEpsilon",
+            "emergencyRecomputeThreshold"));
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final JsonSchema jsonSchema;
@@ -268,6 +279,9 @@ public final class ConfigLoader {
             }
         }
 
+        validateFacilities(cfg);
+        validateRescue(cfg);
+
         if ("explicit".equals(cfg.agents.spawnMode)) {
             if (cfg.agents.spawnCells == null || cfg.agents.spawnCells.size() != cfg.agents.count) {
                 throw new ConfigException("CFG-001", "$.agents.spawnCells",
@@ -275,6 +289,86 @@ public final class ConfigLoader {
             }
         } else if (!"random".equals(cfg.agents.spawnMode)) {
             throw new ConfigException("CFG-001", "$.agents.spawnMode", "unsupported spawnMode");
+        }
+    }
+
+    /**
+     * FR-13 / FR-14 / FR-16 设施配置校验。
+     *
+     * <p>未知类型 / 非法 cell / 重复 facilityId → CFG-001；数值越界与单位白名单不符 → CFG-008
+     * （AC-13-05：{@code magnitudeUnit} 非该类型允许单位时拒绝启动，设施禁用）。
+     */
+    private void validateFacilities(ScenarioConfig cfg) throws ConfigException {
+        if (cfg.facilities == null) {
+            return;
+        }
+        Set<String> ids = new HashSet<String>();
+        for (ScenarioConfig.Facility f : cfg.facilities) {
+            String path = "$.facilities[]";
+            com.masonfire.facility.FacilityType type = com.masonfire.facility.FacilityType.of(f.type);
+            if (type == null) {
+                throw new ConfigException("CFG-001", path + ".type", "unsupported facility type: " + f.type);
+            }
+            if (f.facilityId == null || f.facilityId.isEmpty() || !ids.add(f.facilityId)) {
+                throw new ConfigException("CFG-001", path + ".facilityId",
+                        "facilityId must be non-empty and unique");
+            }
+            if (f.cell == null || f.cell.length != 2 || f.cell[0] < 0 || f.cell[1] < 0
+                    || f.cell[0] >= cfg.grid.nx || f.cell[1] >= cfg.grid.ny) {
+                throw new ConfigException("CFG-001", path + ".cell", "facility cell out of grid bounds");
+            }
+            if (f.capacity < 0) {
+                throw cfg008(path + ".capacity", "capacity must be >= 0");
+            }
+            if (f.range < 0) {
+                throw cfg008(path + ".range", "range must be >= 0");
+            }
+            if (f.activationTime < 0) {
+                throw cfg008(path + ".activationTime", "activationTime must be >= 0");
+            }
+            if (f.breachSeconds < 0) {
+                throw cfg008(path + ".breachSeconds", "breachSeconds must be >= 0");
+            }
+            if (f.magnitude != null && f.magnitude <= 0) {
+                throw cfg008(path + ".magnitude", "magnitude must be > 0");
+            }
+            String expect = type.expectedUnit();
+            if (expect != null && f.magnitudeUnit != null && !expect.equals(f.magnitudeUnit)) {
+                throw cfg008(path + ".magnitudeUnit",
+                        "magnitudeUnit '" + f.magnitudeUnit + "' not allowed for type '" + f.type
+                                + "' (expected '" + expect + "')");
+            }
+        }
+    }
+
+    /** FR-15 救援队参数校验；{@code maxTeams = 0} 时不生成救援队，其余字段不校验。 */
+    private void validateRescue(ScenarioConfig cfg) throws ConfigException {
+        ScenarioConfig.Rescue r = cfg.rescue;
+        if (r == null || r.maxTeams == 0) {
+            return;
+        }
+        if (r.maxTeams < 0 || r.maxTeams > 20) {
+            throw cfg008("$.rescue.maxTeams", "maxTeams must be in 0..20");
+        }
+        if (r.startTime < 0) {
+            throw cfg008("$.rescue.startTime", "startTime must be >= 0");
+        }
+        if (r.searchRadius < 1 || r.searchRadius > 50) {
+            throw cfg008("$.rescue.searchRadius", "searchRadius must be in 1..50");
+        }
+        if (r.searchIntervalSteps < 1 || r.searchIntervalSteps > 200) {
+            throw cfg008("$.rescue.searchIntervalSteps", "searchIntervalSteps must be in 1..200");
+        }
+        if (r.guideDurationSteps < 1 || r.guideDurationSteps > 1000) {
+            throw cfg008("$.rescue.guideDurationSteps", "guideDurationSteps must be in 1..1000");
+        }
+        if (r.spawnTimeoutSteps < 1 || r.spawnTimeoutSteps > 1000) {
+            throw cfg008("$.rescue.spawnTimeoutSteps", "spawnTimeoutSteps must be in 1..1000");
+        }
+        if (r.entryCell == null || r.entryCell.length != 2 || r.entryCell[0] < 0 || r.entryCell[1] < 0
+                || r.entryCell[0] >= cfg.grid.nx || r.entryCell[1] >= cfg.grid.ny) {
+            throw new ConfigException("CFG-001", "$.rescue.entryCell",
+                    "rescue.entryCell required and must be within grid when maxTeams > 0");
         }
     }
 

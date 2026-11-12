@@ -139,8 +139,13 @@ public final class FireModel {
      * FR-13/FR-17 设施效果作用于火焰的唯一入口（V0.3 启用，M1 提供实现）。
      * {@code effectType=extinguish, magnitudeUnit=kW}：对 range 内 cell 按
      * {@code fireIntensity -= magnitude / (1000 × (1 + distCells))} 衰减并 clamp。
+     *
+     * <p>衰减后立即重算受影响 cell 的 {@code fireBlocked}（AC-13-04：强度降到阈值以下须清除阻断
+     * 并触发流场重算），返回因此清除/新增的阻断变化；{@code cellType} 一律不变（AC-13-05）。
      */
-    public void applyExtinguish(int originX, int originY, int rangeCells, double magnitudeKW) {
+    public java.util.List<FireBlockChange> applyExtinguish(int originX, int originY, int rangeCells, double magnitudeKW) {
+        float threshold = (float) cfg.fire.fireBlockThreshold;
+        java.util.List<FireBlockChange> changes = new java.util.ArrayList<FireBlockChange>();
         for (int iy = 0; iy < grid.ny(); iy++) {
             for (int ix = 0; ix < grid.nx(); ix++) {
                 int dist = Math.abs(ix - originX) + Math.abs(iy - originY);
@@ -150,8 +155,14 @@ public final class FireModel {
                 int i = grid.index(ix, iy);
                 float v = intensity[i] - (float) (magnitudeKW / (1000.0 * (1 + dist)));
                 intensity[i] = v < 0f ? 0f : (v > 1f ? 1f : v);
+                boolean blocked = intensity[i] >= threshold;
+                if (grid.setFireBlocked(i, blocked)) {
+                    changes.add(new FireBlockChange(i, blocked));
+                }
             }
         }
+        DivergenceGuard.checkFire(intensity);
+        return changes;
     }
 
     public float intensityAt(int index) {
