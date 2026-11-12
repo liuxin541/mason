@@ -37,6 +37,12 @@ public final class AgentRecords {
     public final short[] chosenExit;
     public final int[] evacuationStep;
 
+    /** 累计 waiting 步数（§9 指标字典 avg_waiting_steps 的分子）。 */
+    public final int[] waitingTotal;
+
+    /** 出口重选次数（§9 reroute_count）。 */
+    public final int[] rerouteCount;
+
     /** cellIndex → 当前活动 Agent 数（含 incapacitated 占位，§6.2.3 规则 1）。 */
     public final int[] occupancyByCell;
 
@@ -54,6 +60,8 @@ public final class AgentRecords {
         this.smokeExposure = new double[count];
         this.chosenExit = new short[count];
         this.evacuationStep = new int[count];
+        this.waitingTotal = new int[count];
+        this.rerouteCount = new int[count];
         this.occupancyByCell = new int[gridSize];
 
         Arrays.fill(cellIndex, -1);

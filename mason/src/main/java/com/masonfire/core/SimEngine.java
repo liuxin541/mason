@@ -7,8 +7,12 @@ import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentOutput;
 import com.masonfire.agent.FlowFieldRecomputeTrigger;
 import com.masonfire.agent.FlowFieldSet;
+import com.masonfire.analysis.MetricsCollector;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.SimException;
+import com.masonfire.facility.FacilityContext;
+import com.masonfire.facility.FacilityRegistry;
+import com.masonfire.facility.WindowPlugin;
 import com.masonfire.fire.DivergenceGuard;
 import com.masonfire.fire.FireModel;
 import com.masonfire.output.FrameRenderer;
@@ -33,7 +37,8 @@ import java.util.Map;
  * 模块由 {@link com.masonfire.agent.AgentModuleRegistry} 在 SimContext 构造期加载；
  * 步进异常由内核隔离为 SIM-002，不导致崩溃（FR-07 规则 3）。
  * V0.2 Phase 2：第 8 步按 §6.2.2 L1 触发条件重算全局流场（{@link FlowFieldSet}）。
- * 3 仍为空实现（FR-13/14/15 设施，V0.3）。
+ * V0.3：第 3 步由 {@link FacilityRegistry} 驱动设施插件（FR-13 消防栓 / FR-14 窗户与动态出口 /
+ * FR-16 设施配置），设施清除 fireBlocked 与改变出口集合均并入第 7/8 步的事件与 L1 重算判定。
  */
 public final class SimEngine {
 
@@ -49,6 +54,7 @@ public final class SimEngine {
     private boolean frameRendered;
     private FlowFieldSet flowFields;
     private FlowFieldRecomputeTrigger flowTrigger;
+    private FacilityRegistry facilities;
     private final java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> trajectoryBuffer = new java.util.ArrayList<>();
     private int sampleEvery;
     private int nextSampleStep;
@@ -83,6 +89,11 @@ public final class SimEngine {
         } catch (SimException se) {
             abort("sim_error", "SIM-002", "agent_module_init_failed", se.getMessage());
         }
+
+        // V0.3：设施注册表（FR-13/14/16）。init 期插件异常由注册表隔离为 facility_failed，
+        // 只禁用该设施，不影响其他设施与仿真主循环（AC-13-02）。
+        this.facilities = new FacilityRegistry(ctx.config, ctx);
+        ctx.manifest.exitCountInitial = ctx.exitCountInitial;
 
         // V0.2 Phase 2：初始化全局流场（L1）；后续在每步第 8 步按触发条件重算
         if (!ctx.terminated) {
@@ -146,6 +157,22 @@ public final class SimEngine {
         ctx.manifest.finalStep = ctx.step;
         ctx.manifest.finalTime = ctx.time;
         ctx.manifest.endTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        // FR-14 AC-14-07：出口数量变化写入 manifest，保证对比实验可追溯
+        if (facilities != null) {
+            facilities.writeMetrics(ctx.runWriter);
+            ctx.manifest.exitCountFinal = WindowPlugin.countActiveExits(ctx.grid);
+        }
+
+        // FR-15 AC-15-03：救援队到达时间进入指标（未启用/未到达保持 null）
+        double rescueArrival = ctx.agentModule.rescueArrivalTime();
+        if (rescueArrival >= 0) {
+            ctx.runWriter.putMetric("rescue_arrival_time", rescueArrival);
+        }
+
+        // FR-09 / §9 指标字典：疏散/出口流量/拥堵/暴露/重选/失能/stuck/waiting
+        double flowWindow = (ctx.config.outputs != null && ctx.config.outputs.exitFlowWindowSeconds > 0)
+                ? ctx.config.outputs.exitFlowWindowSeconds : 10.0;
+        MetricsCollector.write(ctx, ctx.agentModule.metrics(), ctx.time, ctx.dt, flowWindow);
 
         // V0.2：采集模块输出并校验（非整数/越界 cell → MOD-003）
         AgentOutput agentOut = null;
@@ -203,6 +230,8 @@ public final class SimEngine {
         }
 
         try {
+            // §7.6：jsonl 为 output.json#/trajectory 的流式存档，两形态同源
+            ctx.trajectory.writeRows(trajectoryRows);
             ctx.runWriter.writeAll(ctx.manifest, trajectoryRows);
         } catch (OutputException e) {
             ctx.logger.error("SimEngine", "output_invalid", e.getMessage(), e.code());
@@ -261,8 +290,9 @@ public final class SimEngine {
         // 2. 烟气更新（读的是本步已更新的火焰强度）
         ctx.smoke.step(ctx.dt);
 
-        // 3. 设施更新（FR-13/14/16，V0.3 挂账）
-        updateFacilities();
+        // 3. 设施更新（FR-13/14/16）：插件可改变 fireBlocked（extinguish）与出口集合（window/close）
+        updateFacilities(step, time);
+        List<FireModel.FireBlockChange> facilityChanges = drainFacilityFireChanges();
 
         // 4~6. Agent 感知→决策→移动：统一委托给 AgentModule（其内部完成子步骤）
         perceive();
@@ -273,17 +303,49 @@ public final class SimEngine {
             nextSampleStep += sampleEvery;
         }
 
-        // 7. 指标采集：M1 只记录 fire_block_changed 事件
+        // 7. 指标采集：fire_block_changed（火焰自身 + 设施 extinguish 清除）
         collectMetrics(changes, step, time);
+        collectFacilityMetrics(facilityChanges, step, time);
 
         // 8. 流场周期重算判断（V0.2 Phase 2：§6.2.2 L1）
-        maybeRecomputeFlowField(step, time, changes);
+        maybeRecomputeFlowField(step, time, changes, facilityChanges);
 
         checkTermination(step, time);
     }
 
-    private void updateFacilities() {
-        // M1/V0.2 Phase 1 no-op
+    /**
+     * §6.2.7 第 3 步：设施更新。
+     *
+     * <p>出口集合发生变化（窗户破拆开启 / 预设关闭）时：标记 L1 出口触发、版本号 +1 供智能体模块
+     * 感知并重算，并写入 {@code agent_reroute} 事件（AC-14-06）。
+     */
+    private void updateFacilities(int step, double time) {
+        if (facilities == null) {
+            return;
+        }
+        facilities.update(new FacilityContext(ctx, ctx.agentView, step, time), ctx.dt);
+        if (facilities.hasPendingExitChange()) {
+            facilities.clearExitChanges();
+            ctx.exitSetVersion++;
+            if (flowTrigger != null) {
+                flowTrigger.markExitChanged();
+            }
+            Map<String, Object> extras = new LinkedHashMap<String, Object>();
+            extras.put("reason", "exit_set_changed");
+            extras.put("exitCount", WindowPlugin.countActiveExits(ctx.grid));
+            ctx.runWriter.addEvent("agent_reroute", step, time, extras);
+        }
+    }
+
+    /** 排空设施效果造成的 fireBlocked 变化（AC-13-04）。 */
+    private List<FireModel.FireBlockChange> drainFacilityFireChanges() {
+        if (ctx.pendingFireBlockChanges.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        List<FireModel.FireBlockChange> out =
+                new java.util.ArrayList<FireModel.FireBlockChange>(ctx.pendingFireBlockChanges);
+        ctx.pendingFireBlockChanges.clear();
+        return out;
     }
 
     /** 第 4~6 步：调用模块一次步进；异常隔离为 SIM-002。 */
@@ -337,8 +399,10 @@ public final class SimEngine {
      * 烟气跨 block 阈值 / 周期 recomputeInterval。重算用当前步的烟气浓度快照，结果供
      * Phase 3 出口选择评分使用（两次重算之间为过时快照，预期行为）。
      */
-    private void maybeRecomputeFlowField(int step, double time, List<FireModel.FireBlockChange> fireChanges) {
-        if (!fireChanges.isEmpty()) {
+    private void maybeRecomputeFlowField(int step, double time,
+                                         List<FireModel.FireBlockChange> fireChanges,
+                                         List<FireModel.FireBlockChange> facilityChanges) {
+        if (!fireChanges.isEmpty() || !facilityChanges.isEmpty()) {
             flowTrigger.markFireBlockedChanged();
         }
         if (flowTrigger.shouldRecompute(step, ctx.smoke.field())) {
@@ -361,7 +425,18 @@ public final class SimEngine {
         }
     }
 
-    /** §6.2.8 结束条件（M1 无终态集合，按 maxSteps/maxTime/空场景判定）。 */
+    /** 设施 extinguish 造成的阻断清除，事件 reason 与火焰自身变化区分（AC-13-04）。 */
+    private void collectFacilityMetrics(List<FireModel.FireBlockChange> changes, int step, double time) {
+        for (FireModel.FireBlockChange c : changes) {
+            Map<String, Object> extras = new LinkedHashMap<String, Object>();
+            int[] cell = {ctx.grid.ix(c.cellIndex), ctx.grid.iy(c.cellIndex)};
+            extras.put("cell", cell);
+            extras.put("reason", c.blocked ? "fire_intensity_over_threshold" : "facility_extinguish");
+            ctx.runWriter.addEvent("fire_block_changed", step, time, extras);
+        }
+    }
+
+    /** §6.2.8 结束条件：终态集合 / maxSteps / maxTime / 空场景。 */
     private void checkTermination(int step, double time) {
         // 已被隔离异常置为中止时，保留 aborted 状态，不被此处覆盖
         if (ctx.terminated) {
@@ -370,6 +445,13 @@ public final class SimEngine {
         if (ctx.config.agents.count == 0) {
             ctx.manifest.simulationStatus = "complete";
             ctx.manifest.terminationReason = "empty_scenario";
+            ctx.terminated = true;
+            return;
+        }
+        // §6.2.8 规则 1：所有 Agent 状态 ∈ {evacuated, incapacitated} → complete/all_terminal
+        if (ctx.agentModule != null && ctx.agentModule.allAgentsTerminal()) {
+            ctx.manifest.simulationStatus = "complete";
+            ctx.manifest.terminationReason = "all_terminal";
             ctx.terminated = true;
             return;
         }

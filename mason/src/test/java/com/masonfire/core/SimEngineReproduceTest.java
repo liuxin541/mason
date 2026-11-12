@@ -119,22 +119,31 @@ class SimEngineReproduceTest {
     }
 
     @Test
-    @DisplayName("§6.2.7 8 步顺序硬编码：火焰先于烟气，事件按 step 单调")
+    @DisplayName("§7.4 事件流契约：按 step 单调、字段齐备、与步序（Agent 步 4~6 先于指标步 7）一致")
     void eventOrderDeterministic() throws Exception {
         RunResult r = run("m1-smoke-basic.json", "order");
         ObjectMapper mapper = new ObjectMapper();
         String content = new String(Files.readAllBytes(r.runDir.resolve("events.jsonl")), "UTF-8");
         int lastStep = -1;
+        int fireCount = 0;
+        int agentCount = 0;
         for (String line : content.split("\\R")) {
             if (line.trim().isEmpty()) {
                 continue;
             }
             JsonNode e = mapper.readTree(line);
-            assertEquals("fire_block_changed", e.get("eventType").asText());
+            String type = e.get("eventType").asText();
             int step = e.get("step").asInt();
             assertTrue(step >= lastStep, "events must be emitted in step order");
+            assertTrue(e.has("time"), "event must carry time");
+            if ("fire_block_changed".equals(type)) {
+                fireCount++;
+            } else if (type.startsWith("agent_")) {
+                agentCount++;
+            }
             lastStep = step;
         }
-        assertTrue(lastStep > 0, "fire_block_changed events should be produced");
+        assertTrue(fireCount > 0, "fire_block_changed events should be produced");
+        assertTrue(agentCount > 0, "agent_evacuated events should be produced");
     }
 }

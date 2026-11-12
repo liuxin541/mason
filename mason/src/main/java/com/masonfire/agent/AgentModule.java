@@ -30,4 +30,26 @@ public interface AgentModule {
     AgentOutput collectOutput();
 
     void shutdown();
+
+    /**
+     * FR-15 AC-15-03：救援队首次到达目标的时间（s）；未启用救援队或尚未到达返回 -1。
+     *
+     * <p>默认实现返回 -1（无救援队能力），不构成对既有模块的破坏性变更。
+     */
+    default double rescueArrivalTime() {
+        return -1.0;
+    }
+
+    /**
+     * §6.2.8 规则 1：所有 Agent 是否均已进入终态（evacuated / incapacitated）。
+     * 默认返回 false（无 Agent 能力），由模块自行实现。
+     */
+    default boolean allAgentsTerminal() {
+        return false;
+    }
+
+    /** §9 指标字典原始数据快照；返回 null 表示该模块不提供（指标按 N/A 处理）。 */
+    default AgentMetrics metrics() {
+        return null;
+    }
 }

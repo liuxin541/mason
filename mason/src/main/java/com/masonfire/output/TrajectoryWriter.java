@@ -42,12 +42,12 @@ public final class TrajectoryWriter implements AutoCloseable {
                 "state", "smokeExposure", "facing"
         });
         header.put("spatialModel", "grid2d");
-        header.put("note", "M1: no Agent module; trajectory rows are reserved for V0.2.");
+        header.put("note", "§7.4 streaming archive of output.json#/trajectory (same sampled frames).");
         Files.write(runDir.resolve("trajectory.header.json"), mapper.writeValueAsBytes(header));
     }
 
     /**
-     * 输出一行轨迹（JSON Lines）。M1 不调用；V0.2 由指标采集步骤调用。
+     * 输出一行轨迹（JSON Lines）。
      */
     public void writeRow(int step, double time, String agentId, int[] cell,
                          double[] velocity, String state, double smokeExposure, int facing)
@@ -65,6 +65,28 @@ public final class TrajectoryWriter implements AutoCloseable {
         writer.write(mapper.writeValueAsString(row));
         writer.newLine();
         rowCount++;
+    }
+
+    /**
+     * 批量写出既有轨迹节点。
+     *
+     * <p>与 {@code output.json#/trajectory} 同源（同一批采样帧），保证流式存档与
+     * 组合载体逐行等价，避免两套轨迹漂移。§7.6 「jsonl 为流式存档」。
+     */
+    public void writeRows(Iterable<com.fasterxml.jackson.databind.JsonNode> rows) throws IOException {
+        if (rows == null) {
+            return;
+        }
+        for (com.fasterxml.jackson.databind.JsonNode row : rows) {
+            if (row == null) {
+                continue;
+            }
+            writer.write(mapper.writeValueAsString(row));
+            writer.newLine();
+            rowCount++;
+        }
+        // 批量写入后立即落盘：保证文件在进程异常退出前也可被外部读取
+        writer.flush();
     }
 
     public int rowCount() {
