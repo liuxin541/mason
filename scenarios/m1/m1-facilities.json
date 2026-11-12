@@ -1,0 +1,83 @@
+{
+  "scenarioId": "m1-facilities",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "json-geometry-v1",
+    "origin": [0.0, 0.0, 0.0],
+    "gridMax": [500, 500]
+  },
+  "grid": {
+    "nx": 50,
+    "ny": 30,
+    "cellSizeM": 0.5
+  },
+  "fireSources": [
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 1000.0,
+      "cell": [25, 15]
+    }
+  ],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 1.0
+  },
+  "smoke": {
+    "model": "simplified-v1",
+    "diffusionCoeff": 0.2,
+    "decayRate": 0.001,
+    "smokeYield": 0.1,
+    "maxConcentration": 1000000.0
+  },
+  "agents": {
+    "count": 10,
+    "seed": 20261111,
+    "moduleId": "default",
+    "moduleVersion": "0.3.1",
+    "spawnMode": "random"
+  },
+  "exits": [
+    {
+      "exitId": "exit-north",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [[10, 0], [11, 0]]
+    },
+    {
+      "exitId": "exit-south",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [[38, 29], [39, 29]]
+    }
+  ],
+  "facilities": [
+    {
+      "type": "extinguisher",
+      "facilityId": "ext-1",
+      "cell": [25, 14],
+      "enabled": true,
+      "capacity": 100.0
+    },
+    {
+      "type": "exit-blocker",
+      "facilityId": "blk-north",
+      "cell": [10, 0],
+      "enabled": true,
+      "capacity": 5.0
+    }
+  ],
+  "simulation": {
+    "maxSteps": 200,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}

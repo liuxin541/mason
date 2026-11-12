@@ -132,7 +132,7 @@
         "type": "object",
         "required": ["type", "facilityId", "cell"],
         "properties": {
-          "type": { "enum": ["hydrant", "window", "rescue"] },
+          "type": { "enum": ["hydrant", "window", "rescue", "extinguisher", "exit-blocker"] },
           "facilityId": { "type": "string", "minLength": 1 },
           "cell": {
             "type": "array", "items": { "type": "integer", "minimum": 0 },
