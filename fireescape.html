@@ -396,7 +396,7 @@
         /* ★ 房间监控弹窗 */
         .monitor-modal {
             position: fixed;
-            width: 360px;
+            width: 664px;
             background: #0a1628;
             border: 2px solid #4488ff;
             border-radius: 8px;
@@ -449,17 +449,20 @@
         }
         #monitor-canvas {
             display: block;
-            width: 100%;
-            height: 240px;
+            width: 640px;
+            height: 440px;
+            margin: 0 auto;
             background: #111;
             border-radius: 4px;
+            cursor: grab;
         }
+        #monitor-canvas:active { cursor: grabbing; }
         .monitor-overlay {
             position: absolute;
-            top: 8px; left: 8px;
+            top: 8px; left: 12px;
             color: #0f0;
             font-family: 'Courier New', monospace;
-            font-size: 10px;
+            font-size: 11px;
             text-shadow: 0 0 3px #000;
             pointer-events: none;
         }
@@ -470,22 +473,35 @@
             margin-bottom: 4px;
             display: inline-block;
         }
+        .monitor-hint {
+            position: absolute;
+            bottom: 8px; left: 12px;
+            color: rgba(150,180,220,0.7);
+            font-family: 'Courier New', monospace;
+            font-size: 10px;
+            text-shadow: 0 0 3px #000;
+            pointer-events: none;
+        }
         .monitor-footer {
             display: flex;
             justify-content: space-around;
-            padding: 6px 8px;
+            padding: 8px 12px;
             background: #0d1a30;
             border-top: 1px solid rgba(68,136,255,0.2);
-            font-size: 11px;
+            font-size: 12px;
             color: #9ab;
         }
         .monitor-footer .stat { text-align: center; }
         .monitor-footer .stat-val {
             color: #fff;
             font-weight: bold;
-            font-size: 13px;
+            font-size: 15px;
         }
         #minimap.monitor-mode { cursor: crosshair; }
+    /* 房间监控整体停用（2026-11-07）：隐藏入口按钮、弹窗与图例 */
+    #btn-monitor { display: none !important; }
+    #monitor-modal { display: none !important; }
+    #lg-monitor { display: none !important; }
         .room-highlight {
             position: absolute;
             pointer-events: none;
@@ -679,7 +695,7 @@
                     <div class="lg-row"><span class="lg-swatch" style="background:#ff5722"></span>火源</div>
                     <div class="lg-row"><span class="lg-swatch" style="background:rgba(100,140,180,0.6)"></span>烟雾</div>
                     <div class="lg-row"><span class="lg-swatch" style="background:#ffffff"></span>人员</div>
-                    <div class="lg-row"><span class="lg-swatch" style="background:#00aaff"></span>监控点</div>
+                    <div class="lg-row" id="lg-monitor"><span class="lg-swatch" style="background:#00aaff"></span>监控点</div>
                 </div>
             </div>
         </div>
@@ -723,11 +739,12 @@
             <button class="monitor-close" id="monitor-close-btn" title="关闭">✕</button>
         </div>
         <div class="monitor-body">
-            <canvas id="monitor-canvas" width="352" height="240"></canvas>
+            <canvas id="monitor-canvas" width="640" height="440"></canvas>
             <div class="monitor-overlay">
-                <div class="cam-label" id="monitor-cam-label">CAM-01 | 天花板俯瞰</div>
+                <div class="cam-label" id="monitor-cam-label">3D 透视 | 可旋转缩放</div>
                 <div id="monitor-time-label">--:--:--</div>
             </div>
+            <div class="monitor-hint">左键旋转 · 滚轮缩放 · 右键平移 · 双击重置视角</div>
         </div>
         <div class="monitor-footer">
             <div class="stat"><div>人员</div><div class="stat-val" id="monitor-persons">0</div></div>
@@ -850,13 +867,22 @@
     let minimapHover = null;   // {x, y, z, type} 当前悬停的格子
     let minimapOptions = { grid: true, overlay: false, scale: true, focus: true };
     let thumbCanvases = [];    // 侧边缩略条 canvas 列表
-    // ★ 房间监控系统
+    // ★ 房间监控系统（2026-11-07 整体停用：用户确认房间识别仍不完整，决定停用；保留代码以便日后根因修复后重新启用）
+    const MONITOR_ENABLED = false;
     let roomMonitorMode = false;
     let detectedRooms = [];
     let roomLabelGrid = null;
     let activeMonitorRoom = null;
+    let monitorRenderInterval = null;
     let monitorRenderer = null;
     let monitorCanvasEl = null;
+    let monitorControls = null;
+    let monitorScene = null;
+    let monitorFireParticles = null;
+    let monitorSmokeMesh = null;
+    let monitorPersonGroup = null;
+    let monitorFireGlowMesh = null;
+    let monitorStaticGroup = null;
     let monitorDragState = { dragging: false, offsetX: 0, offsetY: 0 };
     let lastRoomGridKey = '';
 
@@ -1004,21 +1030,31 @@
     // 预计算门洞掩码：区分真正的门洞（短通道）和走廊（长通道）
     function buildDoorwayMask(slice, w, h) {
         const mask = new Uint8Array(w * h);
-        // 第一遍：标记所有狭窄通道候选（左右是墙 或 上下是墙）
-        const hCandidate = new Uint8Array(w * h); // 水平狭窄（左右是墙）
-        const vCandidate = new Uint8Array(w * h); // 垂直狭窄（上下是墙）
+        const isWall = (x, y) => (x >= 0 && x < w && y >= 0 && y < h && slice[x] && slice[x][y] === 1);
+        const isOpen = (x, y) => (x >= 0 && x < w && y >= 0 && y < h && slice[x] && slice[x][y] !== 1);
+        // 第一遍：标记狭窄通道候选
+        // 水平门洞：左右是墙（或边界），且通道在垂直方向较短
+        // 垂直门洞：上下是墙（或边界），且通道在水平方向较短
+        const hCandidate = new Uint8Array(w * h);
+        const vCandidate = new Uint8Array(w * h);
         for (let x = 0; x < w; x++) {
             for (let y = 0; y < h; y++) {
-                if (!slice[x] || slice[x][y] === 1) continue;
-                const leftWall = (x > 0 && slice[x-1] && slice[x-1][y] === 1);
-                const rightWall = (x < w-1 && slice[x+1] && slice[x+1][y] === 1);
-                const upWall = (y > 0 && slice[x] && slice[x][y-1] === 1);
-                const downWall = (y < h-1 && slice[x] && slice[x][y+1] === 1);
+                if (!isOpen(x, y)) continue;
+                const leftWall = (x === 0) || isWall(x-1, y);
+                const rightWall = (x === w-1) || isWall(x+1, y);
+                const upWall = (y === 0) || isWall(x, y-1);
+                const downWall = (y === h-1) || isWall(x, y+1);
+                // 水平门洞：左右被墙夹住
                 if (leftWall && rightWall) hCandidate[x * h + y] = 1;
+                // 垂直门洞：上下被墙夹住
                 if (upWall && downWall) vCandidate[x * h + y] = 1;
+                // 角落门洞：三个方向是墙（L型转角处的通道）
+                const wallCount = (leftWall?1:0) + (rightWall?1:0) + (upWall?1:0) + (downWall?1:0);
+                if (wallCount >= 3) mask[x * h + y] = 1;
             }
         }
-        // 第二遍：对水平狭窄候选，检查垂直方向连续长度；>2则是走廊，不算门洞
+        // 第二遍：水平门洞候选 — 垂直方向连续长度 <=4 才算门洞（>4是走廊）
+        const DOOR_MAX_LEN = 4;
         for (let x = 0; x < w; x++) {
             let runStart = -1;
             for (let y = 0; y <= h; y++) {
@@ -1026,14 +1062,14 @@
                 if (isHCand && runStart === -1) runStart = y;
                 if (!isHCand && runStart !== -1) {
                     const runLen = y - runStart;
-                    if (runLen <= 2) {
+                    if (runLen <= DOOR_MAX_LEN) {
                         for (let yy = runStart; yy < y; yy++) mask[x * h + yy] = 1;
                     }
                     runStart = -1;
                 }
             }
         }
-        // 对垂直狭窄候选，检查水平方向连续长度；>2则是走廊，不算门洞
+        // 垂直门洞候选 — 水平方向连续长度 <=4
         for (let y = 0; y < h; y++) {
             let runStart = -1;
             for (let x = 0; x <= w; x++) {
@@ -1041,7 +1077,7 @@
                 if (isVCand && runStart === -1) runStart = x;
                 if (!isVCand && runStart !== -1) {
                     const runLen = x - runStart;
-                    if (runLen <= 2) {
+                    if (runLen <= DOOR_MAX_LEN) {
                         for (let xx = runStart; xx < x; xx++) mask[xx * h + y] = 1;
                     }
                     runStart = -1;
@@ -1058,8 +1094,10 @@
         lastRoomGridKey = gridKey;
         detectedRooms = [];
         const depth = currentData.depth || 1;
-        const w = currentData.width || 1;
-        const h = currentData.height || 1;
+        // ★ 使用 obstacle 数组的实际维度（处理 stride>1 的情况，如BIM模型 stride=2）
+        const firstSlice = currentData.obstacle[0];
+        const w = firstSlice ? firstSlice.length : (currentData.width || 1);
+        const h = (firstSlice && firstSlice[0]) ? firstSlice[0].length : (currentData.height || 1);
         roomLabelGrid = new Array(depth);
         for (let z = 0; z < depth; z++) {
             roomLabelGrid[z] = new Array(w);
@@ -1071,12 +1109,30 @@
         for (let z = 0; z < depth; z++) {
             const slice = currentData.obstacle[z];
             if (!slice) continue;
+            // ★ 墙体膨胀法：将墙体膨胀1格，堵住窄门洞，使洪水填充能正确分割房间
+            //   （BIM模型的门洞不符合"左右/上下都是墙"的狭窄通道模式，传统门洞检测失效）
+            const DILATE_R = 1;
+            const dilated = new Uint8Array(w * h);
+            for (let x = 0; x < w; x++) {
+                for (let y = 0; y < h; y++) {
+                    if (slice[x] && slice[x][y] === 1) {
+                        for (let dx = -DILATE_R; dx <= DILATE_R; dx++) {
+                            for (let dy = -DILATE_R; dy <= DILATE_R; dy++) {
+                                const nx = x + dx, ny = y + dy;
+                                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                                    dilated[nx * h + ny] = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             const doorwayMask = buildDoorwayMask(slice, w, h);
             const visited = new Uint8Array(w * h);
             for (let sx = 0; sx < w; sx++) {
                 for (let sy = 0; sy < h; sy++) {
                     if (visited[sx * h + sy]) continue;
-                    if (slice[sx] && slice[sx][sy] === 1) { visited[sx * h + sy] = 1; continue; }
+                    if (dilated[sx * h + sy]) { visited[sx * h + sy] = 1; continue; }
                     if (doorwayMask[sx * h + sy]) { visited[sx * h + sy] = 1; continue; }
                     const cells = [];
                     const queue = [[sx, sy]];
@@ -1096,7 +1152,7 @@
                             const nx = nbrs[ni][0], ny = nbrs[ni][1];
                             if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
                             if (visited[nx * h + ny]) continue;
-                            if (slice[nx] && slice[nx][ny] === 1) continue;
+                            if (dilated[nx * h + ny]) continue;
                             if (doorwayMask[nx * h + ny]) { visited[nx * h + ny] = 1; continue; }
                             visited[nx * h + ny] = 1;
                             queue.push([nx, ny]);
@@ -1130,10 +1186,13 @@
 
     // 计算房间中心和范围（用于正交相机裁剪和平面图标记）
     function getRoomBounds(room) {
-        const xMin = room.minX * dx;
-        const xMax = (room.maxX + 1) * dx;
-        const zMin = room.minY * dx;
-        const zMax = (room.maxY + 1) * dx;
+        // ★ 网格按 stride 降采样: 降采样索引 x 对应的世界尺寸 = dx*stride（与 3D 主视图一致）
+        const st = (currentData && currentData.stride) || 1;
+        const vdx = dx * st;
+        const xMin = room.minX * vdx;
+        const xMax = (room.maxX + 1) * vdx;
+        const zMin = room.minY * vdx;
+        const zMax = (room.maxY + 1) * vdx;
         return {
             xMin: xMin, xMax: xMax, zMin: zMin, zMax: zMax,
             centerX: (xMin + xMax) / 2,
@@ -1143,36 +1202,432 @@
         };
     }
 
+    // 获取房间所在楼层的垂直范围（地板z -> 天花板z）
+    function getFloorVerticalExtent(roomZ) {
+        const depth = (currentData && currentData.depth) || 1;
+        // ★ 优先使用 detectFloors() 生成的楼层区间 [bottom, top) 来确定房间所属楼层的完整垂直范围。
+        //   旧实现仅用 detectedFloors（displayZ 离散值）匹配：由于 displayZ 跳过了楼板层，
+        //   而 room.z（房间识别时所在 z 层）往往正是楼板层，两者对不上会走入错误分支，
+        //   把 floorZ..ceilZ 压缩成单薄的一两层 —— 于是监控里墙只显示一小段，人员/火源/烟雾被 z 过滤全卡成 0。
+        if (floorRanges && floorRanges.length > 0) {
+            // 1) 找到 roomZ 所属的楼层区间
+            for (let i = 0; i < floorRanges.length; i++) {
+                const r = floorRanges[i];
+                if (roomZ >= r.bottom && roomZ < r.top) {
+                    const top = Math.min(r.top, depth);
+                    return {
+                        floorZ: r.bottom,
+                        ceilZ: top - 1,
+                        floorY: r.bottom * dz,
+                        ceilY: top * dz,
+                        centerY: (r.bottom * dz + top * dz) / 2,
+                        height: (top - r.bottom) * dz
+                    };
+                }
+            }
+            // 2) roomZ 不在任何楼层区间：取最近楼层的区间（避免退化为单层）
+            let best = floorRanges[0], bd = Infinity;
+            for (let i = 0; i < floorRanges.length; i++) {
+                const r = floorRanges[i];
+                const d = Math.min(Math.abs(roomZ - r.bottom), Math.abs(roomZ - r.top));
+                if (d < bd) { bd = d; best = r; }
+            }
+            const top = Math.min(best.top, depth);
+            return {
+                floorZ: best.bottom,
+                ceilZ: top - 1,
+                floorY: best.bottom * dz,
+                ceilY: top * dz,
+                centerY: (best.bottom * dz + top * dz) / 2,
+                height: (top - best.bottom) * dz
+            };
+        }
+        // 兜底：未检测到楼层时，使用整栋楼范围
+        const ceilZ = depth - 1;
+        return {
+            floorZ: 0,
+            ceilZ: ceilZ,
+            floorY: 0,
+            ceilY: (ceilZ + 1) * dz,
+            centerY: (ceilZ + 1) * dz / 2,
+            height: (ceilZ + 1) * dz
+        };
+    }
+
+    // 创建监控相机（透视3D）
     function createRoomCamera(room) {
         if (!room) return null;
         if (room.camera) return room.camera;
         const b = getRoomBounds(room);
-        // 正交相机：从房间正上方俯瞰，视野精确裁剪到房间边界
-        // 加0.5m边距，确保墙体完整可见
-        const margin = 0.5;
-        const viewW = b.width + margin * 2;
-        const viewH = b.depth + margin * 2;
-        // 适配监控canvas宽高比(352:240)，取较大者确保房间完整显示
-        const aspect = 352 / 240;
-        let halfW = viewW / 2;
-        let halfH = viewH / 2;
-        if (halfW / halfH > aspect) {
-            halfH = halfW / aspect;
-        } else {
-            halfW = halfH * aspect;
-        }
-        const cam = new THREE.OrthographicCamera(
-            -halfW, halfW, halfH, -halfH, 0.1, 200
+        const vExt = getFloorVerticalExtent(room.z);
+        const centerY = vExt.centerY;
+        const maxDim = Math.max(b.width, b.depth, vExt.height, 3);
+        const cam = new THREE.PerspectiveCamera(55, 640 / 440, 0.1, 500);
+        const dist = maxDim * 1.3;
+        const elev = Math.PI / 4;
+        const azim = Math.PI / 4;
+        cam.position.set(
+            b.centerX + dist * Math.cos(elev) * Math.cos(azim),
+            centerY + dist * Math.sin(elev),
+            b.centerZ + dist * Math.cos(elev) * Math.sin(azim)
         );
-        // 相机放在房间中心正上方（天花板以上1m），垂直向下看
-        const camY = (room.z + 1) * dx * 2 + 1;
-        cam.position.set(b.centerX, camY, b.centerZ);
-        cam.lookAt(b.centerX, 0, b.centerZ);
-        cam.up.set(0, 0, -1);  // 让画面"上"方向对应平面图的-y方向，与平面图一致
+        cam.lookAt(b.centerX, centerY, b.centerZ);
         cam.updateProjectionMatrix();
         room.camera = cam;
         room.bounds = b;
+        room.centerY = centerY;
+        room.floorY = vExt.floorY;
+        room.ceilY = vExt.ceilY;
         return cam;
+    }
+
+    // 重置监控相机到初始视角
+    function resetMonitorCamera() {
+        if (!activeMonitorRoom || !monitorControls) return;
+        const room = activeMonitorRoom;
+        const b = getRoomBounds(room);
+        const vExt = getFloorVerticalExtent(room.z);
+        const centerY = vExt.centerY;
+        const maxDim = Math.max(b.width, b.depth, vExt.height, 3);
+        const dist = maxDim * 1.3;
+        const elev = Math.PI / 4;
+        const azim = Math.PI / 4;
+        monitorControls.object.position.set(
+            b.centerX + dist * Math.cos(elev) * Math.cos(azim),
+            centerY + dist * Math.sin(elev),
+            b.centerZ + dist * Math.cos(elev) * Math.sin(azim)
+        );
+        monitorControls.target.set(b.centerX, centerY, b.centerZ);
+        monitorControls.update();
+    }
+
+    // ★ 构建独立的房间3D场景（只包含选中房间，不包含建筑其他部分）
+    function buildMonitorRoom(room) {
+        if (!room) return;
+        disposeMonitorRoom();
+        const b = getRoomBounds(room);
+        // ★ 降采样体素世界尺寸（与 3D 主视图一致：全分辨率索引 × dx）
+        const st = (currentData && currentData.stride) || 1;
+        const vdx = dx * st;
+        // ★ 获取楼层完整垂直范围（地板 -> 天花板，可能跨越多个体素层）
+        const vExt = getFloorVerticalExtent(room.z);
+        const floorY = vExt.floorY;
+        const ceilY = vExt.ceilY;
+        const centerY = vExt.centerY;
+
+        // ★ 房间边界只含开放空间，墙体在边界外1格。扩展扫描范围以包含墙体。
+        const gridW = (currentData && currentData.width) || (room.maxX + 2);
+        const gridH = (currentData && currentData.height) || (room.maxY + 2);
+        const wMinX = Math.max(0, room.minX - 1);
+        const wMaxX = Math.min(gridW - 1, room.maxX + 1);
+        const wMinY = Math.max(0, room.minY - 1);
+        const wMaxY = Math.min(gridH - 1, room.maxY + 1);
+        // 含墙体的世界坐标范围
+        const wallXMin = wMinX * vdx;
+        const wallXMax = (wMaxX + 1) * vdx;
+        const wallZMin = wMinY * vdx;
+        const wallZMax = (wMaxY + 1) * vdx;
+        const wallCenterX = (wallXMin + wallXMax) / 2;
+        const wallCenterZ = (wallZMin + wallZMax) / 2;
+        const wallWidth = wallXMax - wallXMin;
+        const wallDepth = wallZMax - wallZMin;
+
+        // 独立场景
+        monitorScene = new THREE.Scene();
+        monitorScene.background = new THREE.Color(0x0a0a12);
+
+        // 光照
+        const amb = new THREE.AmbientLight(0xffffff, 0.55);
+        monitorScene.add(amb);
+        const dir = new THREE.DirectionalLight(0xffeedd, 0.7);
+        dir.position.set(b.centerX + 10, ceilY + 5, b.centerZ + 10);
+        monitorScene.add(dir);
+        // 暖色调补光（模拟火灾环境）
+        const warm = new THREE.PointLight(0xff6633, 0.4, 50);
+        warm.position.set(b.centerX, centerY, b.centerZ);
+        monitorScene.add(warm);
+
+        monitorStaticGroup = new THREE.Group();
+
+        // 地板（覆盖含墙体的完整范围）
+        const floorGeo = new THREE.PlaneGeometry(wallWidth, wallDepth);
+        const floorMat = new THREE.MeshLambertMaterial({ color: 0x2a2a35 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.set(wallCenterX, floorY, wallCenterZ);
+        monitorStaticGroup.add(floor);
+
+        // 天花板（半透明，便于从上方观察内部）
+        const ceilMat = new THREE.MeshLambertMaterial({
+            color: 0x3a3a48, transparent: true, opacity: 0.2, side: THREE.DoubleSide
+        });
+        const ceil = new THREE.Mesh(floorGeo, ceilMat);
+        ceil.rotation.x = -Math.PI / 2;
+        ceil.position.set(wallCenterX, ceilY, wallCenterZ);
+        monitorStaticGroup.add(ceil);
+
+        // ★ 墙体：扫描楼层垂直层（floorZ -> ceilZ），构建真实房间高度
+        if (currentData && currentData.obstacle) {
+            const matrices = [];
+            const dummy = new THREE.Object3D();
+            const depth = (currentData.depth) || 1;
+            // 在指定 z 范围内收集墙体体素
+            const collectWalls = (z0, z1) => {
+                for (let zz = z0; zz <= z1; zz++) {
+                    const slice = currentData.obstacle[zz];
+                    if (!slice) continue;
+                    const yPos = zz * dz + dz / 2;
+                    for (let x = wMinX; x <= wMaxX; x++) {
+                        const col = slice[x];
+                        if (!col) continue;
+                        for (let y = wMinY; y <= wMaxY; y++) {
+                            if (col[y] === 1) {
+                                dummy.position.set(x * vdx + vdx/2, yPos, y * vdx + vdx/2);
+                                dummy.updateMatrix();
+                                matrices.push(dummy.matrix.clone());
+                            }
+                        }
+                    }
+                }
+            };
+            // 第一遍：楼层垂直范围内扫描
+            collectWalls(Math.max(0, vExt.floorZ), Math.min(depth - 1, vExt.ceilZ));
+            // 兜底：若楼层范围内未找到墙（displayZ 偏移等），全楼扫描确保墙体出现
+            if (matrices.length === 0) {
+                collectWalls(0, depth - 1);
+            }
+            if (matrices.length > 0) {
+                const wallGeo = new THREE.BoxGeometry(vdx * 0.95, dz * 0.95, vdx * 0.95);
+                const wallMat = new THREE.MeshLambertMaterial({ color: 0x9a9588 });
+                const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, matrices.length);
+                for (let i = 0; i < matrices.length; i++) wallMesh.setMatrixAt(i, matrices[i]);
+                wallMesh.instanceMatrix.needsUpdate = true;
+                // ★ 关键：实例摆在世界坐标（远离原点），关闭视锥剔除否则整批被剔除、墙全不可见
+                wallMesh.frustumCulled = false;
+                monitorStaticGroup.add(wallMesh);
+            }
+        }
+
+        // 房间边界线框（绿色，标识监控范围）
+        const boxGeo = new THREE.BoxGeometry(wallWidth, ceilY - floorY, wallDepth);
+        const boxEdges = new THREE.EdgesGeometry(boxGeo);
+        const boxMat = new THREE.LineBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.35 });
+        const roomBox = new THREE.LineSegments(boxEdges, boxMat);
+        roomBox.position.set(wallCenterX, centerY, wallCenterZ);
+        monitorStaticGroup.add(roomBox);
+
+        monitorScene.add(monitorStaticGroup);
+
+        // 独立的火焰粒子系统（只服务于本房间）
+        monitorFireParticles = new FireParticleSystem(monitorScene, 800);
+
+        // 动态元素容器
+        monitorPersonGroup = new THREE.Group();
+        monitorScene.add(monitorPersonGroup);
+
+        // 立即同步一次动态数据
+        updateMonitorRoom();
+    }
+
+    // ★ 同步房间动态数据（火焰、烟雾、人员、高温体素）—— 与主系统实时同步
+    function updateMonitorRoom() {
+        if (!activeMonitorRoom || !monitorScene || !currentData) return;
+        const room = activeMonitorRoom;
+        const vExt = getFloorVerticalExtent(room.z);
+        const st = (currentData && currentData.stride) || 1;
+        // ★ 火源为全分辨率坐标，房间包围盒为降采样坐标：用 floor(f.x/st) 对齐
+        const roomSources = (currentData.fireSources || []).filter(f =>
+            f.z >= vExt.floorZ && f.z <= vExt.ceilZ &&
+            Math.floor(f.x / st) >= room.minX && Math.floor(f.x / st) <= room.maxX &&
+            Math.floor(f.y / st) >= room.minY && Math.floor(f.y / st) <= room.maxY
+        );
+        if (monitorFireParticles) {
+            // 传入全分辨率火源坐标，粒子系统按 f.x*dx 摆放在世界坐标（与墙体 vdx 一致）
+            monitorFireParticles.updateSources(roomSources, dx, dz, null, 1);
+        }
+
+        // 2. 烟雾体素（半透明立方体，浓度越高颜色越深、不透明度越高）
+        updateMonitorSmoke(room);
+
+        // 3. 高温体素发光（火焰蔓延区域）
+        updateMonitorFireGlow(room);
+
+        // 4. 人员
+        updateMonitorPersons(room);
+    }
+
+    function updateMonitorSmoke(room) {
+        if (!monitorScene || !currentData || !currentData.smoke) return;
+        const vExt = getFloorVerticalExtent(room.z);
+        const st = (currentData && currentData.stride) || 1;
+        const vdx = dx * st;
+        const matrices = [];
+        const colors = [];
+        const dummy = new THREE.Object3D();
+        const tmpColor = new THREE.Color();
+
+        // ★ 扫描楼层全部垂直层的烟雾
+        for (let zz = vExt.floorZ; zz <= vExt.ceilZ; zz++) {
+            const smokeLayer = currentData.smoke[zz];
+            if (!smokeLayer) continue;
+            const yPos = zz * dz + dz / 2;
+            for (let x = room.minX; x <= room.maxX; x++) {
+                for (let y = room.minY; y <= room.maxY; y++) {
+                    const s = (smokeLayer[x] && smokeLayer[x][y]) || 0;
+                    if (s < 0.03) continue;
+                    const gray = Math.max(0.15, 0.65 - s * 0.5);
+                    tmpColor.setRGB(gray, gray, gray * 1.05);
+                    dummy.position.set(x * vdx + vdx/2, yPos, y * vdx + vdx/2);
+                    const sc = 0.7 + Math.min(0.3, s * 0.3);
+                    dummy.scale.set(sc, sc, sc);
+                    dummy.updateMatrix();
+                    matrices.push(dummy.matrix.clone());
+                    colors.push(tmpColor.clone());
+                }
+            }
+        }
+
+        // 移除旧烟雾
+        if (monitorSmokeMesh) {
+            monitorScene.remove(monitorSmokeMesh);
+            monitorSmokeMesh.geometry.dispose();
+            monitorSmokeMesh.material.dispose();
+            monitorSmokeMesh = null;
+        }
+        if (matrices.length > 0) {
+            const smokeGeo = new THREE.BoxGeometry(vdx * 0.85, dz * 0.85, vdx * 0.85);
+            const smokeMat = new THREE.MeshLambertMaterial({
+                vertexColors: true, transparent: true, opacity: 0.5, depthWrite: false
+            });
+            monitorSmokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, matrices.length);
+            for (let i = 0; i < matrices.length; i++) {
+                monitorSmokeMesh.setMatrixAt(i, matrices[i]);
+                monitorSmokeMesh.setColorAt(i, colors[i]);
+            }
+            monitorSmokeMesh.instanceMatrix.needsUpdate = true;
+            monitorSmokeMesh.instanceColor.needsUpdate = true;
+            monitorSmokeMesh.renderOrder = 1;
+            // ★ 实例位于世界坐标，关闭视锥剔除否则整批被剔除不可见
+            monitorSmokeMesh.frustumCulled = false;
+            monitorScene.add(monitorSmokeMesh);
+        }
+    }
+
+    function updateMonitorFireGlow(room) {
+        if (!monitorScene || !currentData || !currentData.fire) return;
+        const vExt = getFloorVerticalExtent(room.z);
+        const st = (currentData && currentData.stride) || 1;
+        const vdx = dx * st;
+        const matrices = [];
+        const colors = [];
+        const dummy = new THREE.Object3D();
+        const tmpColor = new THREE.Color();
+        const glowThresh = T_AMB + 20;
+
+        // ★ 扫描楼层全部垂直层的高温体素
+        for (let zz = vExt.floorZ; zz <= vExt.ceilZ; zz++) {
+            const fireLayer = currentData.fire[zz];
+            if (!fireLayer) continue;
+            const yPos = zz * dz + dz / 2;
+            for (let x = room.minX; x <= room.maxX; x++) {
+                for (let y = room.minY; y <= room.maxY; y++) {
+                    const t = (fireLayer[x] && fireLayer[x][y]) || T_AMB;
+                    if (t < glowThresh) continue;
+                    const intensity = Math.min(1, (t - T_AMB) / 600);
+                    if (intensity < 0.3) {
+                        tmpColor.setRGB(1.0, 0.7 + intensity, 0.2);
+                    } else if (intensity < 0.7) {
+                        tmpColor.setRGB(1.0, 0.4 + (1-intensity)*0.3, 0.1);
+                    } else {
+                        tmpColor.setRGB(1.0, 0.8 + intensity*0.2, 0.5 + intensity*0.5);
+                    }
+                    dummy.position.set(x * vdx + vdx/2, yPos, y * vdx + vdx/2);
+                    dummy.scale.set(0.8, 0.8, 0.8);
+                    dummy.updateMatrix();
+                    matrices.push(dummy.matrix.clone());
+                    colors.push(tmpColor.clone());
+                }
+            }
+        }
+
+        if (monitorFireGlowMesh) {
+            monitorScene.remove(monitorFireGlowMesh);
+            monitorFireGlowMesh.geometry.dispose();
+            monitorFireGlowMesh.material.dispose();
+            monitorFireGlowMesh = null;
+        }
+        if (matrices.length > 0) {
+            const glowGeo = new THREE.BoxGeometry(vdx * 0.7, dz * 0.7, vdx * 0.7);
+            const glowMat = new THREE.MeshBasicMaterial({
+                vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false
+            });
+            monitorFireGlowMesh = new THREE.InstancedMesh(glowGeo, glowMat, matrices.length);
+            for (let i = 0; i < matrices.length; i++) {
+                monitorFireGlowMesh.setMatrixAt(i, matrices[i]);
+                monitorFireGlowMesh.setColorAt(i, colors[i]);
+            }
+            monitorFireGlowMesh.instanceMatrix.needsUpdate = true;
+            monitorFireGlowMesh.instanceColor.needsUpdate = true;
+            monitorFireGlowMesh.renderOrder = 0;
+            // ★ 实例位于世界坐标，关闭视锥剔除否则整批被剔除不可见
+            monitorFireGlowMesh.frustumCulled = false;
+            monitorScene.add(monitorFireGlowMesh);
+        }
+    }
+
+    function updateMonitorPersons(room) {
+        if (!monitorPersonGroup || !currentData || !currentData.persons) return;
+        // 清除旧人员
+        while (monitorPersonGroup.children.length > 0) {
+            const c = monitorPersonGroup.children[0];
+            monitorPersonGroup.remove(c);
+            if (c.geometry) c.geometry.dispose();
+            if (c.material) c.material.dispose();
+        }
+        const vExt = getFloorVerticalExtent(room.z);
+        const st = (currentData && currentData.stride) || 1;
+        // ★ 人员坐标为全分辨率模型坐标；房间包围盒为降采样坐标，需对齐：
+        //   降采样索引 × stride = 全分辨率索引。人员和墙体均按全分辨率世界坐标(x*dx)摆放。
+        const minXf = room.minX * st, maxXf = room.maxX * st;
+        const minYf = room.minY * st, maxYf = room.maxY * st;
+        const sphereGeo = new THREE.SphereGeometry(dx * 0.32, 8, 8);
+        const sphereMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+        for (let pi = 0; pi < currentData.persons.length; pi++) {
+            const p = currentData.persons[pi];
+            // ★ 人员落在整个楼层跨度内（非单一楼板层），与 3D 主视图一致
+            if (p[2] < vExt.floorZ || p[2] > vExt.ceilZ) continue;
+            if (p[0] < minXf || p[0] > maxXf || p[1] < minYf || p[1] > maxYf) continue;
+            const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+            sphere.position.set(p[0] * dx + dx/2, vExt.floorY + dz/2, p[1] * dx + dx/2);
+            monitorPersonGroup.add(sphere);
+        }
+    }
+
+    // 释放监控场景资源
+    function disposeMonitorRoom() {
+        if (monitorFireParticles) { monitorFireParticles.dispose(); monitorFireParticles = null; }
+        if (monitorSmokeMesh) { monitorScene && monitorScene.remove(monitorSmokeMesh); monitorSmokeMesh.geometry.dispose(); monitorSmokeMesh.material.dispose(); monitorSmokeMesh = null; }
+        if (monitorFireGlowMesh) { monitorScene && monitorScene.remove(monitorFireGlowMesh); monitorFireGlowMesh.geometry.dispose(); monitorFireGlowMesh.material.dispose(); monitorFireGlowMesh = null; }
+        if (monitorPersonGroup) {
+            while (monitorPersonGroup.children.length > 0) {
+                const c = monitorPersonGroup.children[0];
+                monitorPersonGroup.remove(c);
+                if (c.geometry) c.geometry.dispose();
+                if (c.material) c.material.dispose();
+            }
+            monitorPersonGroup = null;
+        }
+        if (monitorStaticGroup) {
+            monitorStaticGroup.traverse(obj => {
+                if (obj.geometry) obj.geometry.dispose();
+                if (obj.material) {
+                    if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+                    else obj.material.dispose();
+                }
+            });
+            monitorStaticGroup = null;
+        }
+        monitorScene = null;
     }
 
     function initMonitorRenderer() {
@@ -1185,48 +1640,95 @@
             alpha: false
         });
         monitorRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
-        monitorRenderer.setSize(352, 240, false);
+        monitorRenderer.setSize(640, 440, false);
         monitorRenderer.setClearColor(0x0a0a12, 1);
+        // 双击重置视角
+        monitorCanvasEl.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            resetMonitorCamera();
+        });
     }
 
-    function renderMonitor() {
-        if (!activeMonitorRoom || !monitorRenderer || !scene) return;
+    function initMonitorControls(cam) {
+        if (monitorControls) { monitorControls.dispose(); monitorControls = null; }
+        if (!cam || !monitorCanvasEl) return;
+        monitorControls = new OrbitControls(cam, monitorCanvasEl);
+        monitorControls.enableDamping = true;
+        monitorControls.dampingFactor = 0.08;
+        monitorControls.minDistance = 1;
+        monitorControls.maxDistance = 100;
+        monitorControls.maxPolarAngle = Math.PI * 0.49;  // 防止转到地板以下
+        const room = activeMonitorRoom;
+        if (room) {
+            const b = getRoomBounds(room);
+            const vExt = getFloorVerticalExtent(room.z);
+            monitorControls.target.set(b.centerX, vExt.centerY, b.centerZ);
+        }
+        monitorControls.update();
+    }
+
+    function renderMonitor(dt, ptime) {
+        if (!activeMonitorRoom || !monitorRenderer || !monitorScene) return;
         const cam = activeMonitorRoom.camera || createRoomCamera(activeMonitorRoom);
         if (!cam) return;
-        const oldBg = scene.background;
-        scene.background = new THREE.Color(0x0a0a12);
-        monitorRenderer.render(scene, cam);
-        scene.background = oldBg;
+        if (window.__monDbg) {
+            console.log('[RENDER] cam pos:', cam.position.x.toFixed(1), cam.position.y.toFixed(1), cam.position.z.toFixed(1),
+                'target:', monitorControls ? monitorControls.target.x.toFixed(1)+','+monitorControls.target.y.toFixed(1)+','+monitorControls.target.z.toFixed(1) : 'none',
+                'children:', monitorScene.children.length);
+            window.__monDbg = false;
+        }
+        if (monitorControls) monitorControls.update();
+        // 更新火焰粒子（使用监控相机做LOD，dt/ptime来自主动画循环）
+        if (monitorFireParticles && dt !== undefined) {
+            monitorFireParticles.update(dt, ptime, cam);
+        }
+        monitorRenderer.render(monitorScene, cam);
     }
 
     function updateMonitorStats() {
         if (!activeMonitorRoom || !currentData) return;
         const room = activeMonitorRoom;
-        const z = room.z;
+        const vExt = getFloorVerticalExtent(room.z);
+        const st = (currentData && currentData.stride) || 1;
+        const minXf = room.minX * st, maxXf = room.maxX * st;
+        const minYf = room.minY * st, maxYf = room.maxY * st;
         let personCount = 0;
         if (currentData.persons) {
             for (let pi = 0; pi < currentData.persons.length; pi++) {
                 const p = currentData.persons[pi];
-                if (p[2] === z && p[0] >= room.minX && p[0] <= room.maxX && p[1] >= room.minY && p[1] <= room.maxY) {
-                    personCount++;
-                }
+                // ★ 人员跨越整个楼层；坐标为全分辨率，需与降采样房间包围盒对齐
+                if (p[2] < vExt.floorZ || p[2] > vExt.ceilZ) continue;
+                if (p[0] < minXf || p[0] > maxXf || p[1] < minYf || p[1] > maxYf) continue;
+                personCount++;
             }
         }
         let maxTemp = T_AMB;
-        if (currentData.fire && currentData.fire[z]) {
-            for (let x = room.minX; x <= room.maxX; x++) {
-                for (let y = room.minY; y <= room.maxY; y++) {
-                    const t = (currentData.fire[z][x] && currentData.fire[z][x][y]) || T_AMB;
-                    if (t > maxTemp) maxTemp = t;
+        if (currentData.fire) {
+            for (let zz = vExt.floorZ; zz <= vExt.ceilZ; zz++) {
+                const layer = currentData.fire[zz];
+                if (!layer) continue;
+                for (let x = room.minX; x <= room.maxX; x++) {
+                    const row = layer[x];
+                    if (!row) continue;
+                    for (let y = room.minY; y <= room.maxY; y++) {
+                        const t = row[y] || T_AMB;
+                        if (t > maxTemp) maxTemp = t;
+                    }
                 }
             }
         }
         let maxSmoke = 0;
-        if (currentData.smoke && currentData.smoke[z]) {
-            for (let x = room.minX; x <= room.maxX; x++) {
-                for (let y = room.minY; y <= room.maxY; y++) {
-                    const s = (currentData.smoke[z][x] && currentData.smoke[z][x][y]) || 0;
-                    if (s > maxSmoke) maxSmoke = s;
+        if (currentData.smoke) {
+            for (let zz = vExt.floorZ; zz <= vExt.ceilZ; zz++) {
+                const layer = currentData.smoke[zz];
+                if (!layer) continue;
+                for (let x = room.minX; x <= room.maxX; x++) {
+                    const row = layer[x];
+                    if (!row) continue;
+                    for (let y = room.minY; y <= room.maxY; y++) {
+                        const s = row[y] || 0;
+                        if (s > maxSmoke) maxSmoke = s;
+                    }
                 }
             }
         }
@@ -1234,9 +1736,10 @@
         if (currentData.fireSources) {
             for (let fi = 0; fi < currentData.fireSources.length; fi++) {
                 const f = currentData.fireSources[fi];
-                if (f.z === z && f.x >= room.minX && f.x <= room.maxX && f.y >= room.minY && f.y <= room.maxY) {
-                    fireCount++;
-                }
+                if (f.z < vExt.floorZ || f.z > vExt.ceilZ) continue;
+                if (Math.floor(f.x / st) < room.minX || Math.floor(f.x / st) > room.maxX) continue;
+                if (Math.floor(f.y / st) < room.minY || Math.floor(f.y / st) > room.maxY) continue;
+                fireCount++;
             }
         }
         const pe = document.getElementById('monitor-persons');
@@ -1255,29 +1758,45 @@
     }
 
     function openMonitor(room) {
+        if (!MONITOR_ENABLED) return;
         if (!room) return;
         activeMonitorRoom = room;
-        createRoomCamera(room);
+        const cam = createRoomCamera(room);
         initMonitorRenderer();
+        if (cam) initMonitorControls(cam);
+        // ★ 构建独立的房间3D场景（只含本房间，与主系统动态同步）
+        buildMonitorRoom(room);
         const modal = document.getElementById('monitor-modal');
         if (!modal) return;
         const floorIdx = detectedFloors.indexOf(room.z);
         const floorLabel = floorIdx >= 0 ? 'F' + (floorIdx + 1) : 'z=' + room.z;
         const roomLabel = room.id >= 0 ? ('#' + (room.id + 1)) : '区域';
         const nameEl = document.getElementById('monitor-room-name');
-        if (nameEl) nameEl.textContent = '监控 - 房间 ' + roomLabel + ' (' + floorLabel + ')';
+        if (nameEl) nameEl.textContent = '房间3D监控 - ' + roomLabel + ' (' + floorLabel + ')';
         const camEl = document.getElementById('monitor-cam-label');
-        if (camEl) camEl.textContent = '房间俯瞰 | 仅本房间 | ' + room.width + 'x' + room.height + '格 | ' + room.area + '格';
+        if (camEl) camEl.textContent = '独立房间3D | ' + room.width + 'x' + room.height + '格 | 左键旋转/滚轮缩放/右键平移';
         modal.classList.add('active');
-        modal.style.left = (window.innerWidth - 380) + 'px';
-        modal.style.top = Math.max(80, (window.innerHeight - 360) / 2) + 'px';
+        modal.style.left = Math.max(10, (window.innerWidth - 680) / 2) + 'px';
+        modal.style.top = Math.max(40, (window.innerHeight - 560) / 2) + 'px';
         updateMonitorStats();
-        addLog('打开房间 ' + roomLabel + ' (' + floorLabel + ') 监控', 'info');
+        addLog('打开房间 ' + roomLabel + ' (' + floorLabel + ') 独立3D监控', 'info');
+        // ★ setInterval渲染回退：确保在rAF被节流的环境中监控也能更新
+        if (monitorRenderInterval) clearInterval(monitorRenderInterval);
+        monitorRenderInterval = setInterval(() => {
+            if (activeMonitorRoom && monitorRenderer && monitorScene) {
+                const dt = 1/30;
+                const ptime = performance.now() / 1000;
+                renderMonitor(dt, ptime);
+            }
+        }, 1000/30);
     }
 
     function closeMonitor() {
         const modal = document.getElementById('monitor-modal');
         if (modal) modal.classList.remove('active');
+        if (monitorControls) { monitorControls.dispose(); monitorControls = null; }
+        if (monitorRenderInterval) { clearInterval(monitorRenderInterval); monitorRenderInterval = null; }
+        disposeMonitorRoom();
         activeMonitorRoom = null;
     }
 
@@ -1293,59 +1812,93 @@
         return null;
     }
 
-    // 从点击点向四个方向找墙，得到所在空间的矩形边界
+    // 从点击点做受限洪水填充，得到局部房间区域
+    // 两步法：①先用膨胀墙BFS（堵住门洞，得到单个房间）；②失败时用真实墙体受限BFS（局部区域）
     function growRoomAt(vx, vy, vz) {
         if (!currentData || !currentData.obstacle) return null;
         const slice = currentData.obstacle[vz];
         if (!slice) return null;
-        const w = currentData.width, h = currentData.height;
-        // 如果点击点在墙体上，找相邻的非墙体格子
+        // ★ 使用 obstacle 数组的实际维度（处理 stride>1）
+        const w = slice.length;
+        const h = slice[0] ? slice[0].length : 0;
+        if (w === 0 || h === 0) return null;
+        const isWall = (x, y) => (x < 0 || x >= w || y < 0 || y >= h || (slice[x] && slice[x][y] === 1));
+        // 如果点击点在墙体上，环形向外搜索最近的非墙体格子（搜索半径5）
         let sx = vx, sy = vy;
-        if (!slice[sx] || slice[sx][sy] === 1) {
-            const nbrs = [[vx+1,vy],[vx-1,vy],[vx,vy+1],[vx,vy-1]];
+        if (isWall(sx, sy)) {
             let found = false;
-            for (let i = 0; i < 4; i++) {
-                const nx = nbrs[i][0], ny = nbrs[i][1];
-                if (nx >= 0 && nx < w && ny >= 0 && ny < h && slice[nx] && slice[nx][ny] !== 1) {
-                    sx = nx; sy = ny; found = true; break;
+            for (let r = 1; r <= 5 && !found; r++) {
+                for (let dx = -r; dx <= r && !found; dx++) {
+                    for (let dy = -r; dy <= r && !found; dy++) {
+                        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                        const nx = vx + dx, ny = vy + dy;
+                        if (!isWall(nx, ny)) { sx = nx; sy = ny; found = true; }
+                    }
                 }
             }
             if (!found) return null;
         }
-        // 从点击点向左找墙
-        let minX = sx;
-        for (let x = sx - 1; x >= 0; x--) {
-            if (!slice[x] || slice[x][sy] === 1) break;
-            minX = x;
+        // ★ 内部BFS函数：从(sx,sy)扩展，遇到blocked函数返回true则停止
+        // ★ 使用 head 指针实现的队列（替代 queue.shift()），避免大区域时 O(n²) 性能崩溃
+        function bfsFrom(blockedFn, maxDim, maxCells) {
+            const visited = new Uint8Array(w * h);
+            const cells = [];
+            const queue = [[sx, sy]];
+            let head = 0;
+            visited[sx * h + sy] = 1;
+            let minX = sx, maxX = sx, minY = sy, maxY = sy;
+            while (head < queue.length) {
+                const cur = queue[head++];
+                const cx = cur[0], cy = cur[1];
+                cells.push([cx, cy]);
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+                if (cells.length >= maxCells) break;
+                const nbrs = [[cx+1,cy],[cx-1,cy],[cx,cy+1],[cx,cy-1]];
+                for (let ni = 0; ni < 4; ni++) {
+                    const nx = nbrs[ni][0], ny = nbrs[ni][1];
+                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                    if (visited[nx * h + ny]) continue;
+                    if (blockedFn(nx, ny)) continue;
+                    if (Math.abs(nx - sx) > maxDim || Math.abs(ny - sy) > maxDim) continue;
+                    visited[nx * h + ny] = 1;
+                    queue.push([nx, ny]);
+                }
+            }
+            return {cells, minX, maxX, minY, maxY};
         }
-        // 从点击点向右找墙
-        let maxX = sx;
-        for (let x = sx + 1; x < w; x++) {
-            if (!slice[x] || slice[x][sy] === 1) break;
-            maxX = x;
-        }
-        // 从点击点向上找墙
-        let minY = sy;
-        for (let y = sy - 1; y >= 0; y--) {
-            if (!slice[sx] || slice[sx][y] === 1) break;
-            minY = y;
-        }
-        // 从点击点向下找墙
-        let maxY = sy;
-        for (let y = sy + 1; y < h; y++) {
-            if (!slice[sx] || slice[sx][y] === 1) break;
-            maxY = y;
-        }
-        const width = maxX - minX + 1;
-        const height = maxY - minY + 1;
-        if (width < 2 || height < 2) return null;
-        // 收集边界框内的非墙体格子
-        const cells = [];
-        for (let x = minX; x <= maxX; x++) {
-            for (let y = minY; y <= maxY; y++) {
-                if (slice[x] && slice[x][y] !== 1) cells.push([x, y]);
+        // 构建膨胀墙（半径1），用于堵住窄门洞
+        const DILATE_R = 1;
+        const dilated = new Uint8Array(w * h);
+        for (let x = 0; x < w; x++) {
+            for (let y = 0; y < h; y++) {
+                if (slice[x] && slice[x][y] === 1) {
+                    for (let dx = -DILATE_R; dx <= DILATE_R; dx++) {
+                        for (let dy = -DILATE_R; dy <= DILATE_R; dy++) {
+                            const nx = x + dx, ny = y + dy;
+                            if (nx >= 0 && nx < w && ny >= 0 && ny < h) dilated[nx * h + ny] = 1;
+                        }
+                    }
+                }
             }
         }
+        // 门洞掩码：把门洞作为 BFS 的停止边界，避免洪水穿过门洞漏入相邻房间
+        const doorwayMask = buildDoorwayMask(slice, w, h);
+        // 合并边界：膨胀墙 或 门洞 都视为阻挡，确保得到“完整单个房间”而非局部截断
+        const blockedFn = (x, y) => dilated[x * h + y] === 1 || doorwayMask[x * h + y] === 1;
+        // ★ 放宽尺寸上限：maxDim/maxCells 仅作为“防失控”的安全阈值，
+        //   房间范围由墙体/门洞自然界定，不再因 20 格/400 格上限被截断为房间一角
+        const SAFE_DIM = 1000, SAFE_CELLS = 200000;
+        let result = bfsFrom(blockedFn, SAFE_DIM, SAFE_CELLS);
+        // 若（极少见）门洞+膨胀墙都未构成边界导致结果异常小，回退到真实墙体边界
+        if (result.cells.length < 4) {
+            result = bfsFrom(isWall, SAFE_DIM, SAFE_CELLS);
+        }
+        const {cells, minX, maxX, minY, maxY} = result;
+        const width = maxX - minX + 1;
+        const height = maxY - minY + 1;
         if (cells.length < 4) return null;
         return {
             id: -1, z: vz,
@@ -1361,6 +1914,7 @@
     }
 
     function toggleMonitorMode() {
+        if (!MONITOR_ENABLED) { addLog('房间监控功能已停用', 'warn'); return; }
         roomMonitorMode = !roomMonitorMode;
         const btn = document.getElementById('btn-monitor');
         const mm = document.getElementById('minimap');
@@ -1404,7 +1958,7 @@
                 // ★ 平面图：数据到达后立即重绘一次（小地图/缩略条/放大弹窗），保证新数据及时显示
                 drawMinimap();
                 drawThumbStrip();
-                if (activeMonitorRoom) updateMonitorStats();
+                if (activeMonitorRoom) { updateMonitorStats(); updateMonitorRoom(); }
                 if (window.__isZoomOpen && window.__isZoomOpen()) {
                     window.__drawZoomMap && window.__drawZoomMap();
                 }
@@ -2622,8 +3176,8 @@
 
         renderer.render(scene, camera);
 
-        if (activeMonitorRoom && monitorRenderer) {
-            renderMonitor();
+        if (MONITOR_ENABLED && activeMonitorRoom && monitorRenderer) {
+            renderMonitor(dt, ptime);
         }
 
         // ★ 平面图节流重绘：数据更新后由 fetchState 立即重绘，动画循环内仅降频兜底
@@ -3053,8 +3607,11 @@
                 if (!zInThisFloor(room.z)) continue;
                 const b = room.bounds || getRoomBounds(room);
                 const pos = { x: b.centerX, z: b.centerZ };
-                const vx = pos.x / dx;
-                const vy = pos.z / dx;
+                // ★ getRoomBounds 返回世界坐标(vdx=dx*stride)，除以 vdx 得到降采样索引以匹配平面图坐标空间
+                const st = (currentData && currentData.stride) || 1;
+                const vdx = dx * st;
+                const vx = pos.x / vdx;
+                const vy = pos.z / vdx;
                 const cx = vx * cellW + cellW / 2;
                 const cy = vy * cellH + cellH / 2;
                 const r = Math.max(3, cellW * 0.4);
@@ -3943,9 +4500,23 @@
             const cellW = Math.min(cvs().width / w, cvs().height / h);
             const cellH = cellW;
             const v = screenToVoxel(mx, my, cellW, cellH);
-            if (v.x < 0 || v.x >= w || v.y < 0 || v.y >= h) return;
+            // ★ Clamp坐标到有效范围（小地图缩放/平移后，点击在空白边距会越界）
+            const cx_ = Math.max(0, Math.min(w - 1, v.x));
+            const cy_ = Math.max(0, Math.min(h - 1, v.y));
+            if (cx_ !== v.x || cy_ !== v.y) { v.x = cx_; v.y = cy_; }
             if (roomMonitorMode) {
-                const room = growRoomAt(v.x, v.y, currentFloorZ);
+                // ★ 坐标转换：小地图用逻辑尺寸(width/height)，房间检测用obstacle实际维度
+                //   stride>1时需将点击坐标缩放到实际数组索引
+                const stride = currentData.stride || 1;
+                const rx = Math.floor(v.x / stride);
+                const ry = Math.floor(v.y / stride);
+                // ★ 优先使用预检测房间标签（detectRooms 已按膨胀墙+门洞正确切分出完整房间，
+                //   不会因局部洪水填充的尺寸上限而被截断）
+                //   仅在点击落在走廊/门洞/室外等无标签位置时，才回退到局部洪水填充
+                let room = findRoomAt(rx, ry, currentFloorZ);
+                if (!room) {
+                    room = growRoomAt(rx, ry, currentFloorZ);
+                }
                 if (room) {
                     openMonitor(room);
                 } else {

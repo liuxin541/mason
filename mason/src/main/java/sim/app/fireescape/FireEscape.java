@@ -166,6 +166,33 @@ public class FireEscape extends SimState {
                 }
             }
 
+            // 4.5 Auto-detect floor slabs and merge adjacent pairs (fixes BIM conversion not
+            //     emitting floor_slabs; run.py hardcodes floors=1 and IFC slabs are 2 voxels thick,
+            //     so naive detection yields [17,18,32,46,47,59,60] -> 7-8 fragmented floors).
+            //     Merging neighbours within 2 voxels gives correct bottom sequence e.g. [17,32,46,59].
+            if (semantic.floorSlabs.isEmpty()) {
+                java.util.List<Integer> detected = new java.util.ArrayList<>();
+                for (int z = 0; z < depth; z++) {
+                    int wallCount = 0;
+                    for (int x = 0; x < width; x++)
+                        for (int y = 0; y < height; y++)
+                            if (obstacleGrid.get(x, y, z) == TYPE_WALL) wallCount++;
+                    if (wallCount > (long) width * height * 0.4) detected.add(z);
+                }
+                // 合并相邻(间隔<=2)楼板，代表值取较小者(楼板底面)
+                java.util.List<Integer> merged = new java.util.ArrayList<>();
+                for (int z : detected) {
+                    if (!merged.isEmpty() && z - merged.get(merged.size() - 1) <= 2)
+                        merged.set(merged.size() - 1, Math.min(merged.get(merged.size() - 1), z));
+                    else
+                        merged.add(z);
+                }
+                semantic.floorSlabs.addAll(merged);
+                System.out.println("[BIM] 自动探测楼板层(已合并相邻成对楼板): " + merged);
+            } else {
+                System.out.println("[BIM] 使用 semantic_info.json 提供的楼板层: " + semantic.floorSlabs);
+            }
+
             // 5. 从网格边界洪水填充室外空间。门、出口和楼梯在此阶段临时封闭，
             //    防止室外区域从正常开口或竖向通道灌入建筑内部。
             rebuildInsideGridFromExterior();
@@ -1193,6 +1220,7 @@ public class FireEscape extends SimState {
     public static class SemanticInfo {
         public int floorCount = 0;
         public List<int[]> stairPositions = new ArrayList<>();
+        public List<Integer> floorSlabs = new ArrayList<>();
 
         // 坐标系统统一字段（缺省值保证向后兼容）
         public double voxelSize = 0.5;            // 缺省与 deltaX 一致
@@ -1213,6 +1241,16 @@ public class FireEscape extends SimState {
             Pattern floorPattern = Pattern.compile("\"floors\"\\s*:\\s*(\\d+)");
             Matcher fm = floorPattern.matcher(content);
             if (fm.find()) info.floorCount = Integer.parseInt(fm.group(1));
+
+            // floor_slabs: z indices of slab layers (emitted by newer run.py; otherwise auto-detected in Java loadFromVoxel)
+            Matcher fs = Pattern.compile("\"floor_slabs\"\\s*:\\s*\\[\\s*([0-9,\\s]*)\\]").matcher(content);
+            if (fs.find()) {
+                String[] nums = fs.group(1).split(",");
+                for (String num : nums) {
+                    num = num.trim();
+                    if (!num.isEmpty()) info.floorSlabs.add(Integer.parseInt(num));
+                }
+            }
 
             // voxel_size
             Matcher vs = Pattern.compile("\"voxel_size\"\\s*:\\s*([0-9.eE+-]+)").matcher(content);

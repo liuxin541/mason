@@ -1,5 +1,6 @@
 {
     "floors": 1,
+    "floor_slabs": [17, 32, 46, 59],
     "stair_positions": [],
     "grid_dims": [
         156,

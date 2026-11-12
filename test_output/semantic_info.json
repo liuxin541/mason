@@ -1,5 +1,6 @@
 {
     "floors": 3,
+    "floor_slabs": [8, 16],
     "floor_height": 8,
     "stair_positions": [
         [

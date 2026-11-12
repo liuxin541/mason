@@ -901,18 +901,22 @@ public class FireEscapeHttpServer {
         }
         sb.append("],");
 
-        // ★ 楼板层 z 索引（与 Java 端 zGround/zRoof 检测一致：墙体覆盖率 > 40% 的 z 切片）
+        // Floor-slab z indices: prefer the Java-side auto-detected (and neighbour-merged) floorSlabs
+        // from loadFromVoxel; fall back to server-side detection only if empty.
         sb.append("\"floorSlabs\":[");
-        java.util.List<Integer> slabs = new ArrayList<>();
-        for (int z=0; z<model.gridDepth; z++) {
-            int wallCount=0;
-            for (int i=0; i<model.gridWidth; i++)
-                for (int j=0; j<model.gridHeight; j++)
-                    if (model.obstacleGrid.get(i,j,z)==1) wallCount++;
-            if (wallCount > model.gridWidth * model.gridHeight * 0.4) slabs.add(z);
+        java.util.List<Integer> slabs = model.semanticInfo.floorSlabs;
+        if (slabs == null || slabs.isEmpty()) {
+            slabs = new ArrayList<>();
+            for (int z = 0; z < model.gridDepth; z++) {
+                int wallCount = 0;
+                for (int i = 0; i < model.gridWidth; i++)
+                    for (int j = 0; j < model.gridHeight; j++)
+                        if (model.obstacleGrid.get(i, j, z) == 1) wallCount++;
+                if (wallCount > model.gridWidth * model.gridHeight * 0.4) slabs.add(z);
+            }
         }
-        for (int i=0; i<slabs.size(); i++) {
-            if (i>0) sb.append(",");
+        for (int i = 0; i < slabs.size(); i++) {
+            if (i > 0) sb.append(",");
             sb.append(slabs.get(i));
         }
         sb.append("],");
