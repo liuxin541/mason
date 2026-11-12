@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.masonfire.agent.AgentModule;
 import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentOutput;
+import com.masonfire.agent.FlowFieldRecomputeTrigger;
+import com.masonfire.agent.FlowFieldSet;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.SimException;
 import com.masonfire.fire.DivergenceGuard;
@@ -30,7 +32,8 @@ import java.util.Map;
  * <p>V0.2 Phase 1：第 4~6 步统一委托给 {@link AgentModule}（当前默认 mock，无 Agent 时为 no-op）。
  * 模块由 {@link com.masonfire.agent.AgentModuleRegistry} 在 SimContext 构造期加载；
  * 步进异常由内核隔离为 SIM-002，不导致崩溃（FR-07 规则 3）。
- * 3/8 仍为空实现（FR-13/14/15/FR-07b 流场重算挂账 V0.2/V0.3）。
+ * V0.2 Phase 2：第 8 步按 §6.2.2 L1 触发条件重算全局流场（{@link FlowFieldSet}）。
+ * 3 仍为空实现（FR-13/14/15 设施，V0.3）。
  */
 public final class SimEngine {
 
@@ -44,6 +47,8 @@ public final class SimEngine {
     private final SimContext ctx;
     private FrameRenderer.FrameStats lastFrameStats;
     private boolean frameRendered;
+    private FlowFieldSet flowFields;
+    private FlowFieldRecomputeTrigger flowTrigger;
 
     public SimEngine(SimContext ctx) {
         this.ctx = ctx;
@@ -74,6 +79,13 @@ public final class SimEngine {
             abort("sim_error", ce.code(), "agent_module_init_failed", ce.render());
         } catch (SimException se) {
             abort("sim_error", "SIM-002", "agent_module_init_failed", se.getMessage());
+        }
+
+        // V0.2 Phase 2：初始化全局流场（L1）；后续在每步第 8 步按触发条件重算
+        if (!ctx.terminated) {
+            this.flowTrigger = new FlowFieldRecomputeTrigger(
+                    ctx.config.pathing.recomputeInterval, ctx.config.behavior.smokeBlockThreshold);
+            this.flowFields = new FlowFieldSet(ctx.grid, ctx.config, ctx.smoke.field(), -1);
         }
 
         if (!ctx.terminated) {
@@ -207,8 +219,8 @@ public final class SimEngine {
         // 7. 指标采集：M1 只记录 fire_block_changed 事件
         collectMetrics(changes, step, time);
 
-        // 8. 流场周期重算判断（V0.2 挂账）
-        maybeRecomputeFlowField();
+        // 8. 流场周期重算判断（V0.2 Phase 2：§6.2.2 L1）
+        maybeRecomputeFlowField(step, time, changes);
 
         checkTermination(step, time);
     }
@@ -226,8 +238,23 @@ public final class SimEngine {
         }
     }
 
-    private void maybeRecomputeFlowField() {
-        // V0.2 挂账
+    /**
+     * §6.2.2 L1 全局流场重算判断。触发条件（AC-07-06）：出口变化 / 火焰可通行性变化 /
+     * 烟气跨 block 阈值 / 周期 recomputeInterval。重算用当前步的烟气浓度快照，结果供
+     * Phase 3 出口选择评分使用（两次重算之间为过时快照，预期行为）。
+     */
+    private void maybeRecomputeFlowField(int step, double time, List<FireModel.FireBlockChange> fireChanges) {
+        if (!fireChanges.isEmpty()) {
+            flowTrigger.markFireBlockedChanged();
+        }
+        if (flowTrigger.shouldRecompute(step, ctx.smoke.field())) {
+            long t0 = System.nanoTime();
+            this.flowFields = new FlowFieldSet(ctx.grid, ctx.config, ctx.smoke.field(), step);
+            long costMs = (System.nanoTime() - t0) / 1_000_000;
+            flowTrigger.onRecomputed();
+            ctx.logger.info("SimEngine", "flowfield_recomputed",
+                    "step=" + step + " exitCount=" + flowFields.exitCount() + " costMs=" + costMs);
+        }
     }
 
     private void collectMetrics(List<FireModel.FireBlockChange> changes, int step, double time) {
