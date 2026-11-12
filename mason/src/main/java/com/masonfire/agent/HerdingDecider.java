@@ -2,14 +2,16 @@ package com.masonfire.agent;
 
 import com.masonfire.grid.Grid2D;
 
+import java.util.Random;
+
 /**
- * PRD-PROD v2.6 §6.2.7 从众（herding，Phase 3c）。
+ * PRD-PROD v2.6 §6.2.7 从众（herding，V0.3b 概率化）。
  *
- * <p>扫描 radius 内的 active agent，统计其 chosenExit 分布；若多数票 exit 与本 agent 不同
- * 且邻居数 ≥ minNeighbors，则把本 agent 的 chosenExit 改为多数 exit（facing 由后续
- * ExitChooser 重算覆盖）。
+ * <p>扫描 radius 内的 active agent，统计其 chosenExit 分布；若多数 exit 与本 agent 不同
+ * 且邻居数 ≥ minNeighbors，则以 herdingWeight 概率跟随多数 exit（Bernoulli），
+ * 否则保持自己的选择。
  *
- * <p>确定性：按 agentId 升序扫描，同票时取 exitIndex 最小。
+ * <p>确定性：Random 由模块级种子派生，同种子同结果。
  */
 public final class HerdingDecider {
 
@@ -18,14 +20,17 @@ public final class HerdingDecider {
     private final int radius;
     private final int minNeighbors;
     private final double weight;
+    private final Random rng;
 
     public HerdingDecider(Grid2D grid, AgentRecords records,
-                          int radius, int minNeighbors, double weight) {
+                          int radius, int minNeighbors, double weight,
+                          long herdingSeed) {
         this.grid = grid;
         this.records = records;
         this.radius = radius;
         this.minNeighbors = minNeighbors;
         this.weight = weight;
+        this.rng = new Random(herdingSeed);
     }
 
     /** 返回 agent i 应改为的 chosenExit；无从众返回原值。 */
@@ -37,7 +42,6 @@ public final class HerdingDecider {
         int cy = grid.iy(records.cellIndex[i]);
         short current = records.chosenExit[i];
 
-        // 统计各 exit 的邻居数
         java.util.HashMap<Short, Integer> counts = new java.util.HashMap<Short, Integer>();
         int totalNeighbors = 0;
         for (int j = 0; j < records.count; j++) {
@@ -60,7 +64,6 @@ public final class HerdingDecider {
             return current;
         }
 
-        // 找多数 exit
         short bestExit = current;
         int bestCount = counts.getOrDefault(current, 0);
         for (java.util.Map.Entry<Short, Integer> en : counts.entrySet()) {
@@ -71,8 +74,8 @@ public final class HerdingDecider {
             }
         }
 
-        // 从众概率由 weight 控制（简化：weight >= 0.5 才实际跟随）
-        if (bestCount >= minNeighbors && bestExit != current && weight >= 0.5) {
+        // V0.3b：概率化 Bernoulli 跟随
+        if (bestExit != current && rng.nextDouble() < weight) {
             return bestExit;
         }
         return current;

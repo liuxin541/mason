@@ -21,6 +21,7 @@ public final class MovementResolver {
     private final Grid2D grid;
     private final AgentRecords records;
     private final int cellCapacity;
+    private final int[] perCellCap; // V0.3b: 出口宽度覆盖，null=全局
     private final int maxCellsPerStep;
     private final int baseSpeedMilli;
     private final double smokeSpeedPenalty;
@@ -38,16 +39,37 @@ public final class MovementResolver {
                             double smokeAvoidThreshold,
                             int stuckTimeout,
                             boolean lateralAvoidEnabled) {
+        this(grid, records, cellCapacity, null, maxCellsPerStep, baseSpeedCellPerSec,
+             smokeSpeedPenalty, smokeAvoidThreshold, stuckTimeout, lateralAvoidEnabled);
+    }
+
+    public MovementResolver(Grid2D grid,
+                            AgentRecords records,
+                            int cellCapacity,
+                            int[] perCellCap,
+                            int maxCellsPerStep,
+                            double baseSpeedCellPerSec,
+                            double smokeSpeedPenalty,
+                            double smokeAvoidThreshold,
+                            int stuckTimeout,
+                            boolean lateralAvoidEnabled) {
         this.grid = grid;
         this.records = records;
         this.cellCapacity = cellCapacity;
+        this.perCellCap = perCellCap;
         this.maxCellsPerStep = maxCellsPerStep;
         this.baseSpeedMilli = (int) Math.rint(baseSpeedCellPerSec * 1000.0);
         this.smokeSpeedPenalty = smokeSpeedPenalty;
         this.smokeAvoidThreshold = smokeAvoidThreshold;
         this.stuckTimeout = stuckTimeout;
         this.lateralAvoidEnabled = lateralAvoidEnabled;
-        this.lateral = new LateralAvoider(grid, cellCapacity);
+        this.lateral = new LateralAvoider(grid, cellCapacity, perCellCap);
+    }
+
+    /** V0.3b: 查 cell 容量（出口宽度覆盖优先）。 */
+    private int capAt(int cell) {
+        if (perCellCap != null && perCellCap[cell] > 0) return perCellCap[cell];
+        return cellCapacity;
     }
 
     /** Phase 3a 兼容构造：无避烟/无 stuck 判定/无侧向绕行。 */
@@ -86,7 +108,7 @@ public final class MovementResolver {
 
                 boolean mainOk = grid.inBounds(nextX, nextY)
                         && grid.isPassable(grid.index(nextX, nextY))
-                        && records.occupancy(grid.index(nextX, nextY)) < cellCapacity
+                        && records.occupancy(grid.index(nextX, nextY)) < capAt(grid.index(nextX, nextY))
                         && (currentSmoke == null || currentSmoke[grid.index(nextX, nextY)] <= this.smokeAvoidThreshold);
 
                 if (mainOk) {

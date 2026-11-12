@@ -13,10 +13,21 @@ public final class LateralAvoider {
 
     private final Grid2D grid;
     private final int cellCapacity;
+    private final int[] perCellCap;
 
     public LateralAvoider(Grid2D grid, int cellCapacity) {
+        this(grid, cellCapacity, null);
+    }
+
+    public LateralAvoider(Grid2D grid, int cellCapacity, int[] perCellCap) {
         this.grid = grid;
         this.cellCapacity = cellCapacity;
+        this.perCellCap = perCellCap;
+    }
+
+    private int capAt(int cell) {
+        if (perCellCap != null && perCellCap[cell] > 0) return perCellCap[cell];
+        return cellCapacity;
     }
 
     /**
@@ -43,7 +54,7 @@ public final class LateralAvoider {
             int idx = grid.index(nx, ny);
             if (!grid.isPassable(idx)) continue;
             if (smoke != null && smoke[idx] > smokeAvoidThreshold) continue;
-            if (occupancyByCell[idx] >= cellCapacity) continue;
+            if (occupancyByCell[idx] >= capAt(idx)) continue;
             return d;
         }
         return -1;

@@ -24,7 +24,7 @@ import com.masonfire.grid.Grid2D;
 public class DefaultAgentModule implements AgentModule {
 
     public static final String ID = "default";
-    public static final String VERSION = "0.2.0-3c";
+    public static final String VERSION = "0.3.0";
 
     private Grid2D grid;
     private AgentRecords records;
@@ -86,14 +86,27 @@ public class DefaultAgentModule implements AgentModule {
         this.herding = new HerdingDecider(grid, records,
                 cfg.behavior.herdingRadius,
                 cfg.behavior.herdingMinNeighbors,
-                cfg.behavior.herdingWeight);
+                cfg.behavior.herdingWeight,
+                ctx.spawnSeed ^ 0x48455244L); // "HERD" 派生
         this.trigger = new FlowFieldRecomputeTrigger(
                 cfg.pathing.recomputeInterval,
                 cfg.behavior.smokeBlockThreshold);
 
+        // V0.3b: 出口宽度 → per-cell 容量（每 0.5m 宽容 1 人，下限全局值）
+        int[] perCellCap = new int[grid.size()];
+        for (ScenarioConfig.Exit ex : cfg.exits) {
+            int cap = Math.max(cellCapacity, (int) Math.round(ex.width / 0.5));
+            if (ex.cells != null) {
+                for (int[] xy : ex.cells) {
+                    int idx = grid.index(xy[0], xy[1]);
+                    perCellCap[idx] = cap;
+                }
+            }
+        }
+
         this.mover = new MovementResolver(
                 grid, records,
-                cellCapacity,
+                cellCapacity, perCellCap,
                 cfg.behavior.maxCellsPerStep,
                 cfg.behavior.baseSpeed,
                 cfg.behavior.smokeSpeedPenalty,
@@ -132,8 +145,9 @@ public class DefaultAgentModule implements AgentModule {
             recomputeFieldSet(smoke, step);
         }
 
-        // 3c：预算拥堵场
+        // V0.3b：预算拥堵场 + 每步刷新路径平均 C(e)
         crowd.update(records.occupancyByCell);
+        crowd.rebuildPaths(fieldSet);
 
         assignExits();
 
