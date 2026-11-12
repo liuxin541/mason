@@ -49,8 +49,6 @@ public final class ExitChooser {
             }
         }
 
-        double crowdHere = (crowd != null) ? crowd.densityAt(cellIdx) : 0.0;
-
         int bestIdx = -1;
         double bestCost = Double.POSITIVE_INFINITY;
 
@@ -63,7 +61,7 @@ public final class ExitChooser {
 
             double f = rawFlow / maxCost;
             double s = Math.min(1.0, (rawDose * dtCell) / Math.max(1e-9, incapacitationDose));
-            double c = crowdHere; // 3c 简化：所有出口共享当前 cell 密度
+            double c = (crowd != null) ? crowd.pathCrowdAt(i, cellIdx) : 0.0;
             double cost = alpha * f + beta * s + gamma * c;
 
             if (bestIdx < 0 || cost < bestCost - epsilon) {

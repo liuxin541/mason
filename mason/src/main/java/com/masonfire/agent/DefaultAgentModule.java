@@ -81,7 +81,7 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.pathing.exitCostEpsilon,
                 cfg.behavior.incapacitationSmokeDose,
                 ctx.dt);
-        this.crowd = new CrowdField(grid.size(), cellCapacity);
+        this.crowd = new CrowdField(grid, cellCapacity);
         this.exitChooser.setCrowdField(crowd);
         this.herding = new HerdingDecider(grid, records,
                 cfg.behavior.herdingRadius,
@@ -102,6 +102,16 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.behavior.lateralAvoidEnabled);
 
         assignExits();
+        crowd.rebuildPaths(fieldSet);
+    }
+
+    private void recomputeFieldSet(double[] smoke, int step) {
+        fieldSet = new FlowFieldSet(grid, fullCfg, smoke, step);
+        trigger.onRecomputed();
+        crowd.rebuildPaths(fieldSet);
+        if (waitingResetOnRecompute) {
+            for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
+        }
     }
 
     @Override
@@ -110,11 +120,7 @@ public class DefaultAgentModule implements AgentModule {
         double[] smoke = ctx.smoke.field();
 
         if (trigger.shouldRecompute(step, smoke)) {
-            fieldSet = new FlowFieldSet(grid, fullCfg, smoke, step);
-            trigger.onRecomputed();
-            if (waitingResetOnRecompute) {
-                for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
-            }
+            recomputeFieldSet(smoke, step);
         }
 
         int stuckWaiters = 0;
@@ -123,9 +129,7 @@ public class DefaultAgentModule implements AgentModule {
             if (st.isActive() && records.waitingStreak[i] >= rerouteCooldown) stuckWaiters++;
         }
         if (stuckWaiters >= emergencyRecomputeThreshold) {
-            fieldSet = new FlowFieldSet(grid, fullCfg, smoke, step);
-            trigger.onRecomputed();
-            for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
+            recomputeFieldSet(smoke, step);
         }
 
         // 3c：预算拥堵场
