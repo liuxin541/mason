@@ -139,29 +139,63 @@ public final class SimEngine {
         ctx.manifest.endTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
 
         // V0.2：采集模块输出并校验（非整数/越界 cell → MOD-003）
+        AgentOutput agentOut = null;
+        boolean agentOutputValid = true;
         try {
-            AgentOutput out = ctx.agentModule.collectOutput();
-            validateAgentOutput(out);
+            agentOut = ctx.agentModule.collectOutput();
+            validateAgentOutput(agentOut);
         } catch (SimException se) {
+            agentOutputValid = false;
             if (!ctx.manifest.errorCodes.contains(se.code())) {
                 ctx.manifest.errorCodes.add(se.code());
             }
             ctx.manifest.exitCode = 1;
             ctx.logger.error("SimEngine", "agent_output_invalid", se.getMessage(), se.code());
+        }
+
+        // V0.2：把最终 agent 帧写成 trajectory 行（每 agent 一行，step=finalStep）
+        // validate 失败时不写 trajectory（避免坏 cell 触发 OUT-001 掩盖 MOD-003）
+        ArrayNode trajectoryRows = new ObjectMapper().createArrayNode();
+        if (agentOutputValid && agentOut != null && agentOut.frames != null) {
+            ObjectMapper m = new ObjectMapper();
+            for (AgentOutput.AgentFrame f : agentOut.frames) {
+                com.fasterxml.jackson.databind.node.ObjectNode row = m.createObjectNode();
+                row.put("manifestId", ctx.manifest.manifestId);
+                row.put("step", ctx.step);
+                row.put("time", ctx.time);
+                row.put("agentId", f.agentId);
+                row.putArray("cell").add(f.cell[0]).add(f.cell[1]);
+                int facing = f.facing & 7;
+                int vx = 0, vy = 0;
+                switch (facing) {
+                    case 0: vy = -1; break;
+                    case 1: vx = 1; vy = -1; break;
+                    case 2: vx = 1; break;
+                    case 3: vx = 1; vy = 1; break;
+                    case 4: vy = 1; break;
+                    case 5: vx = -1; vy = 1; break;
+                    case 6: vx = -1; break;
+                    case 7: vx = -1; vy = -1; break;
+                }
+                row.putArray("velocity").add(vx).add(vy);
+                row.put("state", f.state);
+                row.put("smokeExposure", f.smokeExposure);
+                row.put("facing", facing);
+                trajectoryRows.add(row);
+            }
+        }
+
+        try {
+            ctx.runWriter.writeAll(ctx.manifest, trajectoryRows);
+        } catch (OutputException e) {
+            ctx.logger.error("SimEngine", "output_invalid", e.getMessage(), e.code());
+            throw e;
         } finally {
             try {
                 ctx.agentModule.shutdown();
             } catch (Exception ignored) {
                 // 关闭异常不阻断结果输出
             }
-        }
-
-        ArrayNode trajectoryRows = new ObjectMapper().createArrayNode(); // V0.2 前：无 Agent 轨迹行
-        try {
-            ctx.runWriter.writeAll(ctx.manifest, trajectoryRows);
-        } catch (OutputException e) {
-            ctx.logger.error("SimEngine", "output_invalid", e.getMessage(), e.code());
-            throw e;
         }
         return ctx.manifest;
     }

@@ -26,8 +26,8 @@
   "agents": {
     "count": 20,
     "seed": 20261111,
-    "moduleId": "mock",
-    "moduleVersion": "0.1.0",
+    "moduleId": "default",
+    "moduleVersion": "0.2.0-3c",
     "spawnMode": "random"
   },
   "exits": [
