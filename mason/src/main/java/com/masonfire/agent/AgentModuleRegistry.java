@@ -22,6 +22,7 @@ public final class AgentModuleRegistry {
 
     static {
         REG.put(DEFAULT_ID, MockAgentModule::new);
+        REG.put(DefaultAgentModule.ID, DefaultAgentModule::new);
     }
 
     private AgentModuleRegistry() {
