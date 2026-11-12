@@ -1,0 +1,55 @@
+{
+  "scenarioId": "m1-edge",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "json-geometry-v1",
+    "origin": [0.0, 0.0, 0.0],
+    "gridMax": [500, 500]
+  },
+  "grid": {
+    "nx": 10,
+    "ny": 10,
+    "cellSizeM": 0.5
+  },
+  "fireSources": [],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 0.0
+  },
+  "smoke": {
+    "model": "none",
+    "diffusionCoeff": 0.2,
+    "decayRate": 0.001,
+    "smokeYield": 0.1,
+    "maxConcentration": 1000000.0
+  },
+  "agents": {
+    "count": 5,
+    "seed": 20261111,
+    "moduleId": "m1-placeholder",
+    "moduleVersion": "0.1.0-M1",
+    "spawnMode": "random"
+  },
+  "exits": [
+    {
+      "exitId": "exit-east",
+      "width": 0.9,
+      "enabled": true,
+      "cells": [[9, 5]]
+    }
+  ],
+  "simulation": {
+    "maxSteps": 100,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}

@@ -1,0 +1,352 @@
+package com.masonfire.config;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.networknt.schema.JsonSchema;
+import com.networknt.schema.JsonSchemaFactory;
+import com.networknt.schema.SpecVersion;
+import com.networknt.schema.ValidationMessage;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * FR-06 / PRD-PROD v2.6 §6.1 场景配置加载。
+ *
+ * <p>顺序固定：文件可读（CFG-002）→ 解析 JSON → 必填字段路径检查（CFG-001）
+ * → networknt draft-07 Schema 校验（CFG-001，带字段路径）→ schemaVersion
+ * 主版本兼容（CFG-003）→ Jackson 绑定 → 跨字段语义校验（CFG-008/CFG-011）。
+ *
+ * <p>Schema 只从 classpath {@code /spec/scenario-config.schema.json} 读取；
+ * 该文件由 pom 把 {@code docs/spec/} 作为资源打包，冻结 spec 保持单一来源。
+ */
+public final class ConfigLoader {
+
+    public static final String SCHEMA_RESOURCE = "/spec/scenario-config.schema.json";
+    public static final int SUPPORTED_MAJOR = 1;
+    public static final int SUPPORTED_MINOR = 0;
+
+    /**
+     * §7.5：阈值/权重/容量/数量/gridMax 等参数越界属 CFG-008，
+     * 而 Schema/枚举/未知字段属 CFG-001。Schema 只报字段路径，这里按字段名分流。
+     */
+    private static final Set<String> PARAMETER_FIELDS = new HashSet<String>(Arrays.asList(
+            "gridMax", "nx", "ny", "cellSizeM", "spreadRate", "fireBlockThreshold",
+            "diffusionCoeff", "decayRate", "smokeYield", "maxConcentration",
+            "maxSteps", "maxTime", "timeStep", "maxExits",
+            "flowfieldMemoryBudgetMB", "agentMemoryBudgetMB", "count", "width",
+            "cellCapacity", "herdingWeight", "smokeAvoidThreshold", "smokeBlockThreshold",
+            "trajectoryInterval", "exitFlowWindowSeconds", "logInfoSampleRate"));
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final JsonSchema jsonSchema;
+    private final JsonNode schemaNode;
+    private final List<String> warnings = new ArrayList<String>();
+
+    public ConfigLoader() throws ConfigException {
+        this(null);
+    }
+
+    /** @param schemaPath 覆盖 classpath 中的 Schema（用于独立复核 / 外部对账） */
+    public ConfigLoader(Path schemaPath) throws ConfigException {
+        try {
+            byte[] bytes;
+            if (schemaPath != null) {
+                bytes = Files.readAllBytes(schemaPath);
+            } else {
+                InputStream in = ConfigLoader.class.getResourceAsStream(SCHEMA_RESOURCE);
+                if (in == null) {
+                    throw new ConfigException("CFG-002", SCHEMA_RESOURCE, "schema resource missing on classpath");
+                }
+                bytes = readAll(in);
+            }
+            this.schemaNode = mapper.readTree(bytes);
+            this.jsonSchema = JsonSchemaFactory
+                    .getInstance(SpecVersion.VersionFlag.V7)
+                    .getSchema(new String(bytes, StandardCharsets.UTF_8));
+        } catch (ConfigException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new ConfigException("CFG-002", SCHEMA_RESOURCE, "schema unreadable: " + e.getMessage());
+        }
+    }
+
+    public List<String> warnings() {
+        return warnings;
+    }
+
+    /** 加载文件并返回已填充默认值、已通过全部校验的配置。 */
+    public ScenarioConfig load(Path configPath) throws ConfigException {
+        if (configPath == null || !Files.isRegularFile(configPath) || !Files.isReadable(configPath)) {
+            throw new ConfigException("CFG-002", "$.config", "config file not found or unreadable: " + configPath);
+        }
+        final byte[] bytes;
+        try {
+            bytes = Files.readAllBytes(configPath);
+        } catch (IOException e) {
+            throw new ConfigException("CFG-002", "$.config", "config file unreadable: " + e.getMessage());
+        }
+        return load(bytes, configPath.toString());
+    }
+
+    /** 供测试与嵌入式调用：直接传 JSON 字节。 */
+    public ScenarioConfig load(byte[] bytes, String sourceName) throws ConfigException {
+        final JsonNode root;
+        try {
+            root = mapper.readTree(bytes);
+        } catch (IOException e) {
+            throw new ConfigException("CFG-001", "$", "malformed JSON: " + e.getMessage());
+        }
+        if (root == null || !root.isObject()) {
+            throw new ConfigException("CFG-001", "$", "root must be a JSON object");
+        }
+
+        // 1) 必填字段路径检查：保证 AC-06-02 的错误信息一定带 $.path
+        List<String> missing = new ArrayList<String>();
+        collectMissing(schemaNode, root, "$", missing);
+        if (!missing.isEmpty()) {
+            throw new ConfigException("CFG-001", missing.get(0),
+                    "missing required field(s): " + join(missing));
+        }
+
+        // 2) draft-07 Schema 校验（additionalProperties / enum / 数值边界）
+        Set<ValidationMessage> errors = jsonSchema.validate(root);
+        if (errors != null && !errors.isEmpty()) {
+            StringBuilder sb = new StringBuilder("schema validation failed: ");
+            boolean parameterOnly = true;
+            int i = 0;
+            for (ValidationMessage m : errors) {
+                if (i++ > 0) {
+                    sb.append("; ");
+                }
+                sb.append(m.getMessage());
+                if (!isParameterViolation(m.getMessage())) {
+                    parameterOnly = false;
+                }
+            }
+            throw new ConfigException(parameterOnly ? "CFG-008" : "CFG-001", "$", sb.toString());
+        }
+
+        // 3) schemaVersion 主/次/补丁版本策略（FR-06 规则 2）
+        checkSchemaVersion(root.path("schemaVersion").asText());
+
+        // 4) Jackson 绑定（FAIL_ON_UNKNOWN_PROPERTIES 默认开启，双保险）
+        final ScenarioConfig cfg;
+        try {
+            cfg = mapper.treeToValue(root, ScenarioConfig.class);
+        } catch (Exception e) {
+            throw new ConfigException("CFG-001", "$", "config binding failed: " + e.getMessage());
+        }
+        cfg.normalize();
+        cfg.configHash = ConfigHasher.hashNode(root);
+        cfg.inputHash = ConfigHasher.sha256(ConfigHasher.canonicalize(root) + "|geometry-v1-inline");
+        cfg.sourceName = sourceName;
+
+        // 5) 跨字段语义校验（Schema 表达不了的部分）
+        validateSemantics(cfg);
+        return cfg;
+    }
+
+    private void checkSchemaVersion(String version) throws ConfigException {
+        String[] parts = version.split("\\.");
+        if (parts.length != 3) {
+            throw new ConfigException("CFG-001", "$.schemaVersion", "illegal schemaVersion: " + version);
+        }
+        int major;
+        int minor;
+        try {
+            major = Integer.parseInt(parts[0]);
+            minor = Integer.parseInt(parts[1]);
+            Integer.parseInt(parts[2]);
+        } catch (NumberFormatException e) {
+            throw new ConfigException("CFG-001", "$.schemaVersion", "illegal schemaVersion: " + version);
+        }
+        if (major != SUPPORTED_MAJOR) {
+            throw new ConfigException("CFG-003", "$.schemaVersion",
+                    "incompatible major version " + major + ", expected " + SUPPORTED_MAJOR);
+        }
+        if (minor != SUPPORTED_MINOR) {
+            warnings.add("schemaVersion minor differs from supported " + SUPPORTED_MAJOR + "." + SUPPORTED_MINOR
+                    + ".x: " + version);
+        }
+    }
+
+    private void validateSemantics(ScenarioConfig cfg) throws ConfigException {
+        // building.gridMax / 硬上限
+        int[] gm = cfg.building.gridMax;
+        if (gm == null || gm.length != 2 || gm[0] < 1 || gm[1] < 1
+                || gm[0] > 500 || gm[1] > 500) {
+            throw cfg008("$.building.gridMax", "gridMax must be within [1..500]x[1..500]");
+        }
+        if (!"ifc-subset-v1".equals(cfg.building.bimFormat)
+                && !"json-geometry-v1".equals(cfg.building.bimFormat)) {
+            throw new ConfigException("CFG-001", "$.building.bimFormat", "unsupported bimFormat");
+        }
+
+        // M1 的 json-geometry-v1 内联矩形网格必须显式给出 nx/ny
+        if (cfg.grid.nx == null || cfg.grid.ny == null) {
+            throw new ConfigException("CFG-001", "$.grid.nx", "M1 json-geometry-v1 requires grid.nx / grid.ny");
+        }
+        if (cfg.grid.nx < 1 || cfg.grid.nx > 500 || cfg.grid.ny < 1 || cfg.grid.ny > 500) {
+            throw cfg008("$.grid", "grid.nx/ny must be within 1..500");
+        }
+        if (cfg.grid.cellSizeM <= 0) {
+            throw cfg008("$.grid.cellSizeM", "cellSizeM must be > 0");
+        }
+
+        if (cfg.fire.spreadRate < 0) {
+            throw cfg008("$.fire.spreadRate", "spreadRate must be >= 0");
+        }
+        if (cfg.fire.fireBlockThreshold <= 0 || cfg.fire.fireBlockThreshold > 1) {
+            throw cfg008("$.fire.fireBlockThreshold", "fireBlockThreshold must be in (0,1]");
+        }
+
+        if (!"simplified-v1".equals(cfg.smoke.model) && !"none".equals(cfg.smoke.model)) {
+            throw new ConfigException("CFG-001", "$.smoke.model", "unsupported smoke model: " + cfg.smoke.model);
+        }
+        if (cfg.smoke.diffusionCoeff <= 0 || cfg.smoke.decayRate < 0
+                || cfg.smoke.smokeYield < 0 || cfg.smoke.maxConcentration <= 0) {
+            throw cfg008("$.smoke", "smoke parameters out of range");
+        }
+        if (cfg.simulation.timeStep <= 0 || cfg.simulation.maxSteps < 100 || cfg.simulation.maxTime <= 0) {
+            throw cfg008("$.simulation", "simulation parameters out of range");
+        }
+        // FR-04 稳定性：dt <= 1/(4D + lambda)
+        double dtBound = 1.0 / (4.0 * cfg.smoke.diffusionCoeff + cfg.smoke.decayRate);
+        if (!"none".equals(cfg.smoke.model) && cfg.simulation.timeStep > dtBound + 1e-12) {
+            throw cfg008("$.simulation.timeStep",
+                    "dt=" + cfg.simulation.timeStep + " exceeds stability bound 1/(4D+lambda)=" + dtBound);
+        }
+
+        // §6.2.10 耦合双阈值（TC-CT-035）
+        if (cfg.behavior.smokeBlockThreshold <= cfg.behavior.smokeAvoidThreshold) {
+            throw cfg008("$.behavior.smokeBlockThreshold",
+                    "smokeBlockThreshold must be > behavior.smokeAvoidThreshold");
+        }
+
+        if (cfg.exits.isEmpty()) {
+            throw new ConfigException("CFG-001", "$.exits", "at least one exit is required");
+        }
+        if (cfg.exits.size() > cfg.simulation.maxExits) {
+            throw new ConfigException("CFG-011", "$.exits",
+                    "exit count " + cfg.exits.size() + " exceeds simulation.maxExits " + cfg.simulation.maxExits);
+        }
+        Set<String> ids = new HashSet<String>();
+        for (ScenarioConfig.Exit e : cfg.exits) {
+            if (e.exitId == null || !ids.add(e.exitId)) {
+                throw new ConfigException("CFG-001", "$.exits[].exitId", "exitId must be non-empty and unique");
+            }
+            if (e.cells == null || e.cells.isEmpty()) {
+                throw new ConfigException("CFG-001", "$.exits[].cells",
+                        "M1 json-geometry-v1 requires explicit exit cells");
+            }
+            for (int[] c : e.cells) {
+                if (c == null || c.length != 2 || c[0] < 0 || c[1] < 0
+                        || c[0] >= cfg.grid.nx || c[1] >= cfg.grid.ny) {
+                    throw new ConfigException("CFG-001", "$.exits[].cells", "exit cell out of grid bounds");
+                }
+            }
+        }
+
+        for (ScenarioConfig.FireSource fs : cfg.fireSources) {
+            if (fs.cell == null || fs.cell.length != 2 || fs.cell[0] < 0 || fs.cell[1] < 0
+                    || fs.cell[0] >= cfg.grid.nx || fs.cell[1] >= cfg.grid.ny) {
+                throw new ConfigException("CFG-001", "$.fireSources[].cell", "fire source cell out of grid bounds");
+            }
+            if (fs.heatReleaseRate <= 0) {
+                throw cfg008("$.fireSources[].heatReleaseRate", "heatReleaseRate must be > 0");
+            }
+        }
+
+        if ("explicit".equals(cfg.agents.spawnMode)) {
+            if (cfg.agents.spawnCells == null || cfg.agents.spawnCells.size() != cfg.agents.count) {
+                throw new ConfigException("CFG-001", "$.agents.spawnCells",
+                        "explicit spawnMode requires spawnCells.length == agents.count");
+            }
+        } else if (!"random".equals(cfg.agents.spawnMode)) {
+            throw new ConfigException("CFG-001", "$.agents.spawnMode", "unsupported spawnMode");
+        }
+    }
+
+    private static ConfigException cfg008(String path, String msg) {
+        return new ConfigException("CFG-008", path, msg);
+    }
+
+    /** Schema 报错信息中出现参数字段名时，按 §7.5 归为 CFG-008。 */
+    private static boolean isParameterViolation(String message) {
+        for (String field : PARAMETER_FIELDS) {
+            if (message.contains(field)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 递归收集 required 缺失路径（含数组 items、嵌套 properties）。 */
+    private static void collectMissing(JsonNode schema, JsonNode data, String path, List<String> out) {
+        if (schema == null || !schema.isObject()) {
+            return;
+        }
+        JsonNode req = schema.get("required");
+        if (req != null && req.isArray() && data != null && data.isObject()) {
+            for (JsonNode r : req) {
+                String name = r.asText();
+                if (!data.has(name)) {
+                    out.add(path + "." + name);
+                }
+            }
+        }
+        JsonNode props = schema.get("properties");
+        if (props != null && data != null && data.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> it = props.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                JsonNode child = data.get(e.getKey());
+                if (child != null) {
+                    collectMissing(e.getValue(), child, path + "." + e.getKey(), out);
+                }
+            }
+        }
+        JsonNode items = schema.get("items");
+        if (items != null && data != null && data.isArray()) {
+            for (int i = 0; i < data.size(); i++) {
+                collectMissing(items, data.get(i), path + "[" + i + "]", out);
+            }
+        }
+    }
+
+    private static String join(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(list.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        try {
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        return bos.toByteArray();
+    }
+}

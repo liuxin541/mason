@@ -4,25 +4,65 @@
 	xmlns="http://maven.apache.org/POM/4.0.0"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 	<modelVersion>4.0.0</modelVersion>
-	
+
 	<parent>
 		<groupId>cs.gmu.edu.eclab</groupId>
 		<artifactId>mason-build</artifactId>
 		<version>20</version>
 	</parent>
-	
+
 	<artifactId>mason</artifactId>
 	<name>mason</name>
 	<packaging>jar</packaging>
 	<url>http://maven.apache.org</url>
 
+	<!--
+		M1 工程基线（PRD-PROD v2.6 §17 / docs/internal/m1-offline-deps.md）。
+		Java 8 字节码目标不变；构建机 JDK 17 或更高均可，只要仍支持 -source/-target 8。
+		MASON 核心与 com.masonfire 生产包在同一源码树内一起编译（§1.2 / §6.0）。
+	-->
 	<properties>
 		<maven.compiler.source>1.8</maven.compiler.source>
 		<maven.compiler.target>1.8</maven.compiler.target>
-		<!-- 出生规则包含中文逻辑注释，固定编码以保证 Windows 下可直接编译。 -->
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+		<jackson.version>2.16.1</jackson.version>
+		<junit5.version>5.10.2</junit5.version>
+		<junit.platform.version>1.10.2</junit.platform.version>
+		<networknt.version>1.3.3</networknt.version>
+		<picocli.version>4.7.6</picocli.version>
+		<logback.version>1.2.13</logback.version>
+		<slf4j.version>1.7.36</slf4j.version>
+		<surefire.version>3.2.5</surefire.version>
+		<jacoco.version>0.8.11</jacoco.version>
 	</properties>
+
+	<!-- 锁定传递依赖版本：networknt / logback 会带各自的 Jackson、SLF4J -->
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-databind</artifactId>
+				<version>${jackson.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-core</artifactId>
+				<version>${jackson.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-annotations</artifactId>
+				<version>${jackson.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.slf4j</groupId>
+				<artifactId>slf4j-api</artifactId>
+				<version>${slf4j.version}</version>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 
 	<build>
 		<resources>
@@ -32,8 +72,77 @@
 			<resource>
 				<directory>src/main/resources</directory>
 			</resource>
+			<!-- 冻结的 docs/spec/*.json 直接作为 classpath 资源打包，保持单一来源、不复制 -->
+			<resource>
+				<directory>${project.basedir}/../docs/spec</directory>
+				<targetPath>spec</targetPath>
+				<includes>
+					<include>*.json</include>
+				</includes>
+			</resource>
 		</resources>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<version>3.13.0</version>
+				<configuration>
+					<source>8</source>
+					<target>8</target>
+					<encoding>UTF-8</encoding>
+					<compilerArgs>
+						<arg>-Xlint:-options</arg>
+					</compilerArgs>
+				</configuration>
+			</plugin>
+
+			<!-- JUnit 5 运行器：替换 Maven 默认 surefire（不认 JUnit Platform） -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<version>${surefire.version}</version>
+				<configuration>
+					<includes>
+						<include>**/*Test.java</include>
+					</includes>
+					<argLine>${surefireArgLine}</argLine>
+				</configuration>
+			</plugin>
+
+			<!-- 覆盖率：只排除历史原型，不排除编译（§6.0 / §11 核心模块口径） -->
+			<plugin>
+				<groupId>org.jacoco</groupId>
+				<artifactId>jacoco-maven-plugin</artifactId>
+				<version>${jacoco.version}</version>
+				<configuration>
+					<excludes>
+						<exclude>sim/app/fireescape/**</exclude>
+					</excludes>
+				</configuration>
+				<executions>
+					<execution>
+						<id>jacoco-prepare-agent</id>
+						<phase>initialize</phase>
+						<goals>
+							<goal>prepare-agent</goal>
+						</goals>
+						<configuration>
+							<propertyName>surefireArgLine</propertyName>
+						</configuration>
+					</execution>
+					<execution>
+						<id>jacoco-report</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>report</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
 	</build>
+
+	<!-- 离线文件仓库：jar 由 scripts/fetch-offline-deps.ps1 回填 -->
 	<repositories>
 		<repository>
 			<id>repository</id>
@@ -42,68 +151,114 @@
 	</repositories>
 
 	<dependencies>
+		<!-- ===== M1 生产依赖（PRD-PROD v2.6 §17） ===== -->
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-core</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-annotations</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>com.networknt</groupId>
+			<artifactId>json-schema-validator</artifactId>
+			<version>${networknt.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>info.picocli</groupId>
+			<artifactId>picocli</artifactId>
+			<version>${picocli.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.slf4j</groupId>
+			<artifactId>slf4j-api</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>ch.qos.logback</groupId>
+			<artifactId>logback-classic</artifactId>
+			<version>${logback.version}</version>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>ch.qos.logback</groupId>
+			<artifactId>logback-core</artifactId>
+			<version>${logback.version}</version>
+			<scope>runtime</scope>
+		</dependency>
+
+		<!-- ===== 测试依赖：JUnit 5 替换 junit:junit:3.8.1 ===== -->
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<version>${junit5.version}</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.platform</groupId>
+			<artifactId>junit-platform-console</artifactId>
+			<version>${junit.platform.version}</version>
+			<scope>test</scope>
+		</dependency>
+		<!--
+			兼容桥（仅 test scope，不进生产 classpath）：
+			§6.0 要求 sim.app.fireescape 的 JUnit3 历史测试「不改造、保留可跑」，
+			而 §17 要求 JUnit 5 替换 3.8.1。JUnit 4.13.2 提供 junit.framework.*，
+			Vintage 引擎让 Surefire 的 JUnit Platform 一并运行这些历史用例。
+		-->
 		<dependency>
 			<groupId>junit</groupId>
 			<artifactId>junit</artifactId>
-			<version>3.8.1</version>
+			<version>4.13.2</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.vintage</groupId>
+			<artifactId>junit-vintage-engine</artifactId>
+			<version>${junit5.version}</version>
 			<scope>test</scope>
 		</dependency>
 
+		<!-- ===== 历史 MASON / 原型依赖：保持不变，不改造、不排除编译 ===== -->
 		<dependency>
 			<groupId>java3d</groupId>
 			<artifactId>j3d-core</artifactId>
 			<version>1.3.1</version>
 		</dependency>
-
-
-		<!-- https://mvnrepository.com/artifact/java3d/j3d-core-utils -->
 		<dependency>
 			<groupId>java3d</groupId>
 			<artifactId>j3d-core-utils</artifactId>
 			<version>1.3.1</version>
 		</dependency>
-
-		<!-- https://mvnrepository.com/artifact/org.beanshell/bsh -->
 		<dependency>
 			<groupId>org.beanshell</groupId>
 			<artifactId>bsh</artifactId>
 			<version>2.0b4</version>
 		</dependency>
-		<!-- https://mvnrepository.com/artifact/itext/itext -->
 		<dependency>
 			<groupId>itext</groupId>
 			<artifactId>itext</artifactId>
 			<version>1.2.3</version>
 		</dependency>
-		<!-- https://mvnrepository.com/artifact/org.jfree/jcommon -->
 		<dependency>
 			<groupId>org.jfree</groupId>
 			<artifactId>jcommon</artifactId>
 			<version>1.0.24</version>
 		</dependency>
-		<!-- https://mvnrepository.com/artifact/org.jfree/jfreechart -->
 		<dependency>
 			<groupId>org.jfree</groupId>
 			<artifactId>jfreechart</artifactId>
 			<version>1.0.17</version>
 		</dependency>
-		<!-- https://mvnrepository.com/artifact/javax.media/jmf -->
 		<dependency>
 			<groupId>javax.media</groupId>
 			<artifactId>jmf</artifactId>
 			<version>2.1.1e</version>
 		</dependency>
-		<!--CUSTOM REPOSITORY STUFF -->
-		
-		<!-- <dependency>
-			<groupId>edu.gmu.eclab</groupId>
-			<artifactId>portfolio</artifactId>
-			<version>4.0</version>
-		</dependency> -->
-
-		<!-- <dependency> <groupId>com.jogamp</groupId> <artifactId>jogamp-fat</artifactId> 
-			<version>9999</version> </dependency> -->
-
 		<dependency>
 			<groupId>org.jogamp.jogl</groupId>
 			<artifactId>jogl-all-main</artifactId>

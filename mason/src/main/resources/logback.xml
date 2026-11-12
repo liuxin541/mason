@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PRD-PROD v2.6 §17：SLF4J + Logback 1.2.x（Java 8 兼容线）。
+     运行日志的 JSON Lines 由 com.masonfire.output.JsonlLogger 单独写盘（§7.6），
+     这里只负责控制台诊断输出，避免与 JsonlLogger 双写。 -->
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <logger name="com.masonfire" level="INFO"/>
+    <root level="WARN">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

@@ -1,0 +1,157 @@
+package com.masonfire.core;
+
+import com.masonfire.config.ConfigHasher;
+import com.masonfire.config.ScenarioConfig;
+import com.masonfire.fire.FireModel;
+import com.masonfire.fire.SmokeModel;
+import com.masonfire.grid.Grid2D;
+import com.masonfire.output.FrameRenderer;
+import com.masonfire.output.JsonlLogger;
+import com.masonfire.output.RunManifest;
+import com.masonfire.output.RunWriter;
+import com.masonfire.output.TrajectoryWriter;
+import com.masonfire.reproduce.SeedDeriver;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/** §7.3 {@code SimContext}：持有环境场、配置、输出通道与运行期状态。 */
+public final class SimContext implements AutoCloseable {
+
+    public final ScenarioConfig config;
+    public final Grid2D grid;
+    public final FireModel fire;
+    public final SmokeModel smoke;
+    public final FrameRenderer renderer;
+    public final RunManifest manifest;
+    public final JsonlLogger logger;
+    public final TrajectoryWriter trajectory;
+    public final RunWriter runWriter;
+    public final Path runDir;
+    public final int spawnSeed;
+    public final double dt;
+
+    public int step;
+    public double time;
+    public boolean terminated;
+
+    public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
+        this(cfg, outRoot, runTag, Paths.get("logs"));
+    }
+
+    /** 可指定日志目录（测试用临时目录；默认按 §7.6 写 logs/）。 */
+    public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir) throws Exception {
+        this.config = cfg;
+        this.dt = cfg.simulation.timeStep;
+
+        // FR-01 最小样例：矩形网格 + 出口 cell 集合
+        this.grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
+        for (ScenarioConfig.Exit e : cfg.exits) {
+            if (e.enabled) {
+                grid.markExitCells(e.exitId, e.cells);
+            }
+        }
+        String badExit = grid.firstInvalidExit();
+        if (badExit != null) {
+            throw new com.masonfire.config.ConfigException("CFG-013", "$.exits[].cells",
+                    "exit " + badExit + " has no adjacent passable cell");
+        }
+
+        this.fire = new FireModel(grid, cfg);
+        this.smoke = new SmokeModel(grid, cfg, fire);
+        this.renderer = new FrameRenderer(grid);
+        this.spawnSeed = SeedDeriver.spawnSeed(cfg.agents.seed, cfg.agents.spawnSeed);
+
+        String tag = (runTag == null || runTag.length() == 0) ? "" : "-" + runTag;
+        String id = cfg.scenarioId + "-" + cfg.configHash.substring(0, 8) + tag;
+        this.runDir = outRoot.resolve(id);
+        this.manifest = buildManifest(cfg, id);
+        this.logger = new JsonlLogger(logDir, id, cfg.outputs.logInfoSampleRate);
+        this.trajectory = new TrajectoryWriter(runDir, id);
+        this.runWriter = new RunWriter(runDir, id);
+    }
+
+    private RunManifest buildManifest(ScenarioConfig cfg, String id) {
+        RunManifest m = new RunManifest();
+        m.manifestId = id;
+        m.projectVersion = "0.1.0-M1";
+        m.gitCommit = gitCommit();
+        m.masonVersion = "20";
+        m.javaVersion = System.getProperty("java.version", "unknown");
+        m.jvmArgs = sortedJvmArgs();
+        m.os = System.getProperty("os.name", "unknown") + " "
+                + System.getProperty("os.version", "") + " "
+                + System.getProperty("os.arch", "");
+        m.depsHash = depsHash();
+        m.spatialModel = "grid2d";
+        m.scheduler = "deterministic-fixed-step";
+        m.configHash = cfg.configHash;
+        m.inputHash = cfg.inputHash;
+        m.seed = cfg.agents.seed;
+        m.spawnMode = cfg.agents.spawnMode;
+        m.spawnSeed = spawnSeed;
+        m.epsMetric = 0.001;
+        m.agentModuleId = cfg.agents.moduleId == null ? "" : cfg.agents.moduleId;
+        m.agentModuleVersion = cfg.agents.moduleVersion == null ? "" : cfg.agents.moduleVersion;
+        m.simulationStatus = "complete";
+        m.terminationReason = "max_steps";
+        m.startTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        m.exitCode = 0;
+        return m;
+    }
+
+    /** git rev-parse HEAD；无 git 环境用 7 位 0 占位（满足 ^[0-9a-f]{7,40}$）。 */
+    private static String gitCommit() {
+        try {
+            Process p = new ProcessBuilder("git", "rev-parse", "HEAD")
+                    .redirectErrorStream(true).start();
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            String line = r.readLine();
+            p.waitFor();
+            if (line != null && line.matches("[0-9a-f]{7,40}")) {
+                return line.trim();
+            }
+        } catch (Exception ignored) {
+            // 离线/无 git 环境
+        }
+        return "0000000";
+    }
+
+    private static List<String> sortedJvmArgs() {
+        List<String> args = new ArrayList<String>(ManagementFactory.getRuntimeMXBean().getInputArguments());
+        Collections.sort(args);
+        return args;
+    }
+
+    /** D-7 未决项的实现选择：运行时 classpath 上 jar 文件名排序后的 SHA-256。 */
+    private static String depsHash() {
+        String cp = System.getProperty("java.class.path", "");
+        List<String> names = new ArrayList<String>();
+        for (String part : cp.split(java.io.File.pathSeparator)) {
+            if (part.toLowerCase().endsWith(".jar")) {
+                names.add(new java.io.File(part).getName());
+            }
+        }
+        Collections.sort(names);
+        StringBuilder sb = new StringBuilder();
+        for (String n : names) {
+            sb.append(n).append('\n');
+        }
+        return ConfigHasher.sha256(sb.toString());
+    }
+
+    @Override
+    public void close() throws Exception {
+        trajectory.close();
+        logger.close();
+    }
+}
