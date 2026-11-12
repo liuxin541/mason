@@ -5,50 +5,156 @@
   "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.6 (2026-11-11); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
   "description": "仿真输出：轨迹、事件、指标、RunManifest。Schema 校验失败返回 OUT-001。",
   "type": "object",
-  "required": ["runManifest", "trajectory", "events", "metrics"],
+  "required": [
+    "runManifest",
+    "trajectory",
+    "events",
+    "metrics"
+  ],
   "additionalProperties": false,
   "properties": {
     "runManifest": {
       "type": "object",
       "required": [
-        "manifestId", "projectVersion", "gitCommit", "masonVersion",
-        "javaVersion", "os", "spatialModel", "scheduler",
-        "configHash", "inputHash", "seed", "epsMetric",
-        "agentModuleId", "agentModuleVersion",
-        "spawnMode", "spawnSeed",
-        "simulationStatus", "terminationReason",
-        "startTime", "endTime", "exitCode"
+        "manifestId",
+        "projectVersion",
+        "gitCommit",
+        "masonVersion",
+        "javaVersion",
+        "os",
+        "spatialModel",
+        "scheduler",
+        "configHash",
+        "inputHash",
+        "seed",
+        "epsMetric",
+        "agentModuleId",
+        "agentModuleVersion",
+        "spawnMode",
+        "spawnSeed",
+        "simulationStatus",
+        "terminationReason",
+        "startTime",
+        "endTime",
+        "exitCode"
       ],
       "additionalProperties": false,
       "properties": {
-        "manifestId": { "type": "string" },
-        "projectVersion": { "type": "string" },
-        "gitCommit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
-        "masonVersion": { "type": "string" },
-        "javaVersion": { "type": "string" },
-        "jvmArgs": { "type": "array", "items": { "type": "string" } },
-        "os": { "type": "string" },
-        "depsHash": { "type": "string" },
-        "spatialModel": { "const": "grid2d" },
-        "scheduler": { "const": "deterministic-fixed-step" },
-        "configHash": { "type": "string", "pattern": "^[0-9a-f]+$" },
-        "inputHash": { "type": "string", "pattern": "^[0-9a-f]+$" },
-        "seed": { "type": "integer" },
-        "spawnMode": { "enum": ["explicit", "random"] },
-        "spawnSeed": { "type": "integer" },
-        "epsMetric": { "type": "number", "const": 0.001 },
-        "agentModuleId": { "type": "string" },
-        "agentModuleVersion": { "type": "string" },
-        "simulationStatus": { "enum": ["complete", "timeout", "aborted"] },
-        "terminationReason": {
-          "enum": ["all_terminal", "max_steps", "max_time", "empty_scenario", "sim_error"]
+        "manifestId": {
+          "type": "string"
         },
-        "finalStep": { "type": "integer", "minimum": 0 },
-        "finalTime": { "type": "number", "minimum": 0 },
-        "startTime": { "type": "string", "format": "date-time" },
-        "endTime": { "type": "string", "format": "date-time" },
-        "exitCode": { "type": "integer" },
-        "errorCodes": { "type": "array", "items": { "type": "string" } }
+        "projectVersion": {
+          "type": "string"
+        },
+        "gitCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "masonVersion": {
+          "type": "string"
+        },
+        "javaVersion": {
+          "type": "string"
+        },
+        "jvmArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "os": {
+          "type": "string"
+        },
+        "depsHash": {
+          "type": "string"
+        },
+        "spatialModel": {
+          "const": "grid2d"
+        },
+        "scheduler": {
+          "const": "deterministic-fixed-step"
+        },
+        "configHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        },
+        "inputHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "spawnMode": {
+          "enum": [
+            "explicit",
+            "random"
+          ]
+        },
+        "spawnSeed": {
+          "type": "integer"
+        },
+        "epsMetric": {
+          "type": "number",
+          "const": 0.001
+        },
+        "agentModuleId": {
+          "type": "string"
+        },
+        "agentModuleVersion": {
+          "type": "string"
+        },
+        "simulationStatus": {
+          "enum": [
+            "complete",
+            "timeout",
+            "aborted"
+          ]
+        },
+        "terminationReason": {
+          "enum": [
+            "all_terminal",
+            "max_steps",
+            "max_time",
+            "empty_scenario",
+            "sim_error"
+          ]
+        },
+        "finalStep": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "finalTime": {
+          "type": "number",
+          "minimum": 0
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "exitCode": {
+          "type": "integer"
+        },
+        "errorCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exitCountInitial": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "初始启用出口数（FR-14 AC-14-07）"
+        },
+        "exitCountFinal": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "结束时启用出口数；与初始不同表示发生动态出口变更"
+        }
       }
     },
     "trajectory": {
@@ -56,27 +162,73 @@
       "description": "每采样周期每 Agent 一行；第 0 帧为初始位置",
       "items": {
         "type": "object",
-        "required": ["manifestId", "step", "time", "agentId", "cell", "velocity", "state", "smokeExposure", "facing"],
+        "required": [
+          "manifestId",
+          "step",
+          "time",
+          "agentId",
+          "cell",
+          "velocity",
+          "state",
+          "smokeExposure",
+          "facing"
+        ],
         "additionalProperties": false,
         "properties": {
-          "manifestId": { "type": "string" },
-          "step": { "type": "integer", "minimum": 0 },
-          "time": { "type": "number", "minimum": 0, "description": "s" },
-          "agentId": { "type": "string", "pattern": "^agent-\\d{4,}$" },
+          "manifestId": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "time": {
+            "type": "number",
+            "minimum": 0,
+            "description": "s"
+          },
+          "agentId": {
+            "type": "string",
+            "pattern": "^(agent|rescue)-\\d{4,}$",
+            "description": "agent-0000 形式；FR-15 救援队为 rescue-0000 形式（不计入疏散统计）"
+          },
           "cell": {
-            "type": "array", "items": { "type": "integer", "minimum": 0 },
-            "minItems": 2, "maxItems": 2,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
             "description": "整数 cell 坐标 [ix,iy]"
           },
           "velocity": {
-            "type": "array", "items": { "type": "number" },
-            "minItems": 2, "maxItems": 2,
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
             "description": "cell/s"
           },
-          "state": { "enum": ["moving", "waiting", "stuck", "evacuated", "incapacitated"] },
-          "smokeExposure": { "type": "number", "minimum": 0, "description": "ppm·s 累计" },
+          "state": {
+            "enum": [
+              "moving",
+              "waiting",
+              "stuck",
+              "evacuated",
+              "incapacitated"
+            ]
+          },
+          "smokeExposure": {
+            "type": "number",
+            "minimum": 0,
+            "description": "ppm·s 累计"
+          },
           "facing": {
-            "type": "integer", "minimum": 0, "maximum": 7,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
             "description": "0=N,1=NE,2=E,3=SE,4=S,5=SW,6=W,7=NW"
           }
         }
@@ -86,28 +238,64 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["eventType", "step", "time"],
+        "required": [
+          "eventType",
+          "step",
+          "time"
+        ],
         "additionalProperties": true,
         "properties": {
           "eventType": {
             "enum": [
-              "agent_stuck", "agent_reroute", "agent_evacuated", "agent_incapacitated",
-              "facility_used", "facility_failed", "rescue_arrived",
-              "module_error", "fire_block_changed", "flowfield_recomputed"
+              "agent_stuck",
+              "agent_reroute",
+              "agent_evacuated",
+              "agent_incapacitated",
+              "facility_used",
+              "facility_failed",
+              "rescue_arrived",
+              "module_error",
+              "fire_block_changed",
+              "flowfield_recomputed",
+              "rescue_spawn_failed",
+              "rescue_unreachable"
             ]
           },
-          "step": { "type": "integer", "minimum": 0 },
-          "time": { "type": "number", "minimum": 0 },
-          "agentId": { "type": "string" },
-          "facilityId": { "type": "string" },
-          "reason": { "type": "string" },
-          "oldExitId": { "type": "string" },
-          "newExitId": { "type": "string" },
-          "cell": {
-            "type": "array", "items": { "type": "integer", "minimum": 0 },
-            "minItems": 2, "maxItems": 2
+          "step": {
+            "type": "integer",
+            "minimum": 0
           },
-          "errorCode": { "type": "string" }
+          "time": {
+            "type": "number",
+            "minimum": 0
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "facilityId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "oldExitId": {
+            "type": "string"
+          },
+          "newExitId": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "errorCode": {
+            "type": "string"
+          }
         }
       }
     },
@@ -115,17 +303,74 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "evac_completion_time": { "type": ["number", "null"], "description": "s；未完成记 null 并标 incomplete" },
-        "exit_flow": { "type": "object", "additionalProperties": { "type": "number" }, "description": "人/s，按 exitId" },
-        "congestion_density": { "type": "object", "additionalProperties": { "type": "number" }, "description": "人/m²，按 cell 聚合" },
-        "smoke_exposure": { "type": "object", "additionalProperties": { "type": "number" }, "description": "ppm·s，按 agentId" },
-        "reroute_count": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "次，按 agentId" },
-        "facility_usage": { "type": "object", "additionalProperties": { "type": "number" }, "description": "%" },
-        "rescue_arrival_time": { "type": ["number", "null"] },
-        "incapacitated_count": { "type": "integer" },
-        "stuck_agent_count": { "type": "integer" },
-        "avg_waiting_steps": { "type": "number" },
-        "incomplete": { "type": "boolean", "description": "任一指标因未完成记 null 时为 true" }
+        "evac_completion_time": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "s；未完成记 null 并标 incomplete"
+        },
+        "exit_flow": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "人/s，按 exitId"
+        },
+        "congestion_density": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "人/m²，按 cell 聚合"
+        },
+        "smoke_exposure": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "ppm·s，按 agentId"
+        },
+        "reroute_count": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "次，按 agentId"
+        },
+        "facility_usage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "%"
+        },
+        "rescue_arrival_time": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "incapacitated_count": {
+          "type": "integer"
+        },
+        "stuck_agent_count": {
+          "type": "integer"
+        },
+        "avg_waiting_steps": {
+          "type": "number"
+        },
+        "incomplete": {
+          "type": "boolean",
+          "description": "任一指标因未完成记 null 时为 true"
+        },
+        "facility_breach_time": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "s；按 facilityId 统计破拆耗时（FR-14 AC-14-02）"
+        }
       }
     }
   }

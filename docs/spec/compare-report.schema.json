@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MASON 干预效果对比报告（FR-17）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reportVersion",
+    "scenarioA",
+    "scenarioB",
+    "manifestA",
+    "manifestB",
+    "inputHash",
+    "seed",
+    "metrics",
+    "incomplete",
+    "applicability"
+  ],
+  "properties": {
+    "reportVersion": {
+      "type": "string",
+      "description": "报告格式版本"
+    },
+    "scenarioA": {
+      "type": "string",
+      "description": "基准（通常为无设施）场景 scenarioId"
+    },
+    "scenarioB": {
+      "type": "string",
+      "description": "对照（通常为有设施）场景 scenarioId"
+    },
+    "manifestA": {
+      "type": "string"
+    },
+    "manifestB": {
+      "type": "string"
+    },
+    "inputHash": {
+      "type": "string",
+      "description": "两侧一致的几何哈希（一致性前提）"
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "metrics": {
+      "type": "object",
+      "description": "指标字典逐项对比；status=N/A 表示一侧缺失（AC-17-03）",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["a", "b", "delta", "status"],
+        "properties": {
+          "a": {},
+          "b": {},
+          "delta": {
+            "type": ["number", "null"]
+          },
+          "status": {
+            "enum": ["ok", "N/A"]
+          }
+        }
+      }
+    },
+    "incomplete": {
+      "type": "boolean",
+      "description": "存在 N/A 指标时为 true"
+    },
+    "applicability": {
+      "type": "object",
+      "description": "适用边界说明（AC-17 规则 3）"
+    }
+  }
+}

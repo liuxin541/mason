@@ -1,0 +1,8 @@
+{
+  "_comment": "FR-12 参数扫描示例：对 agents.count × fire.spreadRate 做笛卡尔积，共 4 次独立运行。用法：java -cp ... com.masonfire.cli.Main --sweep scenarios/sweep-example.json --out runs/sweep",
+  "base": "scenarios/m1/m1-smoke-basic.json",
+  "params": {
+    "agents.count": [10, 20],
+    "fire.spreadRate": [0.5, 1.0]
+  }
+}
