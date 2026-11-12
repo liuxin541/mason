@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-  Run the three M1 preset scenarios and verify same-seed reproducibility.
+  Run the M1/V0.2/V0.3 preset scenarios and verify same-seed reproducibility.
 
 .DESCRIPTION
-  PRD-PROD v2.6 §15 / §17: m1-smoke-basic, m1-no-fire, m1-edge.
+  PRD-PROD v2.6 §15 / §17: m1-smoke-basic, m1-no-fire, m1-edge,
+  m1-facilities (FR-13/14 设施闭环), m1-rescue (FR-14/15 动态出口 + 救援队).
   Each scenario runs $Repeats times; the environment digest, configHash and
   spawnSeed must be identical across repeats (eps_metric / AC-04-04).
 
@@ -40,7 +41,7 @@ if (-not $SkipBuild) {
     }
 }
 
-$scenarios = @("m1-smoke-basic", "m1-no-fire", "m1-edge")
+$scenarios = @("m1-smoke-basic", "m1-no-fire", "m1-edge", "m1-facilities", "m1-rescue")
 $failed = $false
 
 foreach ($s in $scenarios) {
@@ -91,6 +92,6 @@ if ($failed) {
     Write-Host "[M1] FAILED" -ForegroundColor Red
     exit 1
 }
-Write-Host "[M1] PASS - 3 scenarios x $Repeats runs reproducible" -ForegroundColor Green
+Write-Host "[M1] PASS - $($scenarios.Count) scenarios x $Repeats runs reproducible" -ForegroundColor Green
 Write-Host "[M1] outputs: $repo\$OutRoot ; logs: $repo\logs"
 exit 0

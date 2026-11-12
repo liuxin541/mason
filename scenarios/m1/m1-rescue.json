@@ -1,0 +1,178 @@
+{
+  "scenarioId": "m1-rescue",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "json-geometry-v1",
+    "origin": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "gridMax": [
+      500,
+      500
+    ]
+  },
+  "grid": {
+    "nx": 50,
+    "ny": 30,
+    "cellSizeM": 0.5
+  },
+  "fireSources": [
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 1000.0,
+      "cell": [
+        25,
+        15
+      ]
+    }
+  ],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 1.0
+  },
+  "smoke": {
+    "model": "simplified-v1",
+    "diffusionCoeff": 0.2,
+    "decayRate": 0.001,
+    "smokeYield": 0.1,
+    "maxConcentration": 1000000.0
+  },
+  "agents": {
+    "count": 8,
+    "seed": 20261111,
+    "moduleId": "default",
+    "moduleVersion": "0.3.2",
+    "spawnMode": "explicit",
+    "spawnCells": [
+      [
+        22,
+        15
+      ],
+      [
+        23,
+        16
+      ],
+      [
+        24,
+        17
+      ],
+      [
+        26,
+        14
+      ],
+      [
+        27,
+        16
+      ],
+      [
+        23,
+        13
+      ],
+      [
+        24,
+        12
+      ],
+      [
+        26,
+        18
+      ]
+    ]
+  },
+  "exits": [
+    {
+      "exitId": "exit-north",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [
+        [
+          10,
+          0
+        ],
+        [
+          11,
+          0
+        ]
+      ]
+    },
+    {
+      "exitId": "exit-south",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [
+        [
+          38,
+          29
+        ],
+        [
+          39,
+          29
+        ]
+      ]
+    }
+  ],
+  "facilities": [
+    {
+      "type": "window",
+      "facilityId": "win-north",
+      "cell": [
+        12,
+        0
+      ],
+      "enabled": true,
+      "magnitude": 1.2,
+      "magnitudeUnit": "m",
+      "breachSeconds": 2.0
+    },
+    {
+      "type": "hydrant",
+      "facilityId": "hyd-1",
+      "cell": [
+        25,
+        16
+      ],
+      "enabled": true,
+      "magnitude": 150.0,
+      "magnitudeUnit": "kW",
+      "range": 4.0,
+      "activationTime": 2.0
+    },
+    {
+      "type": "exit-blocker",
+      "facilityId": "blk-north",
+      "cell": [
+        10,
+        0
+      ],
+      "enabled": true,
+      "capacity": 6.0
+    }
+  ],
+  "rescue": {
+    "maxTeams": 2,
+    "startTime": 1.0,
+    "entryCell": [
+      25,
+      2
+    ],
+    "searchRadius": 14,
+    "searchIntervalSteps": 5,
+    "guideDurationSteps": 60,
+    "spawnTimeoutSteps": 200
+  },
+  "simulation": {
+    "maxSteps": 600,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}

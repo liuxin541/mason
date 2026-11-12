@@ -27,7 +27,7 @@
     "count": 20,
     "seed": 20261111,
     "moduleId": "default",
-    "moduleVersion": "0.3.1",
+    "moduleVersion": "0.3.2",
     "spawnMode": "random"
   },
   "exits": [

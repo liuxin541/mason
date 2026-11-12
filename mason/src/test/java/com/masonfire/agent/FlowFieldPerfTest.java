@@ -59,6 +59,8 @@ public class FlowFieldPerfTest {
         }
 
         assertEquals(exits, last.exitCount());
+        // 写入构建日志：benchmark.md 的实测值由该行采集
+        System.out.println("[perf] flowfield L1 recompute (500x500, " + exits + " exits) best=" + best + "ms");
         assertTrue(best <= 200, "流场重算 " + best + "ms 超出 200ms 预算 (AC-07-07)");
     }
 }

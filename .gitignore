@@ -69,3 +69,11 @@ build_tmp/
 # Internal-only docs (not for public repo; version separately in private wiki/repo)
 docs/internal/
 
+
+# ===== 本项目运行/构建产物（V0.3 起统一忽略） =====
+runs/
+logs/
+mason/logs/
+_verify/
+# 离线依赖缓存：由 scripts/fetch-offline-deps.ps1 回填，不入库
+mason/repository/

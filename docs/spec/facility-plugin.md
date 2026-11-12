@@ -1,10 +1,15 @@
 # FacilityPlugin / FireModelPlugin 接口与 FacilityEffect
 
-版本：v2.5-spec  
-对应 PRD：内部版 §6.3、§7.3、FR-03  
+版本：v2.6-spec  
+对应 PRD：内部版 §6.3、§7.3、FR-03、FR-13/14/15/16/17  
 Owner：后端  
-最后更新：2026-11-10  
+最后更新：2026-11-12  
 冻结基线：PRD-PROD v2.6（2026-11-11 正式冻结）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
+
+> v2.6-spec 变更（2026-11-12，V0.3 落地回写）：补 `extinguisher` 别名与 `exit-blocker` 类型、
+> `magnitude`/`magnitudeUnit`/`range`/`activationTime`/`breachSeconds` 字段表、窗户破拆可达性约定、
+> `facility_breach_time` 指标、`rescue_unreachable`/`agent_reroute` 事件，以及生产包实现映射。
+> 单位白名单越界的错误码统一为 CFG-008（原文档写作 CFG-001，与 §7.5 参数类口径不一致）。
 
 ## 1. 插件异常
 
@@ -82,7 +87,8 @@ public interface FireModelPlugin {
 | `escape` | `m` | 可开启/破拆宽度 |
 | `guide` | `person_per_s` | 引导容量 |
 
-`magnitudeUnit` 不在对应白名单时，插件 `init` 抛 `PluginException("CFG-001", ...)`。
+`magnitudeUnit` 不在对应白名单时，插件 `init` 抛 `PluginException("CFG-008", ...)`
+（单位/数值属 §7.5 参数类越界；未知 `facilityId`/`type`/`cell` 才是 CFG-001）。
 
 **扩展性说明**：当前白名单固定；未来扩展需 PRD 变更并更新本文件。不允许插件自定义 `magnitudeUnit`，否则跨设施比较失效。
 
@@ -90,30 +96,64 @@ public interface FireModelPlugin {
 
 | facilityType | effectType | magnitudeUnit | 必填配置 | 说明 |
 |---|---|---|---|---|
-| `hydrant` | `extinguish` | `kW` | `capacity`（灭火速率上限） | 消防栓 |
-| `window` | `escape` | `m` | `capacity`（可开启宽度） | 窗户逃生/破拆点 |
-| `rescue` | `guide` | `person_per_s` | `capacity`（引导容量） | 救援队 |
+| `hydrant` | `extinguish` | `kW` | `magnitude`（灭火速率）或 `capacity` | 消防栓 / 灭火点；缺省 `magnitude=capacity`，`capacity` 也缺省时取 100 kW |
+| `extinguisher` | `extinguish` | `kW` | 同上 | `hydrant` 的**别名**（V0.3c 兼容旧配置）；`FacilityType.of()` 映射为 `HYDRANT` |
+| `window` | `escape` | `m` | `magnitude` 或 `capacity`（可开启宽度） | 窗户逃生/破拆点；`breachSeconds` 为破拆耗时 |
+| `rescue` | `guide` | `person_per_s` | `magnitude` 或 `capacity`（引导容量） | 救援点（FR-15 的救援队由 `rescue.*` 单独驱动，本类型只承载引导效果） |
+| `exit-blocker` | `close` | — | `capacity` 或 `activationTime`（关闭时刻 s） | 出口封闭点；把该 cell 置 `IMPASSABLE` 并清 `exitId` |
+
+### 5.1 通用可选字段（V0.3 落地）
+
+| 字段 | 单位 | 默认 | 语义 |
+|---|---|---|---|
+| `magnitude` | 见 `magnitudeUnit` | 取 `capacity` | 效果数值（`extinguish` 为 kW） |
+| `magnitudeUnit` | enum | 按类型推断 | `kW` / `m` / `person_per_s` 白名单 |
+| `range` | cell | 1 | 影响半径（manhattan）；`extinguish` 作用于半径内火焰，`window` 的"到达窗前"判定半径 |
+| `activationTime` | s | 0 | 生效时刻；到时前设施不参与效果（FR-16） |
+| `breachSeconds` | s | 0 | 窗户破拆累计耗时；0 表示可立即开启（AC-14-02） |
+
+### 5.2 窗户破拆的可达性约定
+
+建筑外墙 cell 在 `Grid2D` 中为 `IMPASSABLE`，Agent 在破拆前无法站上去。因此破拆触发条件为
+**Agent 当前位置与该窗户 cell 的 manhattan 距离 ≤ `range`（默认 1，即脚下或 4 邻域）**，
+而非严格"cell 相同"。该约定只影响破拆判定，不改变网格可通行性语义。
 
 ## 6. 事件
 
 | 事件 | 触发 |
 |---|---|
-| `facility_used` | Agent 实际使用设施（进入范围且效果生效） |
-| `facility_failed` | 插件 update 抛 PluginException，或设施状态异常 |
-| `rescue_arrived` | 救援队 Agent 到达目标区 |
+| `facility_used` | Agent 实际使用设施（进入范围且效果生效）；`extras.effectType` ∈ `extinguish`/`escape`/`close` |
+| `facility_failed` | 插件 init/update 抛 PluginException，或设施状态异常（同时写 `runManifest.errorCodes`） |
+| `agent_reroute` | 出口集合变化（窗户开启 / 出口封闭）后触发流场重算 |
+| `rescue_arrived` | 救援队 Agent 到达目标区（AC-15-03） |
+| `rescue_spawn_failed` | `entryCell` 持续不可通行超过 `spawnTimeoutSteps`（AC-15-06） |
+| `rescue_unreachable` | 救援队连续无进展超过 `spawnTimeoutSteps`，目标不可达（AC-15-02） |
 
 ## 7. 指标
 
 | 指标 | 口径 |
 |---|---|
-| `facility_usage` | 使用次数 / 可用次数，按 facilityId 统计 |
-| `rescue_arrival_time` | 救援队 Agent 到达目标区时间，未到达记 null |
+| `facility_usage` | 使用次数 / 可用次数 × 100（%），按 facilityId 统计；无设施时为 `{}`（对外记 N/A） |
+| `facility_breach_time` | 窗户破拆累计秒数，按 facilityId；**仅在破拆完成（已开启）时写出** |
+| `rescue_arrival_time` | 救援队首次到达目标区时间（s）；未到达记 `null` |
 
 ## 8. 测试责任
 
 | 测试类型 | 覆盖 |
 |---|---|
-| 单元测试 | 每种 facilityType 的 init/update/queryEffect |
+| 单元测试 | `FacilityPluginTest`（单位白名单/清除阻断/异常隔离/usage）、`DynamicExitTest`（破拆/CFG-011/CFG-012/关闭出口）、`RescueDirectorTest`（进入/搜索/引导/到达/失败）、`FacilityConfigTest`（CFG-001/CFG-008） |
 | 异常隔离 | PluginException 不影响其他设施 |
 | 契约测试 | FacilityEffect 字段与白名单校验 |
-| 集成测试 | 设施 + Agent + 输出链路 |
+| 集成测试 | `scenarios/m1/m1-facilities.json`（FR-13/14）、`m1-rescue.json`（FR-14/15）随 `scripts/run-m1.ps1` 做 3 次复现 + Schema 校验 |
+
+## 9. 实现映射（生产包 `com.masonfire`）
+
+| 契约 | 实现类 |
+|---|---|
+| `FacilityPlugin` / `FacilityEffect` / `FacilitySpec` | `facility/*.java` |
+| 注册与异常隔离、指标汇总 | `facility/FacilityRegistry.java` |
+| `hydrant` / `extinguisher` | `facility/HydrantPlugin.java` |
+| `window` | `facility/WindowPlugin.java` |
+| `exit-blocker` | `facility/ExitBlockerPlugin.java` |
+| `rescue` | `facility/RescuePlugin.java` |
+| 救援队最小确定性机制（FR-15） | `agent/RescueDirector.java` |
