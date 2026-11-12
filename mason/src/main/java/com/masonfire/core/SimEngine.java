@@ -49,6 +49,9 @@ public final class SimEngine {
     private boolean frameRendered;
     private FlowFieldSet flowFields;
     private FlowFieldRecomputeTrigger flowTrigger;
+    private final java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> trajectoryBuffer = new java.util.ArrayList<>();
+    private int sampleEvery;
+    private int nextSampleStep;
 
     public SimEngine(SimContext ctx) {
         this.ctx = ctx;
@@ -87,6 +90,12 @@ public final class SimEngine {
                     ctx.config.pathing.recomputeInterval, ctx.config.behavior.smokeBlockThreshold);
             this.flowFields = new FlowFieldSet(ctx.grid, ctx.config, ctx.smoke.field(), -1);
         }
+
+        // V0.2：逐步 trajectory 采样（trajectoryInterval 秒 → 步）
+        double ti = (ctx.config.outputs != null && ctx.config.outputs.trajectoryInterval > 0)
+                ? ctx.config.outputs.trajectoryInterval : 1.0;
+        this.sampleEvery = Math.max(1, (int) Math.round(ti / ctx.dt));
+        this.nextSampleStep = 0;
 
         if (!ctx.terminated) {
             try {
@@ -153,35 +162,43 @@ public final class SimEngine {
             ctx.logger.error("SimEngine", "agent_output_invalid", se.getMessage(), se.code());
         }
 
-        // V0.2：把最终 agent 帧写成 trajectory 行（每 agent 一行，step=finalStep）
-        // validate 失败时不写 trajectory（避免坏 cell 触发 OUT-001 掩盖 MOD-003）
+        // V0.2：用逐步采样的 trajectoryBuffer；若最后一步未采样且输出有效，补一帧最终状态
         ArrayNode trajectoryRows = new ObjectMapper().createArrayNode();
-        if (agentOutputValid && agentOut != null && agentOut.frames != null) {
-            ObjectMapper m = new ObjectMapper();
-            for (AgentOutput.AgentFrame f : agentOut.frames) {
-                com.fasterxml.jackson.databind.node.ObjectNode row = m.createObjectNode();
-                row.put("manifestId", ctx.manifest.manifestId);
-                row.put("step", ctx.step);
-                row.put("time", ctx.time);
-                row.put("agentId", f.agentId);
-                row.putArray("cell").add(f.cell[0]).add(f.cell[1]);
-                int facing = f.facing & 7;
-                int vx = 0, vy = 0;
-                switch (facing) {
-                    case 0: vy = -1; break;
-                    case 1: vx = 1; vy = -1; break;
-                    case 2: vx = 1; break;
-                    case 3: vx = 1; vy = 1; break;
-                    case 4: vy = 1; break;
-                    case 5: vx = -1; vy = 1; break;
-                    case 6: vx = -1; break;
-                    case 7: vx = -1; vy = -1; break;
-                }
-                row.putArray("velocity").add(vx).add(vy);
-                row.put("state", f.state);
-                row.put("smokeExposure", f.smokeExposure);
-                row.put("facing", facing);
+        if (agentOutputValid) {
+            for (com.fasterxml.jackson.databind.node.ObjectNode row : trajectoryBuffer) {
                 trajectoryRows.add(row);
+            }
+            // 补最终帧（如果 buffer 最后一帧不是当前 step）
+            boolean hasFinalFrame = !trajectoryBuffer.isEmpty()
+                    && trajectoryBuffer.get(trajectoryBuffer.size() - 1).get("step").asInt() == ctx.step;
+            if (!hasFinalFrame && agentOut != null && agentOut.frames != null) {
+                ObjectMapper m = new ObjectMapper();
+                for (AgentOutput.AgentFrame f : agentOut.frames) {
+                    if (f.cell == null || f.cell.length != 2) continue;
+                    com.fasterxml.jackson.databind.node.ObjectNode row = m.createObjectNode();
+                    row.put("manifestId", ctx.manifest.manifestId);
+                    row.put("step", ctx.step);
+                    row.put("time", ctx.time);
+                    row.put("agentId", f.agentId);
+                    row.putArray("cell").add(f.cell[0]).add(f.cell[1]);
+                    int facing = f.facing & 7;
+                    int vx = 0, vy = 0;
+                    switch (facing) {
+                        case 0: vy = -1; break;
+                        case 1: vx = 1; vy = -1; break;
+                        case 2: vx = 1; break;
+                        case 3: vx = 1; vy = 1; break;
+                        case 4: vy = 1; break;
+                        case 5: vx = -1; vy = 1; break;
+                        case 6: vx = -1; break;
+                        case 7: vx = -1; vy = -1; break;
+                    }
+                    row.putArray("velocity").add(vx).add(vy);
+                    row.put("state", f.state);
+                    row.put("smokeExposure", f.smokeExposure);
+                    row.put("facing", facing);
+                    trajectoryRows.add(row);
+                }
             }
         }
 
@@ -250,6 +267,12 @@ public final class SimEngine {
         // 4~6. Agent 感知→决策→移动：统一委托给 AgentModule（其内部完成子步骤）
         perceive();
 
+        // V0.2：按 trajectoryInterval 采样 agent 帧
+        if (step == nextSampleStep) {
+            sampleAgents(step, time);
+            nextSampleStep += sampleEvery;
+        }
+
         // 7. 指标采集：M1 只记录 fire_block_changed 事件
         collectMetrics(changes, step, time);
 
@@ -269,6 +292,43 @@ public final class SimEngine {
             ctx.agentModule.step(ctx, ctx.dt);
         } catch (SimException se) {
             abort("sim_error", "SIM-002", "agent_module_step_failed", se.getMessage());
+        }
+    }
+
+    /** 采样当前所有 agent 的帧，加入 trajectoryBuffer。 */
+    private void sampleAgents(int step, double time) {
+        try {
+            AgentOutput out = ctx.agentModule.collectOutput();
+            if (out == null || out.frames == null) return;
+            ObjectMapper m = new ObjectMapper();
+            for (AgentOutput.AgentFrame f : out.frames) {
+                if (f.cell == null || f.cell.length != 2) continue;
+                com.fasterxml.jackson.databind.node.ObjectNode row = m.createObjectNode();
+                row.put("manifestId", ctx.manifest.manifestId);
+                row.put("step", step);
+                row.put("time", time);
+                row.put("agentId", f.agentId);
+                row.putArray("cell").add(f.cell[0]).add(f.cell[1]);
+                int facing = f.facing & 7;
+                int vx = 0, vy = 0;
+                switch (facing) {
+                    case 0: vy = -1; break;
+                    case 1: vx = 1; vy = -1; break;
+                    case 2: vx = 1; break;
+                    case 3: vx = 1; vy = 1; break;
+                    case 4: vy = 1; break;
+                    case 5: vx = -1; vy = 1; break;
+                    case 6: vx = -1; break;
+                    case 7: vx = -1; vy = -1; break;
+                }
+                row.putArray("velocity").add(vx).add(vy);
+                row.put("state", f.state);
+                row.put("smokeExposure", f.smokeExposure);
+                row.put("facing", facing);
+                trajectoryBuffer.add(row);
+            }
+        } catch (Exception ignored) {
+            // 采样失败不阻断仿真
         }
     }
 
