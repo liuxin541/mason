@@ -42,7 +42,7 @@ public final class TestFixtures {
         c.agents = new ScenarioConfig.Agents();
         c.agents.count = 0;
         c.agents.seed = 20261111;
-        c.agents.moduleId = "test-module";
+        c.agents.moduleId = "mock";
         c.agents.moduleVersion = "0.1.0";
         c.agents.spawnMode = "random";
 

@@ -2,6 +2,11 @@ package com.masonfire.core;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.masonfire.agent.AgentModule;
+import com.masonfire.agent.AgentModuleConfig;
+import com.masonfire.agent.AgentOutput;
+import com.masonfire.config.ConfigException;
+import com.masonfire.config.SimException;
 import com.masonfire.fire.DivergenceGuard;
 import com.masonfire.fire.FireModel;
 import com.masonfire.output.FrameRenderer;
@@ -22,9 +27,10 @@ import java.util.Map;
  * 6 Agent 移动  7 指标采集  8 流场周期重算判断
  * </pre>
  *
- * <p>M1 只跑环境：3/4/5/6/8 为空实现（FR-07/07b/13/14/15 挂账 V0.2/V0.3），
- * 7 只采集 environment 事件（fire_block_changed）。顺序仍完整保留，
- * 后续接入模块时只需填对应方法，不改循环。
+ * <p>V0.2 Phase 1：第 4~6 步统一委托给 {@link AgentModule}（当前默认 mock，无 Agent 时为 no-op）。
+ * 模块由 {@link com.masonfire.agent.AgentModuleRegistry} 在 SimContext 构造期加载；
+ * 步进异常由内核隔离为 SIM-002，不导致崩溃（FR-07 规则 3）。
+ * 3/8 仍为空实现（FR-13/14/15/FR-07b 流场重算挂账 V0.2/V0.3）。
  */
 public final class SimEngine {
 
@@ -58,29 +64,53 @@ public final class SimEngine {
                         + " spawnSeed=" + ctx.spawnSeed);
         if (ctx.config.agents.count > 0) {
             ctx.logger.warn("SimEngine", "agent_module_pending",
-                    "agents.count>0 but AgentModule is out of M1 scope; perception/decision/movement stay empty");
+                    "agents.count>0 but AgentModule behavior is placeholder; perception/decision/movement delegated to module");
         }
 
+        // V0.2：初始化智能体模块（异常隔离，不崩溃内核）
         try {
-            for (int step = 0; step < ctx.config.simulation.maxSteps; step++) {
-                double time = step * ctx.dt;
-                stepOnce(step, time);
-                // §6.2.7 第 8 步之后取一帧用于 AC-05-01；取帧不参与状态更新
-                if (!frameRendered && (step >= RENDER_STEP || ctx.terminated)) {
-                    renderFrame();
-                }
-                if (ctx.terminated) {
-                    break;
-                }
-            }
-        } catch (DivergenceGuard.DivergenceException e) {
-            ctx.manifest.simulationStatus = "aborted";
-            ctx.manifest.terminationReason = "sim_error";
-            ctx.manifest.errorCodes.add("SIM-001");
-            ctx.manifest.exitCode = 1;
-            ctx.logger.error("SimEngine", "divergence", e.getMessage(), "SIM-001");
+            ctx.agentModule.init(new AgentModuleConfig(ctx.config), ctx);
+        } catch (ConfigException ce) {
+            abort("sim_error", ce.code(), "agent_module_init_failed", ce.render());
+        } catch (SimException se) {
+            abort("sim_error", "SIM-002", "agent_module_init_failed", se.getMessage());
         }
 
+        if (!ctx.terminated) {
+            try {
+                for (int step = 0; step < ctx.config.simulation.maxSteps; step++) {
+                    double time = step * ctx.dt;
+                    stepOnce(step, time);
+                    // §6.2.7 第 8 步之后取一帧用于 AC-05-01；取帧不参与状态更新
+                    if (!frameRendered && (step >= RENDER_STEP || ctx.terminated)) {
+                        renderFrame();
+                    }
+                    if (ctx.terminated) {
+                        break;
+                    }
+                }
+            } catch (DivergenceGuard.DivergenceException e) {
+                abort("sim_error", "SIM-001", "divergence", e.getMessage());
+            }
+        }
+
+        return finalizeRun();
+    }
+
+    /** 设置中止态（被隔离的异常统一走此路径）。 */
+    private void abort(String reason, String code, String logEvent, String message) {
+        ctx.manifest.simulationStatus = "aborted";
+        ctx.manifest.terminationReason = reason;
+        if (!ctx.manifest.errorCodes.contains(code)) {
+            ctx.manifest.errorCodes.add(code);
+        }
+        ctx.manifest.exitCode = 1;
+        ctx.logger.error("SimEngine", logEvent, message, code);
+        ctx.terminated = true;
+    }
+
+    /** 收尾：取帧、AC-05-01 校验、指标、采集模块输出（MOD-003）、关闭模块、写盘。 */
+    private RunManifest finalizeRun() throws Exception {
         if (!frameRendered) {
             renderFrame();
         }
@@ -95,11 +125,26 @@ public final class SimEngine {
         ctx.manifest.finalStep = ctx.step;
         ctx.manifest.finalTime = ctx.time;
         ctx.manifest.endTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-        ctx.logger.info("SimEngine", "run_end",
-                "status=" + ctx.manifest.simulationStatus + " reason=" + ctx.manifest.terminationReason
-                        + " steps=" + ctx.manifest.finalStep + " digest=" + environmentDigest());
 
-        ArrayNode trajectoryRows = new ObjectMapper().createArrayNode(); // M1: 无 Agent 轨迹行
+        // V0.2：采集模块输出并校验（非整数/越界 cell → MOD-003）
+        try {
+            AgentOutput out = ctx.agentModule.collectOutput();
+            validateAgentOutput(out);
+        } catch (SimException se) {
+            if (!ctx.manifest.errorCodes.contains(se.code())) {
+                ctx.manifest.errorCodes.add(se.code());
+            }
+            ctx.manifest.exitCode = 1;
+            ctx.logger.error("SimEngine", "agent_output_invalid", se.getMessage(), se.code());
+        } finally {
+            try {
+                ctx.agentModule.shutdown();
+            } catch (Exception ignored) {
+                // 关闭异常不阻断结果输出
+            }
+        }
+
+        ArrayNode trajectoryRows = new ObjectMapper().createArrayNode(); // V0.2 前：无 Agent 轨迹行
         try {
             ctx.runWriter.writeAll(ctx.manifest, trajectoryRows);
         } catch (OutputException e) {
@@ -107,6 +152,23 @@ public final class SimEngine {
             throw e;
         }
         return ctx.manifest;
+    }
+
+    /** MOD-003：Agent 位置必须为整数且在网格内。 */
+    private void validateAgentOutput(AgentOutput out) throws SimException {
+        if (out == null || out.frames == null) {
+            return;
+        }
+        for (AgentOutput.AgentFrame f : out.frames) {
+            if (f.cell == null || f.cell.length != 2) {
+                throw new SimException("MOD-003", "agent cell coordinate missing");
+            }
+            int ix = f.cell[0];
+            int iy = f.cell[1];
+            if (ix < 0 || iy < 0 || ix >= ctx.grid.nx() || iy >= ctx.grid.ny()) {
+                throw new SimException("MOD-003", "agent cell out of bounds: [" + ix + "," + iy + "]");
+            }
+        }
     }
 
     /** FR-05 / AC-05-01：2D 离屏一帧，不启用 3D；可视化不可用不影响仿真。 */
@@ -139,14 +201,8 @@ public final class SimEngine {
         // 3. 设施更新（FR-13/14/16，V0.3 挂账）
         updateFacilities();
 
-        // 4. Agent 感知（V0.2 挂账）
+        // 4~6. Agent 感知→决策→移动：统一委托给 AgentModule（其内部完成子步骤）
         perceive();
-
-        // 5. Agent 决策（V0.2 挂账）
-        decide();
-
-        // 6. Agent 移动（V0.2 挂账）
-        move();
 
         // 7. 指标采集：M1 只记录 fire_block_changed 事件
         collectMetrics(changes, step, time);
@@ -158,23 +214,20 @@ public final class SimEngine {
     }
 
     private void updateFacilities() {
-        // M1 no-op
+        // M1/V0.2 Phase 1 no-op
     }
 
+    /** 第 4~6 步：调用模块一次步进；异常隔离为 SIM-002。 */
     private void perceive() {
-        // M1 no-op
-    }
-
-    private void decide() {
-        // M1 no-op
-    }
-
-    private void move() {
-        // M1 no-op
+        try {
+            ctx.agentModule.step(ctx, ctx.dt);
+        } catch (SimException se) {
+            abort("sim_error", "SIM-002", "agent_module_step_failed", se.getMessage());
+        }
     }
 
     private void maybeRecomputeFlowField() {
-        // M1 no-op
+        // V0.2 挂账
     }
 
     private void collectMetrics(List<FireModel.FireBlockChange> changes, int step, double time) {
@@ -189,6 +242,10 @@ public final class SimEngine {
 
     /** §6.2.8 结束条件（M1 无终态集合，按 maxSteps/maxTime/空场景判定）。 */
     private void checkTermination(int step, double time) {
+        // 已被隔离异常置为中止时，保留 aborted 状态，不被此处覆盖
+        if (ctx.terminated) {
+            return;
+        }
         if (ctx.config.agents.count == 0) {
             ctx.manifest.simulationStatus = "complete";
             ctx.manifest.terminationReason = "empty_scenario";

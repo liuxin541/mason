@@ -1,5 +1,9 @@
 package com.masonfire.core;
 
+import com.masonfire.agent.AgentModule;
+import com.masonfire.agent.AgentModuleConfig;
+import com.masonfire.agent.AgentModuleRegistry;
+import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.fire.FireModel;
@@ -39,6 +43,7 @@ public final class SimContext implements AutoCloseable {
     public final Path runDir;
     public final int spawnSeed;
     public final double dt;
+    public final AgentModule agentModule;
 
     public int step;
     public double time;
@@ -52,6 +57,11 @@ public final class SimContext implements AutoCloseable {
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir) throws Exception {
         this.config = cfg;
         this.dt = cfg.simulation.timeStep;
+
+        // V0.2 FR-07：加载智能体模块（缺省 mock）。失败（MOD-001/002）向上抛出，由调用方记录。
+        this.agentModule = AgentModuleRegistry.load(
+                cfg.agents == null ? null : cfg.agents.moduleId,
+                cfg.agents == null ? null : cfg.agents.moduleVersion);
 
         // FR-01 最小样例：矩形网格 + 出口 cell 集合
         this.grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
@@ -100,8 +110,8 @@ public final class SimContext implements AutoCloseable {
         m.spawnMode = cfg.agents.spawnMode;
         m.spawnSeed = spawnSeed;
         m.epsMetric = 0.001;
-        m.agentModuleId = cfg.agents.moduleId == null ? "" : cfg.agents.moduleId;
-        m.agentModuleVersion = cfg.agents.moduleVersion == null ? "" : cfg.agents.moduleVersion;
+        m.agentModuleId = agentModule.id();
+        m.agentModuleVersion = agentModule.version();
         m.simulationStatus = "complete";
         m.terminationReason = "max_steps";
         m.startTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);

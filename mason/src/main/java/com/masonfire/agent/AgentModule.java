@@ -1,0 +1,33 @@
+package com.masonfire.agent;
+
+import com.masonfire.config.ConfigException;
+import com.masonfire.config.SimException;
+import com.masonfire.core.SimContext;
+
+/**
+ * 智能体模块接口（PRD-PROD v2.6 §6.2 / docs/spec/agent-module.md §1）。
+ *
+ * <p>真实行为模型与 Mock 均实现本接口；Mock 用于契约测试与回归。
+ * 模块仅负责智能体行为，不持有仿真内核状态，异常由内核隔离（SIM-002）。
+ */
+public interface AgentModule {
+
+    /** 稳定模块标识，写入 RunManifest。 */
+    String id();
+
+    /** 稳定版本号，写入 RunManifest；与 {@link AgentModuleRegistry#API_VERSION} 兼容性由加载期校验。 */
+    String version();
+
+    void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException;
+
+    /**
+     * 每仿真步执行一次：内部完成感知→决策→移动（PRD §6.2.7 第 4~6 步）。
+     * 抛 {@link SimException} 时由内核记录 SIM-002 并隔离，不崩溃。
+     */
+    void step(SimContext ctx, double dt) throws SimException;
+
+    /** 采集当前帧所有 Agent 状态快照；无 Agent 时返回空帧列表。 */
+    AgentOutput collectOutput();
+
+    void shutdown();
+}
