@@ -33,7 +33,7 @@
     "count": 20,
     "seed": 20261111,
     "moduleId": "default",
-    "moduleVersion": "0.3.0",
+    "moduleVersion": "0.3.1",
     "spawnMode": "random"
   },
   "exits": [
@@ -65,4 +65,5 @@
     "logInfoSampleRate": 1.0
   }
 }
+
 

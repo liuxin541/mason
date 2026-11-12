@@ -24,7 +24,7 @@ import com.masonfire.grid.Grid2D;
 public class DefaultAgentModule implements AgentModule {
 
     public static final String ID = "default";
-    public static final String VERSION = "0.3.0";
+    public static final String VERSION = "0.3.1";
 
     private Grid2D grid;
     private AgentRecords records;
@@ -42,6 +42,9 @@ public class DefaultAgentModule implements AgentModule {
     private boolean waitingResetOnRecompute;
     private double incapacitationDose;
     private int step;
+    // V0.3c 设施
+    private final java.util.HashSet<Integer> extinguisherCells = new java.util.HashSet<Integer>();
+    private final java.util.List<int[]> exitBlockers = new java.util.ArrayList<int[]>(); // {cell, closeStep, done}
 
     @Override
     public String id() { return ID; }
@@ -116,6 +119,20 @@ public class DefaultAgentModule implements AgentModule {
 
         assignExits();
         crowd.rebuildPaths(fieldSet);
+
+        // V0.3c：解析 facilities
+        if (fullCfg.facilities != null) {
+            for (ScenarioConfig.Facility f : fullCfg.facilities) {
+                if (f.cell == null || f.cell.length < 2) continue;
+                int idx = grid.index(f.cell[0], f.cell[1]);
+                if ("extinguisher".equals(f.type)) {
+                    extinguisherCells.add(idx);
+                } else if ("exit-blocker".equals(f.type)) {
+                    int closeStep = (int) Math.rint(f.capacity / Math.max(1e-9, ctx.dt));
+                    exitBlockers.add(new int[]{idx, closeStep, 0});
+                }
+            }
+        }
     }
 
     private void recomputeFieldSet(double[] smoke, int step) {
@@ -131,6 +148,19 @@ public class DefaultAgentModule implements AgentModule {
     public void step(SimContext ctx, double dt) throws SimException {
         this.step++;
         double[] smoke = ctx.smoke.field();
+
+        // V0.3c FR-14：出口动态关闭
+        boolean gridChanged = false;
+        for (int[] blk : exitBlockers) {
+            if (blk[2] == 0 && step >= blk[1]) {
+                grid.setCellTypeAt(blk[0], Grid2D.IMPASSABLE);
+                blk[2] = 1;
+                gridChanged = true;
+            }
+        }
+        if (gridChanged) {
+            recomputeFieldSet(smoke, step);
+        }
 
         if (trigger.shouldRecompute(step, smoke)) {
             recomputeFieldSet(smoke, step);
@@ -152,6 +182,20 @@ public class DefaultAgentModule implements AgentModule {
         assignExits();
 
         mover.resolve(smoke, smokeAvoidThreshold, step, dt);
+
+        // V0.3c FR-13：agent 到达灭火器 → 清除相邻火焰
+        if (!extinguisherCells.isEmpty()) {
+            for (int i = 0; i < records.count; i++) {
+                AgentState st = records.state(i);
+                if (!st.isActive()) continue;
+                int cell = records.cellIndex[i];
+                if (extinguisherCells.remove(cell)) {
+                    int fx = grid.ix(cell);
+                    int fy = grid.iy(cell);
+                    ctx.fire.applyExtinguish(fx, fy, 1, 100.0);
+                }
+            }
+        }
 
         // 烟气暴露 + incapacitated
         for (int i = 0; i < records.count; i++) {
