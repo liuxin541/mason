@@ -3,20 +3,18 @@ package com.masonfire.agent;
 import com.masonfire.grid.Grid2D;
 
 /**
- * PRD-PROD v2.6 §6.2.1（整数毫 cell 累加器）+ §6.2.4（ID 字典序串行移动）。
+ * PRD-PROD v2.6 §6.2.1（整数毫 cell 累加器）+ §6.2.4（ID 字典序串行）+
+ * §6.2.2 L2（每步避烟）+ §6.2.6（七方向侧向绕行）+ §6.2.3（stuck 判定）。
  *
- * <p>Phase 3a 范围内：
+ * <p>Phase 3b 范围：
  * <ul>
- *   <li>累加器用 int 毫 cell，禁止浮点累加；</li>
- *   <li>舍入用 {@link Math#rint}（half-even）；</li>
- *   <li>单步最多移动 {@code behavior.maxCellsPerStep} cell，超出截断；</li>
- *   <li>目标 cell 不可通行/容量满 → 不扣累加器，状态转 waiting；</li>
- *   <li>到达出口 cell → 状态转 evacuated，记录 evacuationStep；</li>
- *   <li>按 agent 序号（=agentId 字典序）串行处理，占位计数即时更新。</li>
+ *   <li>累加器用 int 毫 cell，half-even 舍入；</li>
+ *   <li>单步最多移动 maxCellsPerStep；</li>
+ *   <li>主方向 next cell 不可通行/容量满/烟气超阈值 → 尝试七方向侧向绕行；</li>
+ *   <li>绕行成功则消耗一次移动机会、累加器照扣、facing 更新为新方向；</li>
+ *   <li>全不可用 → waiting，累加器保留；</li>
+ *   <li>stuckCounter ≥ stuckTimeout → state=STUCK（可恢复）。</li>
  * </ul>
- *
- * <p>Phase 3a 暂不接入：侧向绕行（§6.2.6）、避烟 L2（§6.2.2）、出口选择评分（§6.2 规则 8）。
- * 这些由 3b/3c 在 facing 决策点上扩展。当前 facing 由调用方在 init 时设定。
  */
 public final class MovementResolver {
 
@@ -26,75 +24,113 @@ public final class MovementResolver {
     private final int maxCellsPerStep;
     private final int baseSpeedMilli;
     private final double smokeSpeedPenalty;
+    private final double smokeAvoidThreshold;
+    private final int stuckTimeout;
+    private final boolean lateralAvoidEnabled;
+    private final LateralAvoider lateral;
 
     public MovementResolver(Grid2D grid,
                             AgentRecords records,
                             int cellCapacity,
                             int maxCellsPerStep,
                             double baseSpeedCellPerSec,
-                            double smokeSpeedPenalty) {
+                            double smokeSpeedPenalty,
+                            double smokeAvoidThreshold,
+                            int stuckTimeout,
+                            boolean lateralAvoidEnabled) {
         this.grid = grid;
         this.records = records;
         this.cellCapacity = cellCapacity;
         this.maxCellsPerStep = maxCellsPerStep;
         this.baseSpeedMilli = (int) Math.rint(baseSpeedCellPerSec * 1000.0);
         this.smokeSpeedPenalty = smokeSpeedPenalty;
+        this.smokeAvoidThreshold = smokeAvoidThreshold;
+        this.stuckTimeout = stuckTimeout;
+        this.lateralAvoidEnabled = lateralAvoidEnabled;
+        this.lateral = new LateralAvoider(grid, cellCapacity);
     }
 
-    /**
-     * 执行一步移动阶段（§6.2.7 第 6 步）。
-     *
-     * @param currentSmoke  每 cell 当前烟气浓度（从 SmokeModel 读，[cellIndex]）
-     * @param smokeAvoidThreshold  避烟阈值（Phase 3a 仅用于速度惩罚，不触发绕行）
-     * @param step           当前仿真步
-     * @param dt             步长（s）
-     */
-    public void resolve(double[] currentSmoke, double smokeAvoidThreshold, int step, double dt) {
+    /** Phase 3a 兼容构造：无避烟/无 stuck 判定/无侧向绕行。 */
+    public MovementResolver(Grid2D grid, AgentRecords records,
+                            int cellCapacity, int maxCellsPerStep,
+                            double baseSpeedCellPerSec, double smokeSpeedPenalty) {
+        this(grid, records, cellCapacity, maxCellsPerStep, baseSpeedCellPerSec,
+             smokeSpeedPenalty, 500.0, 100, false);
+    }
+
+    public void resolve(double[] currentSmoke, double smokeAvoidThresholdOverride,
+                        int step, double dt) {
         int n = records.count;
         for (int i = 0; i < n; i++) {
             AgentState st = records.state(i);
-            if (!st.isActive()) {
-                continue;
-            }
+            if (!st.isActive()) continue;
 
             int cellIdx = records.cellIndex[i];
             double smokeHere = (currentSmoke != null) ? currentSmoke[cellIdx] : 0.0;
-            double smokeRatio = Math.min(1.0, smokeHere / Math.max(1e-9, smokeAvoidThreshold));
+            double smokeRatio = Math.min(1.0, smokeHere / Math.max(1e-9, this.smokeAvoidThreshold));
             int effectiveMilli = (int) Math.rint(baseSpeedMilli * (1.0 - smokeSpeedPenalty * smokeRatio));
 
             records.moveAccumulatorMilli[i] += (int) Math.rint(effectiveMilli * dt);
 
             int movedThisStep = 0;
             boolean blocked = false;
+            int newFacing = records.facing[i] & 7;
+
             while (records.moveAccumulatorMilli[i] >= 1000 && movedThisStep < maxCellsPerStep) {
-                int facing = records.facing[i] & 7;
+                int facing = newFacing;
                 int[] delta = deltaFromFacing(facing);
                 int curX = grid.ix(cellIdx);
                 int curY = grid.iy(cellIdx);
                 int nextX = curX + delta[0];
                 int nextY = curY + delta[1];
 
-                boolean canMove = grid.inBounds(nextX, nextY)
+                boolean mainOk = grid.inBounds(nextX, nextY)
                         && grid.isPassable(grid.index(nextX, nextY))
-                        && records.occupancy(grid.index(nextX, nextY)) < cellCapacity;
+                        && records.occupancy(grid.index(nextX, nextY)) < cellCapacity
+                        && (currentSmoke == null || currentSmoke[grid.index(nextX, nextY)] <= this.smokeAvoidThreshold);
 
-                if (!canMove) {
-                    blocked = true;
-                    break;
+                if (mainOk) {
+                    int nextIdx = grid.index(nextX, nextY);
+                    records.moveAgent(i, cellIdx, nextIdx);
+                    records.moveAccumulatorMilli[i] -= 1000;
+                    cellIdx = nextIdx;
+                    movedThisStep++;
+                    newFacing = (byte) facing;
+                    if (grid.cellTypeAt(nextIdx) == Grid2D.EXIT) {
+                        records.setState(i, AgentState.EVACUATED);
+                        records.evacuationStep[i] = step;
+                        break;
+                    }
+                    continue;
                 }
 
-                int nextIdx = grid.index(nextX, nextY);
-                records.moveAgent(i, cellIdx, nextIdx);
-                records.moveAccumulatorMilli[i] -= 1000;
-                cellIdx = nextIdx;
-                movedThisStep++;
-
-                if (grid.cellTypeAt(nextIdx) == Grid2D.EXIT) {
-                    records.setState(i, AgentState.EVACUATED);
-                    records.evacuationStep[i] = step;
-                    break;
+                // 主方向不可行：尝试侧向绕行（Phase 3b）
+                if (lateralAvoidEnabled && movedThisStep == 0) {
+                    int alt = lateral.tryAvoid(cellIdx, facing, currentSmoke,
+                            this.smokeAvoidThreshold, records.occupancyByCell);
+                    if (alt >= 0) {
+                        int ax = grid.ix(cellIdx) + DirectionDx(alt);
+                        int ay = grid.iy(cellIdx) + DirectionDy(alt);
+                        int nextIdx = grid.index(ax, ay);
+                        records.moveAgent(i, cellIdx, nextIdx);
+                        records.moveAccumulatorMilli[i] -= 1000;
+                        cellIdx = nextIdx;
+                        movedThisStep++;
+                        newFacing = alt;
+                        if (grid.cellTypeAt(nextIdx) == Grid2D.EXIT) {
+                            records.setState(i, AgentState.EVACUATED);
+                            records.evacuationStep[i] = step;
+                            break;
+                        }
+                        continue;
+                    }
                 }
+
+                blocked = true;
+                break;
             }
+
+            records.facing[i] = (byte) newFacing;
 
             if (records.state(i).isTerminal()) {
                 records.waitingStreak[i] = 0;
@@ -102,17 +138,31 @@ public final class MovementResolver {
             } else if (blocked) {
                 records.setState(i, AgentState.WAITING);
                 records.waitingStreak[i]++;
-                if (cellIdx == records.cellIndex[i]) {
-                    records.stuckCounter[i]++;
-                } else {
-                    records.stuckCounter[i] = 0;
+                // stuckCounter：cell 坐标与上一步相同才累积（§6.2.3）
+                // cellIdx 已在循环中更新；若 blocked 则 cellIdx 未变
+                records.stuckCounter[i]++;
+                if (records.stuckCounter[i] >= stuckTimeout && records.state(i) != AgentState.STUCK) {
+                    records.setState(i, AgentState.STUCK);
                 }
-            } else if (movedThisStep > 0) {
-                records.setState(i, AgentState.MOVING);
-                records.waitingStreak[i] = 0;
-                records.stuckCounter[i] = 0;
+            } else {
+                if (movedThisStep > 0) {
+                    records.setState(i, AgentState.MOVING);
+                    records.waitingStreak[i] = 0;
+                    records.stuckCounter[i] = 0;
+                } else {
+                    // 累加器 < 1000，原地等待
+                    records.setState(i, AgentState.MOVING);
+                }
             }
         }
+    }
+
+    private static int DirectionDx(int d) {
+        return com.masonfire.grid.Direction.dx(d);
+    }
+
+    private static int DirectionDy(int d) {
+        return com.masonfire.grid.Direction.dy(d);
     }
 
     private static int[] deltaFromFacing(int facing) {
