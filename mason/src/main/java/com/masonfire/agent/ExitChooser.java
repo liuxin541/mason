@@ -1,17 +1,16 @@
 package com.masonfire.agent;
 
 /**
- * PRD-PROD v2.6 §6.2 规则 8 出口选择加权评分（Phase 3b）。
+ * PRD-PROD v2.6 §6.2 规则 8 出口选择加权评分（Phase 3c）。
  *
  * <pre>
  *   F(e) = rawFlowCost(e) / max(1, max_{e'} rawFlowCost(e'))     // 0..1
  *   S(e) = min(1, rawSmokeExposure(e) / incapacitationSmokeDose) // 0..1
- *   C(e) = rawCrowdDensity(e)                                    // 0..1
+ *   C(e) = crowdDensity(cell)                                     // 0..1（3c 简化：当前 cell）
  *   cost(e) = α·F(e) + β·S(e) + γ·C(e)
  * </pre>
  *
- * <p>Phase 3b 范围：F/S 两项可计算；C(e) 暂用 0（拥堵密度回溯在 3c 完善）。
- * 相等判定用 {@code exitCostEpsilon}，tie-break 按 exitIndex 升序（对应 exitId 字典序）。
+ * <p>相等判定用 {@code exitCostEpsilon}，tie-break 按 exitIndex 升序（对应 exitId 字典序）。
  */
 public final class ExitChooser {
 
@@ -21,6 +20,7 @@ public final class ExitChooser {
     private final double epsilon;
     private final double incapacitationDose;
     private final double dtCell;
+    private CrowdField crowd;
 
     public ExitChooser(double alpha, double beta, double gamma,
                        double epsilon, double incapacitationDose, double dtCell) {
@@ -32,16 +32,15 @@ public final class ExitChooser {
         this.dtCell = dtCell;
     }
 
-    /**
-     * 为 agent 在 cellIdx 处选择出口。
-     *
-     * @return 选定的 exitIndex；全部不可达返回 -1
-     */
+    /** 注入拥堵场（每步更新后调用）。 */
+    public void setCrowdField(CrowdField crowd) {
+        this.crowd = crowd;
+    }
+
     public int choose(FlowFieldSet set, int cellIdx) {
         int e = set.exitCount();
         if (e == 0) return -1;
 
-        // 第一遍：找 maxCost（归一化分母）
         float maxCost = 1.0f;
         for (int i = 0; i < e; i++) {
             float c = set.field(i).costAt(cellIdx);
@@ -50,30 +49,27 @@ public final class ExitChooser {
             }
         }
 
+        double crowdHere = (crowd != null) ? crowd.densityAt(cellIdx) : 0.0;
+
         int bestIdx = -1;
         double bestCost = Double.POSITIVE_INFINITY;
 
         for (int i = 0; i < e; i++) {
             FlowField ff = set.field(i);
-            if (!ff.isReachable(cellIdx)) {
-                continue;
-            }
+            if (!ff.isReachable(cellIdx)) continue;
             float rawFlow = ff.costAt(cellIdx);
             float rawDose = set.dose(i).doseAt(cellIdx);
-            if (Float.isNaN(rawDose)) {
-                continue;
-            }
+            if (Float.isNaN(rawDose)) continue;
 
             double f = rawFlow / maxCost;
             double s = Math.min(1.0, (rawDose * dtCell) / Math.max(1e-9, incapacitationDose));
-            double c = 0.0; // 3c 完善拥堵回溯
+            double c = crowdHere; // 3c 简化：所有出口共享当前 cell 密度
             double cost = alpha * f + beta * s + gamma * c;
 
             if (bestIdx < 0 || cost < bestCost - epsilon) {
                 bestCost = cost;
                 bestIdx = i;
             } else if (Math.abs(cost - bestCost) < epsilon && i < bestIdx) {
-                // tie-break：exitIndex 升序（对应 exitId 字典序）
                 bestCost = cost;
                 bestIdx = i;
             }

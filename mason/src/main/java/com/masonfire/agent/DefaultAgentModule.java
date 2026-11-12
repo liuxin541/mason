@@ -7,24 +7,24 @@ import com.masonfire.core.SimContext;
 import com.masonfire.grid.Grid2D;
 
 /**
- * V0.2 Phase 3b 默认智能体模块。
+ * V0.2 Phase 3c 默认智能体模块。
  *
- * <p>组装：{@link SpawnPlacer} + {@link AgentRecords} + {@link FlowFieldSet} +
- * {@link ExitChooser} + {@link MovementResolver}（含侧向避烟与 stuck 判定）。
+ * <p>组装：SpawnPlacer + AgentRecords + FlowFieldSet + ExitChooser（含 CrowdField）+
+ * HerdingDecider + MovementResolver（含侧向避烟、stuck、烟气暴露）。
  *
- * <p>每步流程：
+ * <p>每步：
  * <ol>
- *   <li>L1 触发判断（{@link FlowFieldRecomputeTrigger}）：周期/出口变化/烟气阻断数变化 → 重算流场；</li>
- *   <li>L3 紧急重算：waitingStreak ≥ rerouteCooldown 的 active agent 数 ≥ emergencyRecomputeThreshold
- *       → 强制重算；</li>
- *   <li>每个 active agent：ExitChooser 选出口 → facing = chosen field.directionAt(cell)；</li>
- *   <li>MovementResolver 整数累加器串行移动（含七方向侧向绕行 + stuck 判定）。</li>
+ *   <li>L1/L3 流场重算判断；</li>
+ *   <li>预算 CrowdField（occupancy/cellCapacity）；</li>
+ *   <li>每 agent：HerdingDecider 调整 chosenExit → ExitChooser 选出口 → 设 facing；</li>
+ *   <li>MovementResolver 串行移动；</li>
+ *   <li>烟气暴露累积；smokeExposure ≥ incapacitationSmokeDose → INCAPACITATED。</li>
  * </ol>
  */
 public class DefaultAgentModule implements AgentModule {
 
     public static final String ID = "default";
-    public static final String VERSION = "0.2.0-3b";
+    public static final String VERSION = "0.2.0-3c";
 
     private Grid2D grid;
     private AgentRecords records;
@@ -32,23 +32,22 @@ public class DefaultAgentModule implements AgentModule {
     private ScenarioConfig fullCfg;
     private FlowFieldSet fieldSet;
     private ExitChooser exitChooser;
+    private CrowdField crowd;
+    private HerdingDecider herding;
     private FlowFieldRecomputeTrigger trigger;
     private int cellCapacity;
     private double smokeAvoidThreshold;
     private int rerouteCooldown;
     private int emergencyRecomputeThreshold;
     private boolean waitingResetOnRecompute;
+    private double incapacitationDose;
     private int step;
 
     @Override
-    public String id() {
-        return ID;
-    }
+    public String id() { return ID; }
 
     @Override
-    public String version() {
-        return VERSION;
-    }
+    public String version() { return VERSION; }
 
     @Override
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
@@ -59,6 +58,7 @@ public class DefaultAgentModule implements AgentModule {
         this.rerouteCooldown = cfg.behavior.rerouteCooldown;
         this.emergencyRecomputeThreshold = cfg.pathing.emergencyRecomputeThreshold;
         this.waitingResetOnRecompute = cfg.behavior.waitingResetOnRecompute;
+        this.incapacitationDose = cfg.behavior.incapacitationSmokeDose;
 
         int count = cfg.agents.count;
         int[] cells = SpawnPlacer.place(
@@ -72,7 +72,6 @@ public class DefaultAgentModule implements AgentModule {
             records.facing[i] = (byte) initialFacing(grid, cells[i], cfg.exits);
         }
 
-        // Phase 3b：流场 + 出口选择器 + L1 触发
         double[] smoke0 = ctx.smoke.field();
         this.fieldSet = new FlowFieldSet(grid, ctx.config, smoke0, 0);
         this.exitChooser = new ExitChooser(
@@ -82,6 +81,12 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.pathing.exitCostEpsilon,
                 cfg.behavior.incapacitationSmokeDose,
                 ctx.dt);
+        this.crowd = new CrowdField(grid.size(), cellCapacity);
+        this.exitChooser.setCrowdField(crowd);
+        this.herding = new HerdingDecider(grid, records,
+                cfg.behavior.herdingRadius,
+                cfg.behavior.herdingMinNeighbors,
+                cfg.behavior.herdingWeight);
         this.trigger = new FlowFieldRecomputeTrigger(
                 cfg.pathing.recomputeInterval,
                 cfg.behavior.smokeBlockThreshold);
@@ -96,7 +101,6 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.behavior.stuckTimeout,
                 cfg.behavior.lateralAvoidEnabled);
 
-        // 初始选出口
         assignExits();
     }
 
@@ -105,45 +109,40 @@ public class DefaultAgentModule implements AgentModule {
         this.step++;
         double[] smoke = ctx.smoke.field();
 
-        // L1 重算
         if (trigger.shouldRecompute(step, smoke)) {
             fieldSet = new FlowFieldSet(grid, fullCfg, smoke, step);
             trigger.onRecomputed();
             if (waitingResetOnRecompute) {
-                for (int i = 0; i < records.count; i++) {
-                    records.waitingStreak[i] = 0;
-                }
+                for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
             }
         }
 
-        // L3 紧急重算：统计长等待 agent
         int stuckWaiters = 0;
         for (int i = 0; i < records.count; i++) {
             AgentState st = records.state(i);
-            if (st.isActive() && records.waitingStreak[i] >= rerouteCooldown) {
-                stuckWaiters++;
-            }
+            if (st.isActive() && records.waitingStreak[i] >= rerouteCooldown) stuckWaiters++;
         }
         if (stuckWaiters >= emergencyRecomputeThreshold) {
             fieldSet = new FlowFieldSet(grid, fullCfg, smoke, step);
             trigger.onRecomputed();
-            for (int i = 0; i < records.count; i++) {
-                records.waitingStreak[i] = 0;
-            }
+            for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
         }
 
-        // 每步选出口 + 更新 facing
+        // 3c：预算拥堵场
+        crowd.update(records.occupancyByCell);
+
         assignExits();
 
-        // 移动
         mover.resolve(smoke, smokeAvoidThreshold, step, dt);
 
-        // 烟气累积暴露（Phase 3b 简化：按当前 cell 烟气 × dt 累加）
+        // 烟气暴露 + incapacitated
         for (int i = 0; i < records.count; i++) {
             AgentState st = records.state(i);
             if (st.isActive()) {
-                double s = smoke[records.cellIndex[i]];
-                records.smokeExposure[i] += s * dt;
+                records.smokeExposure[i] += smoke[records.cellIndex[i]] * dt;
+                if (records.smokeExposure[i] >= incapacitationDose) {
+                    records.setState(i, AgentState.INCAPACITATED);
+                }
             }
         }
     }
@@ -152,14 +151,16 @@ public class DefaultAgentModule implements AgentModule {
         for (int i = 0; i < records.count; i++) {
             AgentState st = records.state(i);
             if (!st.isActive()) continue;
+            // 3c：从众调整 chosenExit
+            int herdExit = herding.decide(i);
+            records.chosenExit[i] = (short) herdExit;
+
             int cell = records.cellIndex[i];
             int chosen = exitChooser.choose(fieldSet, cell);
             if (chosen >= 0) {
                 records.chosenExit[i] = (short) chosen;
                 int d = fieldSet.field(chosen).directionAt(cell);
-                if (d >= 0) {
-                    records.facing[i] = (byte) d;
-                }
+                if (d >= 0) records.facing[i] = (byte) d;
             }
         }
     }
@@ -167,9 +168,7 @@ public class DefaultAgentModule implements AgentModule {
     @Override
     public AgentOutput collectOutput() {
         AgentOutput out = new AgentOutput();
-        if (records == null) {
-            return out;
-        }
+        if (records == null) return out;
         for (int i = 0; i < records.count; i++) {
             AgentOutput.AgentFrame f = new AgentOutput.AgentFrame();
             f.agentId = AgentRecords.agentId(i);
@@ -190,14 +189,10 @@ public class DefaultAgentModule implements AgentModule {
         this.fieldSet = null;
     }
 
-    public AgentRecords records() {
-        return records;
-    }
+    public AgentRecords records() { return records; }
 
     private static int initialFacing(Grid2D grid, int cellIdx, java.util.List<ScenarioConfig.Exit> exits) {
-        if (exits == null || exits.isEmpty()) {
-            return 0;
-        }
+        if (exits == null || exits.isEmpty()) return 0;
         int cx = grid.ix(cellIdx);
         int cy = grid.iy(cellIdx);
         int bestDx = 0, bestDy = -1, bestDist = Integer.MAX_VALUE;
@@ -208,17 +203,10 @@ public class DefaultAgentModule implements AgentModule {
                 int dx = ec[0] - cx;
                 int dy = ec[1] - cy;
                 int dist = Math.abs(dx) + Math.abs(dy);
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    bestDx = dx;
-                    bestDy = dy;
-                }
+                if (dist < bestDist) { bestDist = dist; bestDx = dx; bestDy = dy; }
             }
         }
-        if (Math.abs(bestDx) >= Math.abs(bestDy)) {
-            return bestDx >= 0 ? 2 : 6;
-        } else {
-            return bestDy >= 0 ? 4 : 0;
-        }
+        if (Math.abs(bestDx) >= Math.abs(bestDy)) return bestDx >= 0 ? 2 : 6;
+        else return bestDy >= 0 ? 4 : 0;
     }
 }
