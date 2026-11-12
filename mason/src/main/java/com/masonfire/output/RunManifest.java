@@ -44,6 +44,10 @@ public class RunManifest {
     public String startTime;
     public String endTime;
     public int exitCode;
+    /** FR-14 AC-14-07：初始启用出口数（动态出口变更前的基线）。 */
+    public Integer exitCountInitial;
+    /** FR-14 AC-14-07：结束时启用出口数；与 initial 不同表示发生动态出口变更。 */
+    public Integer exitCountFinal;
     public List<String> errorCodes = new ArrayList<String>();
 
     /** 写 manifest.json（UTF-8，缩进两空格）。 */

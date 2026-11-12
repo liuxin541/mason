@@ -21,7 +21,7 @@ public final class MovementResolver {
     private final Grid2D grid;
     private final AgentRecords records;
     private final int cellCapacity;
-    private final int[] perCellCap; // V0.3b: 出口宽度覆盖，null=全局
+    private int[] perCellCap; // V0.3b: 出口宽度覆盖，null=全局；FR-14 动态出口后可变
     private final int maxCellsPerStep;
     private final int baseSpeedMilli;
     private final double smokeSpeedPenalty;
@@ -70,6 +70,12 @@ public final class MovementResolver {
     private int capAt(int cell) {
         if (perCellCap != null && perCellCap[cell] > 0) return perCellCap[cell];
         return cellCapacity;
+    }
+
+    /** FR-14：动态出口变更后刷新 per-cell 容量映射（数组长度必须与网格一致）。 */
+    public void updatePerCellCapacity(int[] caps) {
+        this.perCellCap = caps;
+        this.lateral.updatePerCellCapacity(caps);
     }
 
     /** Phase 3a 兼容构造：无避烟/无 stuck 判定/无侧向绕行。 */
@@ -160,6 +166,7 @@ public final class MovementResolver {
             } else if (blocked) {
                 records.setState(i, AgentState.WAITING);
                 records.waitingStreak[i]++;
+                records.waitingTotal[i]++;
                 // stuckCounter：cell 坐标与上一步相同才累积（§6.2.3）
                 // cellIdx 已在循环中更新；若 blocked 则 cellIdx 未变
                 records.stuckCounter[i]++;

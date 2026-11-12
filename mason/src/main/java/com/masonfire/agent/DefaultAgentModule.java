@@ -4,19 +4,22 @@ import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.config.SimException;
 import com.masonfire.core.SimContext;
+import com.masonfire.facility.AgentContext;
 import com.masonfire.grid.Grid2D;
 
 /**
- * V0.2 Phase 3c 默认智能体模块。
+ * V0.3 默认智能体模块。
  *
  * <p>组装：SpawnPlacer + AgentRecords + FlowFieldSet + ExitChooser（含 CrowdField）+
- * HerdingDecider + MovementResolver（含侧向避烟、stuck、烟气暴露）。
+ * HerdingDecider + MovementResolver（含侧向避烟、stuck、烟气暴露）+ RescueDirector（FR-15）。
  *
  * <p>每步：
  * <ol>
+ *   <li>出口集合版本变化（FR-14 动态出口）→ 重算本地流场 + 刷新 per-cell 容量；</li>
  *   <li>L1/L3 流场重算判断；</li>
  *   <li>预算 CrowdField（occupancy/cellCapacity）；</li>
- *   <li>每 agent：HerdingDecider 调整 chosenExit → ExitChooser 选出口 → 设 facing；</li>
+ *   <li>救援队推进（进入/搜索/引导），引导的指定出口优先于 F/S/C 评分；</li>
+ *   <li>每 agent：指定出口 → HerdingDecider → ExitChooser 选出口 → 设 facing；</li>
  *   <li>MovementResolver 串行移动；</li>
  *   <li>烟气暴露累积；smokeExposure ≥ incapacitationSmokeDose → INCAPACITATED。</li>
  * </ol>
@@ -24,7 +27,7 @@ import com.masonfire.grid.Grid2D;
 public class DefaultAgentModule implements AgentModule {
 
     public static final String ID = "default";
-    public static final String VERSION = "0.3.1";
+    public static final String VERSION = "0.3.2";
 
     private Grid2D grid;
     private AgentRecords records;
@@ -35,6 +38,7 @@ public class DefaultAgentModule implements AgentModule {
     private CrowdField crowd;
     private HerdingDecider herding;
     private FlowFieldRecomputeTrigger trigger;
+    private RescueDirector rescue;
     private int cellCapacity;
     private double smokeAvoidThreshold;
     private int rerouteCooldown;
@@ -42,9 +46,16 @@ public class DefaultAgentModule implements AgentModule {
     private boolean waitingResetOnRecompute;
     private double incapacitationDose;
     private int step;
-    // V0.3c 设施
-    private final java.util.HashSet<Integer> extinguisherCells = new java.util.HashSet<Integer>();
-    private final java.util.List<int[]> exitBlockers = new java.util.ArrayList<int[]>(); // {cell, closeStep, done}
+    /** 出口宽度 → per-cell 容量（FR-14 动态出口变更后重建）。 */
+    private int[] perCellCap;
+    /** 已消费的出口集合版本（见 {@link SimContext#exitSetVersion}）。 */
+    private int consumedExitVersion;
+    /** 已写出 agent_evacuated 事件的 Agent（避免重复事件）。 */
+    private boolean[] evacuatedEventSent;
+    /** 拥堵峰值统计（§9 congestion_density）：本步计数 / 峰值 / 本步占用 cell 列表。 */
+    private int[] stepCellCount;
+    private int[] peakActiveByCell;
+    private int[] touchedCells;
 
     @Override
     public String id() { return ID; }
@@ -69,6 +80,10 @@ public class DefaultAgentModule implements AgentModule {
                 ctx.spawnSeed, cellCapacity);
 
         this.records = new AgentRecords(count, grid.size());
+        this.evacuatedEventSent = new boolean[count];
+        this.stepCellCount = new int[grid.size()];
+        this.peakActiveByCell = new int[grid.size()];
+        this.touchedCells = new int[grid.size()];
         for (int i = 0; i < count; i++) {
             records.cellIndex[i] = cells[i];
             records.occupy(cells[i]);
@@ -95,17 +110,7 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.pathing.recomputeInterval,
                 cfg.behavior.smokeBlockThreshold);
 
-        // V0.3b: 出口宽度 → per-cell 容量（每 0.5m 宽容 1 人，下限全局值）
-        int[] perCellCap = new int[grid.size()];
-        for (ScenarioConfig.Exit ex : cfg.exits) {
-            int cap = Math.max(cellCapacity, (int) Math.round(ex.width / 0.5));
-            if (ex.cells != null) {
-                for (int[] xy : ex.cells) {
-                    int idx = grid.index(xy[0], xy[1]);
-                    perCellCap[idx] = cap;
-                }
-            }
-        }
+        this.perCellCap = buildPerCellCap(fullCfg, grid.size());
 
         this.mover = new MovementResolver(
                 grid, records,
@@ -117,22 +122,32 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.behavior.stuckTimeout,
                 cfg.behavior.lateralAvoidEnabled);
 
+        // FR-15：救援队（maxTeams=0 时为禁用占位，不产生任何状态）
+        ScenarioConfig.Rescue rescueCfg = fullCfg.rescue != null ? fullCfg.rescue : new ScenarioConfig.Rescue();
+        this.rescue = new RescueDirector(grid, rescueCfg, records);
+        ctx.agentView = new AgentView();
+
+        this.consumedExitVersion = ctx.exitSetVersion;
+
         assignExits();
         crowd.rebuildPaths(fieldSet);
+    }
 
-        // V0.3c：解析 facilities
-        if (fullCfg.facilities != null) {
-            for (ScenarioConfig.Facility f : fullCfg.facilities) {
-                if (f.cell == null || f.cell.length < 2) continue;
-                int idx = grid.index(f.cell[0], f.cell[1]);
-                if ("extinguisher".equals(f.type)) {
-                    extinguisherCells.add(idx);
-                } else if ("exit-blocker".equals(f.type)) {
-                    int closeStep = (int) Math.rint(f.capacity / Math.max(1e-9, ctx.dt));
-                    exitBlockers.add(new int[]{idx, closeStep, 0});
+    /** 出口宽度 → per-cell 容量（每 0.5m 宽容 1 人，下限全局值）。动态出口追加后可重建。 */
+    private int[] buildPerCellCap(ScenarioConfig cfg, int gridSize) {
+        int[] cap = new int[gridSize];
+        if (cfg.exits == null) {
+            return cap;
+        }
+        for (ScenarioConfig.Exit ex : cfg.exits) {
+            int c = Math.max(cellCapacity, (int) Math.round(ex.width / 0.5));
+            if (ex.cells != null) {
+                for (int[] xy : ex.cells) {
+                    cap[grid.index(xy[0], xy[1])] = c;
                 }
             }
         }
+        return cap;
     }
 
     private void recomputeFieldSet(double[] smoke, int step) {
@@ -146,19 +161,16 @@ public class DefaultAgentModule implements AgentModule {
 
     @Override
     public void step(SimContext ctx, double dt) throws SimException {
-        this.step++;
+        // 与内核步号对齐：事件 step 字段必须单调（§7.4），否则下游按 step 排序会错位
+        this.step = ctx.step;
+        double time = ctx.time;
         double[] smoke = ctx.smoke.field();
 
-        // V0.3c FR-14：出口动态关闭
-        boolean gridChanged = false;
-        for (int[] blk : exitBlockers) {
-            if (blk[2] == 0 && step >= blk[1]) {
-                grid.setCellTypeAt(blk[0], Grid2D.IMPASSABLE);
-                blk[2] = 1;
-                gridChanged = true;
-            }
-        }
-        if (gridChanged) {
+        // FR-14：设施改变出口集合 → 重算本地流场并刷新出口派生量
+        if (ctx.exitSetVersion != consumedExitVersion) {
+            consumedExitVersion = ctx.exitSetVersion;
+            this.perCellCap = buildPerCellCap(fullCfg, grid.size());
+            mover.updatePerCellCapacity(perCellCap);
             recomputeFieldSet(smoke, step);
         }
 
@@ -179,21 +191,26 @@ public class DefaultAgentModule implements AgentModule {
         crowd.update(records.occupancyByCell);
         crowd.rebuildPaths(fieldSet);
 
+        // FR-15：救援队推进（须在 assignExits 之前，本步引导即时生效）
+        rescue.step(ctx, step, time, fieldSet);
+
         assignExits();
 
         mover.resolve(smoke, smokeAvoidThreshold, step, dt);
 
-        // V0.3c FR-13：agent 到达灭火器 → 清除相邻火焰
-        if (!extinguisherCells.isEmpty()) {
-            for (int i = 0; i < records.count; i++) {
-                AgentState st = records.state(i);
-                if (!st.isActive()) continue;
+        // FR-09 / §7.4：疏散事件（首次进入出口 cell 的那一刻）
+        for (int i = 0; i < records.count; i++) {
+            if (!evacuatedEventSent[i] && records.state(i) == AgentState.EVACUATED) {
+                evacuatedEventSent[i] = true;
                 int cell = records.cellIndex[i];
-                if (extinguisherCells.remove(cell)) {
-                    int fx = grid.ix(cell);
-                    int fy = grid.iy(cell);
-                    ctx.fire.applyExtinguish(fx, fy, 1, 100.0);
+                java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
+                extras.put("agentId", AgentRecords.agentId(i));
+                extras.put("cell", new int[]{grid.ix(cell), grid.iy(cell)});
+                String exitId = grid.exitIdAt(cell);
+                if (exitId != null) {
+                    extras.put("exitId", exitId);
                 }
+                ctx.runWriter.addEvent("agent_evacuated", step, time, extras);
             }
         }
 
@@ -207,23 +224,47 @@ public class DefaultAgentModule implements AgentModule {
                 }
             }
         }
+
+        updateCongestionPeak();
     }
 
     private void assignExits() {
         for (int i = 0; i < records.count; i++) {
             AgentState st = records.state(i);
             if (!st.isActive()) continue;
-            // 3c：从众调整 chosenExit
+            int cell = records.cellIndex[i];
+            short before = records.chosenExit[i];
+
+            // FR-15 AC-15-05：被引导 Agent 的指定出口优先于 F/S/C 评分
+            int guideExit = rescue.guideExitFor(i);
+            if (guideExit >= 0 && step <= rescue.guideUntilStepFor(i) && guideExit < fieldSet.exitCount()) {
+                int gd = fieldSet.field(guideExit).directionAt(cell);
+                if (gd >= 0) {
+                    records.chosenExit[i] = (short) guideExit;
+                    records.facing[i] = (byte) gd;
+                    countReroute(i, before);
+                    continue;
+                }
+            }
+
+            // 从众调整 chosenExit
             int herdExit = herding.decide(i);
             records.chosenExit[i] = (short) herdExit;
 
-            int cell = records.cellIndex[i];
             int chosen = exitChooser.choose(fieldSet, cell);
             if (chosen >= 0) {
                 records.chosenExit[i] = (short) chosen;
                 int d = fieldSet.field(chosen).directionAt(cell);
                 if (d >= 0) records.facing[i] = (byte) d;
             }
+            countReroute(i, before);
+        }
+    }
+
+    /** §9 reroute_count：首次赋值不计，之后每次出口变化计 1 次。 */
+    private void countReroute(int agent, short before) {
+        if (before >= 0 && before != records.chosenExit[agent]) {
+            records.rerouteCount[agent]++;
         }
     }
 
@@ -241,6 +282,19 @@ public class DefaultAgentModule implements AgentModule {
             f.smokeExposure = records.smokeExposure[i];
             out.frames.add(f);
         }
+        // FR-15：救援队进入轨迹（agentId = rescue-00xx），不计入疏散统计
+        for (int t = 0; t < rescue.teamCount(); t++) {
+            if (!rescue.isSpawned(t)) continue;
+            int cell = rescue.cellOf(t);
+            if (cell < 0) continue;
+            AgentOutput.AgentFrame f = new AgentOutput.AgentFrame();
+            f.agentId = RescueDirector.agentId(t);
+            f.cell = new int[]{grid.ix(cell), grid.iy(cell)};
+            f.state = rescue.hasArrived(t) ? "waiting" : "moving";
+            f.facing = 0;
+            f.smokeExposure = 0.0;
+            out.frames.add(f);
+        }
         return out;
     }
 
@@ -251,7 +305,115 @@ public class DefaultAgentModule implements AgentModule {
         this.fieldSet = null;
     }
 
+    /** FR-15 AC-15-03：救援队首次到达时间（s）。 */
+    @Override
+    public double rescueArrivalTime() {
+        return rescue == null ? -1.0 : rescue.firstArrivalTime();
+    }
+
+    /** §6.2.8 规则 1：终态集合判定（evacuated / incapacitated）。 */
+    @Override
+    public boolean allAgentsTerminal() {
+        if (records == null || records.count == 0) {
+            return true;
+        }
+        for (int i = 0; i < records.count; i++) {
+            if (!records.state(i).isTerminal()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** §9 指标字典原始数据快照。 */
+    @Override
+    public AgentMetrics metrics() {
+        if (records == null) {
+            return null;
+        }
+        int n = records.count;
+        String[] ids = new String[n];
+        int[] cellIndex = new int[n];
+        byte[] state = new byte[n];
+        for (int i = 0; i < n; i++) {
+            ids[i] = AgentRecords.agentId(i);
+            cellIndex[i] = records.cellIndex[i];
+            state[i] = records.state[i];
+        }
+        return new AgentMetrics(n, ids,
+                records.evacuationStep.clone(), records.chosenExit.clone(), cellIndex,
+                records.smokeExposure.clone(), records.waitingTotal.clone(),
+                records.rerouteCount.clone(), state, allAgentsTerminal(),
+                peakActiveByCell.clone());
+    }
+
+    /** §9 congestion_density：逐步更新每 cell 活动 Agent 数峰值（O(活动 Agent)）。 */
+    private void updateCongestionPeak() {
+        int touched = 0;
+        for (int i = 0; i < records.count; i++) {
+            if (!records.state(i).isActive()) {
+                continue;
+            }
+            int c = records.cellIndex[i];
+            if (c < 0) {
+                continue;
+            }
+            if (stepCellCount[c] == 0) {
+                touchedCells[touched++] = c;
+            }
+            stepCellCount[c]++;
+        }
+        for (int k = 0; k < touched; k++) {
+            int c = touchedCells[k];
+            if (stepCellCount[c] > peakActiveByCell[c]) {
+                peakActiveByCell[c] = stepCellCount[c];
+            }
+            stepCellCount[c] = 0;
+        }
+    }
+
     public AgentRecords records() { return records; }
+
+    /** 救援队视图（测试与设施插件用）。 */
+    public RescueDirector rescue() { return rescue; }
+
+    /** 设施插件可见的智能体视图：普通 Agent 在前，救援队在后（docs/spec/facility-plugin.md §2）。 */
+    private final class AgentView implements AgentContext {
+        @Override
+        public int agentCount() {
+            return records.count + rescue.teamCount();
+        }
+
+        @Override
+        public int cellOf(int agent) {
+            if (agent < records.count) {
+                return records.cellIndex[agent];
+            }
+            int t = agent - records.count;
+            return rescue.isSpawned(t) ? rescue.cellOf(t) : -1;
+        }
+
+        @Override
+        public boolean isActive(int agent) {
+            if (agent < records.count) {
+                return records.state(agent).isActive();
+            }
+            int t = agent - records.count;
+            return rescue.isSpawned(t) && !rescue.hasArrived(t);
+        }
+
+        @Override
+        public double smokeExposureOf(int agent) {
+            return agent < records.count ? records.smokeExposure[agent] : 0.0;
+        }
+
+        @Override
+        public String agentIdOf(int agent) {
+            return agent < records.count
+                    ? AgentRecords.agentId(agent)
+                    : RescueDirector.agentId(agent - records.count);
+        }
+    }
 
     private static int initialFacing(Grid2D grid, int cellIdx, java.util.List<ScenarioConfig.Exit> exits) {
         if (exits == null || exits.isEmpty()) return 0;

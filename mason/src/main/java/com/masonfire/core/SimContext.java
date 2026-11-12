@@ -49,6 +49,28 @@ public final class SimContext implements AutoCloseable {
     public double time;
     public boolean terminated;
 
+    /**
+     * 设施插件可见的智能体视图（docs/spec/facility-plugin.md §2）。由智能体模块在 init 期注册；
+     * 无模块时保持 {@link com.masonfire.facility.AgentContext#EMPTY}。
+     */
+    public com.masonfire.facility.AgentContext agentView = com.masonfire.facility.AgentContext.EMPTY;
+
+    /**
+     * 设施效果产生的火焰阻断变化（FR-13 AC-13-04）。内核实现在第 7 步统一排空并写
+     * {@code fire_block_changed} 事件、在第 8 步据此触发 L1 重算。
+     */
+    public final java.util.List<com.masonfire.fire.FireModel.FireBlockChange> pendingFireBlockChanges =
+            new java.util.ArrayList<com.masonfire.fire.FireModel.FireBlockChange>();
+
+    /** FR-14 AC-14-07：初始启用出口数（动态出口变更前的基线）。 */
+    public int exitCountInitial;
+
+    /**
+     * 出口集合版本号：每次动态新增/关闭出口 +1（FR-14）。智能体模块比对自身已消费版本，
+     * 发现变化即重算本地流场并刷新出口相关派生量（per-cell 容量等）。
+     */
+    public int exitSetVersion;
+
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
         this(cfg, outRoot, runTag, Paths.get("logs"));
     }
@@ -75,6 +97,7 @@ public final class SimContext implements AutoCloseable {
             throw new com.masonfire.config.ConfigException("CFG-013", "$.exits[].cells",
                     "exit " + badExit + " has no adjacent passable cell");
         }
+        this.exitCountInitial = com.masonfire.facility.WindowPlugin.countActiveExits(grid);
 
         this.fire = new FireModel(grid, cfg);
         this.smoke = new SmokeModel(grid, cfg, fire);
@@ -93,7 +116,7 @@ public final class SimContext implements AutoCloseable {
     private RunManifest buildManifest(ScenarioConfig cfg, String id) {
         RunManifest m = new RunManifest();
         m.manifestId = id;
-        m.projectVersion = "0.1.0-M1";
+        m.projectVersion = "0.3.0";
         m.gitCommit = gitCommit();
         m.masonVersion = "20";
         m.javaVersion = System.getProperty("java.version", "unknown");

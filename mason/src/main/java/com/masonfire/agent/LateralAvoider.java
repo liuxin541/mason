@@ -13,7 +13,7 @@ public final class LateralAvoider {
 
     private final Grid2D grid;
     private final int cellCapacity;
-    private final int[] perCellCap;
+    private int[] perCellCap;
 
     public LateralAvoider(Grid2D grid, int cellCapacity) {
         this(grid, cellCapacity, null);
@@ -23,6 +23,11 @@ public final class LateralAvoider {
         this.grid = grid;
         this.cellCapacity = cellCapacity;
         this.perCellCap = perCellCap;
+    }
+
+    /** FR-14：动态出口变更后刷新 per-cell 容量映射。 */
+    void updatePerCellCapacity(int[] caps) {
+        this.perCellCap = caps;
     }
 
     private int capAt(int cell) {
