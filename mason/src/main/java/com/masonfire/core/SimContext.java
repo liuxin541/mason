@@ -101,7 +101,7 @@ public final class SimContext implements AutoCloseable {
 
         this.fire = new FireModel(grid, cfg);
         this.smoke = new SmokeModel(grid, cfg, fire);
-        this.renderer = new FrameRenderer(grid);
+        this.renderer = new FrameRenderer(grid, vizConfig(cfg));
         this.spawnSeed = SeedDeriver.spawnSeed(cfg.agents.seed, cfg.agents.spawnSeed);
 
         String tag = (runTag == null || runTag.length() == 0) ? "" : "-" + runTag;
@@ -159,8 +159,17 @@ public final class SimContext implements AutoCloseable {
         return "0000000";
     }
 
-    private static List<String> sortedJvmArgs() {
-        List<String> args = new ArrayList<String>(ManagementFactory.getRuntimeMXBean().getInputArguments());
+    /** FR-20：把配置中的 visualization 段映射为渲染配置；未启用时回退默认（high），保持既有渲染行为。 */
+    private static FrameRenderer.RenderConfig vizConfig(ScenarioConfig cfg) {
+        ScenarioConfig.Visualization v = cfg.visualization;
+        if (v == null || !v.enabled) {
+            return FrameRenderer.RenderConfig.DEFAULT;
+        }
+        return new FrameRenderer.RenderConfig(
+                v.quality, v.pixelRatio, v.enabled, v.autoDowngrade, v.highMaxCells, v.mediumMaxCells);
+    }
+
+    private static List<String> sortedJvmArgs() {        List<String> args = new ArrayList<String>(ManagementFactory.getRuntimeMXBean().getInputArguments());
         Collections.sort(args);
         return args;
     }

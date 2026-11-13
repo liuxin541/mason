@@ -36,6 +36,7 @@ public class ScenarioConfig {
     public Pathing pathing;
     public Behavior behavior;
     public Outputs outputs;
+    public Visualization visualization;
 
     // ===== 运行期派生值：不属于 §7.1 契约字段，不参与 Schema 校验 =====
     /** FR-06 规则 4：规范化配置的 SHA-256，写入 manifest.configHash。 */
@@ -79,6 +80,9 @@ public class ScenarioConfig {
         }
         if (agents == null) {
             agents = new Agents();
+        }
+        if (visualization == null) {
+            visualization = new Visualization();
         }
     }
 
@@ -205,5 +209,22 @@ public class ScenarioConfig {
         public double trajectoryInterval = 1.0;
         public double exitFlowWindowSeconds = 10.0;
         public double logInfoSampleRate = 1.0;
+    }
+
+    /**
+     * §7.1 visualization[]（FR-20 可视化性能自适应）。
+     *
+     * <p>缺省关闭；关闭时不分配渲染资源，核心仿真照常（FR-05 规则 3）。
+     * 开启时按 {@code quality} 决定基础像素尺度（high=4 / medium=2 / low=1），
+     * 乘以 {@code pixelRatio} 得到有效尺度；{@code autoDowngrade} 在大网格时自动降档，
+     * 降档仅影响渲染分辨率，不改变任何仿真状态或指标。
+     */
+    public static class Visualization {
+        public boolean enabled = false;
+        public String quality = "high";
+        public double pixelRatio = 1.0;
+        public boolean autoDowngrade = true;
+        public int highMaxCells = 22500;
+        public int mediumMaxCells = 90000;
     }
 }

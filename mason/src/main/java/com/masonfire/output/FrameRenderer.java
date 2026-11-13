@@ -15,7 +15,12 @@ import java.nio.file.Path;
  *
  * <p>M1 不做 3D 视图（挂账 V0.2），仅用 JDK 自带的 Java2D 离屏 BufferedImage
  * 渲染一帧：火焰色与烟气灰两类像素数均 &gt; 0，且两类像素平均 RGB 的欧氏距离
- * ≥ 60，由 TC-IT-004 自动断言。可视化不可用时核心仿真仍可运行（FR-05 规则 3）。
+ * ≥ 60，由 TC-IT-004 / OutputContractTest 自动断言。可视化不可用时核心仿真仍可运行（FR-05 规则 3）。
+ *
+ * <p>FR-20 可视化性能自适应：渲染分辨率由 {@link RenderConfig} 控制——质量档位决定基础像素尺度
+ * （high=4 / medium=2 / low=1），再乘以像素比得到有效尺度；启用 {@code autoDowngrade} 时，
+ * 大网格（cell 数超过阈值）会逐级自动降档。降档只改变渲染分辨率，不读取或写入任何仿真状态，
+ * 因此核心仿真与全部指标在任意质量档位下完全一致。
  */
 public final class FrameRenderer {
 
@@ -24,6 +29,62 @@ public final class FrameRenderer {
     private static final int[] SMOKE = {128, 128, 128};
     private static final int[] FLOOR = {238, 238, 230};
     private static final int[] WALL = {60, 60, 66};
+
+    /** FR-20 渲染配置：质量档位 + 像素比 + 大场景自动降档。 */
+    public static final class RenderConfig {
+        /** 缺省配置：高档位（scale=4），关闭自动降档无关（始终 high），用于未启用可视化的普通运行。 */
+        public static final RenderConfig DEFAULT = new RenderConfig("high", 1.0, false, true, 22500, 90000);
+
+        public final String quality;       // high | medium | low
+        public final double pixelRatio;     // 作用于基础 scale 的倍数
+        public final boolean enabled;       // 是否由可视化配置驱动（仅用于信息记录）
+        public final boolean autoDowngrade; // 大场景自动降档
+        public final int highMaxCells;      // 超过则 high→medium
+        public final int mediumMaxCells;    // 超过则 medium→low
+
+        public RenderConfig(String quality, double pixelRatio, boolean enabled,
+                            boolean autoDowngrade, int highMaxCells, int mediumMaxCells) {
+            this.quality = quality;
+            this.pixelRatio = pixelRatio;
+            this.enabled = enabled;
+            this.autoDowngrade = autoDowngrade;
+            this.highMaxCells = highMaxCells;
+            this.mediumMaxCells = mediumMaxCells;
+        }
+
+        /** FR-20 规则 1：质量档位 → 基础像素尺度。 */
+        public static int baseScale(String quality) {
+            if ("medium".equals(quality)) {
+                return 2;
+            }
+            if ("low".equals(quality)) {
+                return 1;
+            }
+            return 4; // high / 默认
+        }
+
+        /** FR-20 规则 2：大场景自动降档，仅影响渲染分辨率。 */
+        public String appliedQuality(int nx, int ny) {
+            if (!autoDowngrade) {
+                return quality;
+            }
+            long cells = (long) nx * ny;
+            if (cells > mediumMaxCells) {
+                return "low";
+            }
+            if (cells > highMaxCells) {
+                return "medium";
+            }
+            return quality;
+        }
+
+        /** FR-20 规则 1+2：有效尺度 = round(baseScale × pixelRatio)，最小 1。 */
+        public int effectiveScale(int nx, int ny) {
+            int base = baseScale(appliedQuality(nx, ny));
+            int scaled = (int) Math.max(1, Math.round(base * Math.max(0.0, pixelRatio)));
+            return Math.max(1, scaled);
+        }
+    }
 
     public static final class FrameStats {
         public final int firePixels;
@@ -50,16 +111,44 @@ public final class FrameRenderer {
     }
 
     private final Grid2D grid;
+    private final RenderConfig renderCfg;
     private final int scale;
+    private final String appliedQuality;
     private BufferedImage image;
 
+    /** 旧构造器：保持 high（scale=4）行为，供既有测试与未启用可视化的运行使用。 */
     public FrameRenderer(Grid2D grid) {
-        this(grid, 4);
+        this(grid, RenderConfig.DEFAULT);
     }
 
+    /** 显式指定尺度（旧接口，固定 high 档位语义）。 */
     public FrameRenderer(Grid2D grid, int scale) {
         this.grid = grid;
+        this.renderCfg = RenderConfig.DEFAULT;
         this.scale = Math.max(1, scale);
+        this.appliedQuality = "high";
+    }
+
+    /** FR-20：按可视化配置决定渲染分辨率与（自动）降档结果。 */
+    public FrameRenderer(Grid2D grid, RenderConfig cfg) {
+        this.grid = grid;
+        this.renderCfg = (cfg == null) ? RenderConfig.DEFAULT : cfg;
+        this.scale = this.renderCfg.effectiveScale(grid.nx(), grid.ny());
+        this.appliedQuality = this.renderCfg.appliedQuality(grid.nx(), grid.ny());
+    }
+
+    /** FR-20：实际生效的质量档位（经自动降档后）。 */
+    public String appliedQuality() {
+        return appliedQuality;
+    }
+
+    /** FR-20：实际生效的像素尺度（基础档位 × 像素比，经自动降档）。 */
+    public int scale() {
+        return scale;
+    }
+
+    public RenderConfig renderConfig() {
+        return renderCfg;
     }
 
     /**

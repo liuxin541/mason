@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://liuxin541.github.io/mason/spec/scenario-config.schema.json",
   "title": "ScenarioConfig",
-  "$comment": "Synced with PRD-PROD v2.5-r3 (2026-11-10): fire/smoke model params, pathing weights, exitFlowWindowSeconds, coupled smoke thresholds in behavior, rescue params, normalized exit-cost weights. r3 removed pathing.algorithm and 4 behavior params with no PRD mechanism; PRD 7.1 now covers all leaf fields (zero-diff field audit). Frozen baseline: PRD-PROD v2.6 (2026-11-11); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
+  "$comment": "Synced with PRD-PROD v2.5-r3 (2026-11-10): fire/smoke model params, pathing weights, exitFlowWindowSeconds, coupled smoke thresholds in behavior, rescue params, normalized exit-cost weights. r3 removed pathing.algorithm and 4 behavior params with no PRD mechanism; PRD 7.1 now covers all leaf fields (zero-diff field audit). Frozen baseline: PRD-PROD v2.7 (2026-11-12); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
   "description": "建筑火灾疏散仿真场景配置。schemaVersion 主版本不兼容时拒绝启动（CFG-003）。",
   "type": "object",
   "required": [
@@ -643,6 +643,51 @@
           "minimum": 0,
           "maximum": 1,
           "default": 1.0
+        }
+      }
+    },
+    "visualization": {
+      "type": "object",
+      "$comment": "FR-20 可视化性能自适应：质量档位 + 像素比 + 大场景自动降档；缺省关闭，关闭时核心仿真不受影响（FR-05 规则 3）",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否渲染最终帧；关闭时不分配渲染资源，核心仿真照常"
+        },
+        "quality": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "default": "high",
+          "description": "渲染质量档位：high=4px/cell, medium=2px/cell, low=1px/cell"
+        },
+        "pixelRatio": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0,
+          "description": "像素比倍数，作用于基础 scale（effectiveScale = round(baseScale * pixelRatio)，最小 1）"
+        },
+        "autoDowngrade": {
+          "type": "boolean",
+          "default": true,
+          "description": "大场景自动降档：网格 cell 数超过阈值时逐级降低质量档位"
+        },
+        "highMaxCells": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 22500,
+          "description": "网格 cell 数超过此值时由 high 降为 medium（如 150x150）"
+        },
+        "mediumMaxCells": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 90000,
+          "description": "网格 cell 数超过此值时由 medium 降为 low（如 300x300）"
         }
       }
     }

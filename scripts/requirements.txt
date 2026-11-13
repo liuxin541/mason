@@ -1,0 +1,13 @@
+# FR-19 结果分析脚本依赖冻结（PRD-PROD v2.7 §FR-19 规则 1）
+# 运行：pip install -r scripts/requirements.txt
+# 语言：Python 3.10+
+
+# 必需：数值聚合（analyze_sim.py 优先使用；缺失时回退标准库 statistics，口径不变）
+numpy>=1.21
+
+# 必需：输出 Schema 校验器（_validate_output.py 硬依赖 Draft7 校验）
+jsonschema>=4.0,<5
+
+# 可选：扩展图表与表格处理（analyze_sim.py 当前未直接引用，供后续 V0.4 图表使用）
+# matplotlib>=3.5
+# pandas>=1.3

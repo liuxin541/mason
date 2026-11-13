@@ -1,10 +1,12 @@
 # FacilityPlugin / FireModelPlugin 接口与 FacilityEffect
 
-版本：v2.6-spec  
+版本：v2.7-spec  
 对应 PRD：内部版 §6.3、§7.3、FR-03、FR-13/14/15/16/17  
 Owner：后端  
 最后更新：2026-11-12  
-冻结基线：PRD-PROD v2.6（2026-11-11 正式冻结）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
+冻结基线：PRD-PROD v2.7（2026-11-12 重新冻结）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
+
+> v2.7-spec 变更（2026-11-12，D-6 解冻回写）：冻结基线同步 v2.7；§7.1 字段表已回写设施 5 字段与 visualization 6 字段，本 spec 的插件接口与效果契约不变；`magnitudeUnit` 白名单与 `exit-blocker` 类型口径沿用 v2.6-spec。
 
 > v2.6-spec 变更（2026-11-12，V0.3 落地回写）：补 `extinguisher` 别名与 `exit-blocker` 类型、
 > `magnitude`/`magnitudeUnit`/`range`/`activationTime`/`breachSeconds` 字段表、窗户破拆可达性约定、

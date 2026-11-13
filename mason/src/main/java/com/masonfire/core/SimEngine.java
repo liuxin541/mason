@@ -58,6 +58,8 @@ public final class SimEngine {
     private final java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> trajectoryBuffer = new java.util.ArrayList<>();
     private int sampleEvery;
     private int nextSampleStep;
+    /** 交互式步进计数器（由 init() 归零；run() 与 step() 共用）。 */
+    private int stepCount = 0;
 
     public SimEngine(SimContext ctx) {
         this.ctx = ctx;
@@ -67,8 +69,11 @@ public final class SimEngine {
         return lastFrameStats;
     }
 
-    /** 跑完整仿真并写盘；返回最终 manifest。 */
-    public RunManifest run() throws Exception {
+    /**
+     * 初始化运行期状态（FR-13/14/16 设施注册表、V0.2 Phase 2 全局流场、轨迹采样调度）。
+     * 交互式服务端在每次加载/重置场景后调用一次；{@link #run()} 内部也会调用。
+     */
+    public void init() throws Exception {
         ctx.logger.info("SimEngine", "run_start",
                 "scenario=" + ctx.config.scenarioId + " configHash=" + ctx.config.configHash);
         ctx.logger.info("SimEngine", "environment",
@@ -107,25 +112,38 @@ public final class SimEngine {
                 ? ctx.config.outputs.trajectoryInterval : 1.0;
         this.sampleEvery = Math.max(1, (int) Math.round(ti / ctx.dt));
         this.nextSampleStep = 0;
+        this.stepCount = 0;
+        this.frameRendered = false;
+        this.trajectoryBuffer.clear();
+    }
 
+    /**
+     * 交互式单步推进：执行一次 §6.2.7 八步流水线并判定终止。
+     *
+     * @return 仍在进行返回 {@code true}；已终止（all_terminal/timeout/aborted）返回 {@code false}
+     */
+    public boolean step() throws Exception {
+        if (ctx.terminated) {
+            return false;
+        }
+        double time = stepCount * ctx.dt;
+        stepOnce(stepCount, time);
+        stepCount++;
+        return !ctx.terminated;
+    }
+
+    /** 跑完整仿真并写盘；返回最终 manifest。等价于 init() + 循环 step() + finalizeRun()。 */
+    public RunManifest run() throws Exception {
+        init();
         if (!ctx.terminated) {
             try {
-                for (int step = 0; step < ctx.config.simulation.maxSteps; step++) {
-                    double time = step * ctx.dt;
-                    stepOnce(step, time);
-                    // §6.2.7 第 8 步之后取一帧用于 AC-05-01；取帧不参与状态更新
-                    if (!frameRendered && (step >= RENDER_STEP || ctx.terminated)) {
-                        renderFrame();
-                    }
-                    if (ctx.terminated) {
-                        break;
-                    }
+                while (!ctx.terminated && stepCount < ctx.config.simulation.maxSteps) {
+                    step();
                 }
             } catch (DivergenceGuard.DivergenceException e) {
                 abort("sim_error", "SIM-001", "divergence", e.getMessage());
             }
         }
-
         return finalizeRun();
     }
 
@@ -142,9 +160,14 @@ public final class SimEngine {
     }
 
     /** 收尾：取帧、AC-05-01 校验、指标、采集模块输出（MOD-003）、关闭模块、写盘。 */
-    private RunManifest finalizeRun() throws Exception {
+    public RunManifest finalizeRun() throws Exception {
         if (!frameRendered) {
             renderFrame();
+        }
+        // FR-20：记录最终帧实际生效的质量档位与像素尺度（经自动降档后），供审计与对比
+        if (lastFrameStats != null) {
+            ctx.manifest.renderAppliedQuality = ctx.renderer.appliedQuality();
+            ctx.manifest.renderScale = ctx.renderer.scale();
         }
         if (!ctx.config.fireSources.isEmpty() && !lastFrameStats.passesAc0501()) {
             ctx.logger.error("SimEngine", "ac_05_01_failed",
@@ -311,6 +334,10 @@ public final class SimEngine {
         maybeRecomputeFlowField(step, time, changes, facilityChanges);
 
         checkTermination(step, time);
+        // §6.2.7 第 8 步之后取一帧用于 AC-05-01；取帧不参与状态更新
+        if (!frameRendered && (step >= RENDER_STEP || ctx.terminated)) {
+            renderFrame();
+        }
     }
 
     /**

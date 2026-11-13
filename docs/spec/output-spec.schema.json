@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://liuxin541.github.io/mason/spec/output-spec.schema.json",
   "title": "OutputSpec",
-  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.6 (2026-11-11); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
+  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.7 (2026-11-12); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
   "description": "仿真输出：轨迹、事件、指标、RunManifest。Schema 校验失败返回 OUT-001。",
   "type": "object",
   "required": [
@@ -154,6 +154,16 @@
           "type": "integer",
           "minimum": 0,
           "description": "结束时启用出口数；与初始不同表示发生动态出口变更"
+        },
+        "renderAppliedQuality": {
+          "type": ["string", "null"],
+          "enum": ["high", "medium", "low", null],
+          "description": "FR-20：最终帧实际生效的渲染质量档位（经自动降档后）；未渲染时为 null"
+        },
+        "renderScale": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "FR-20：最终帧实际生效的像素尺度（基础档位 × 像素比，经自动降档）；未渲染时为 null"
         }
       }
     },

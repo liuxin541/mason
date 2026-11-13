@@ -1,0 +1,36 @@
+{
+  "size": [
+    1440,
+    900
+  ],
+  "viewportBox": [
+    81,
+    115,
+    887,
+    674
+  ],
+  "frame1": {
+    "file": "docs/evidence/m1-web/browser-initial.png",
+    "firePixels": 1739,
+    "smokePixels": 17787
+  },
+  "frame2": {
+    "file": "docs/evidence/m1-web/browser-advanced.png",
+    "firePixels": 3596,
+    "smokePixels": 33038
+  },
+  "frameDifference": {
+    "totalPixels": 450554,
+    "changedPixelsDistGte60": 56945,
+    "changedRatio": 0.126389,
+    "meanRgbDistance": 37.937,
+    "maxRgbDistance": 408.2
+  },
+  "criteria": {
+    "firePixelsGt0BothFrames": true,
+    "smokePixelsGt0BothFrames": true,
+    "rgbDistanceGte60PixelsGt0": true,
+    "fireGrew": true
+  },
+  "pass": true
+}

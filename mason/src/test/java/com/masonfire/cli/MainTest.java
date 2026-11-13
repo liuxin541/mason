@@ -127,4 +127,31 @@ class MainTest {
                 "--compare-out", out.toString()));
         assertTrue(Files.exists(out), "须产出对比报告");
     }
+
+    @Test
+    @DisplayName("CLI: 配置 JSON 语法非法 → exit 2（ConfigException 捕获分支）")
+    void invalidConfigExitsTwo() throws Exception {
+        Path cfg = write("bad.json", "{ this is not valid json ");
+        assertEquals(2, exec("--config", cfg.toString(), "--out", tmp.resolve("runs").toString()));
+    }
+
+    @Test
+    @DisplayName("CLI: 对比文件不存在 → exit 2（AnalysisException 捕获分支）")
+    void compareMissingFileExitsTwo() throws Exception {
+        assertEquals(2, exec("--compare-a", tmp.resolve("a.json").toString(),
+                "--compare-b", tmp.resolve("b.json").toString(),
+                "--compare-out", tmp.resolve("cmp.json").toString()));
+    }
+
+    @Test
+    @DisplayName("CLI: 扫描含非法参数组合 → 部分失败返回 3（汇总仍落盘）")
+    void sweepPartialFailureExitsThree() throws Exception {
+        Path base = write("base.json", MIN_CFG);
+        Path sweep = write("sweep-bad.json",
+                "{\"base\":\"" + base.toString().replace("\\", "\\\\") + "\","
+                        + "\"params\":{\"agents.spawnMode\":[\"random\",\"bogus\"]}}");
+        Path out = tmp.resolve("sweep-fail");
+        assertEquals(3, exec("--sweep", sweep.toString(), "--out", out.toString()));
+        assertTrue(Files.exists(out.resolve("sweep-summary.json")), "失败扫描仍须产出汇总");
+    }
 }

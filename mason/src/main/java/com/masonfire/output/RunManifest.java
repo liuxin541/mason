@@ -48,6 +48,10 @@ public class RunManifest {
     public Integer exitCountInitial;
     /** FR-14 AC-14-07：结束时启用出口数；与 initial 不同表示发生动态出口变更。 */
     public Integer exitCountFinal;
+    /** FR-20：最终帧实际生效的渲染质量档位（经自动降档后）。 */
+    public String renderAppliedQuality;
+    /** FR-20：最终帧实际生效的像素尺度（基础档位 × 像素比，经自动降档）。 */
+    public Integer renderScale;
     public List<String> errorCodes = new ArrayList<String>();
 
     /** 写 manifest.json（UTF-8，缩进两空格）。 */
