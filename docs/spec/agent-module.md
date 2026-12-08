@@ -8,6 +8,7 @@ r2 变更：incapacitated 占位语义、耦合双阈值命名空间、§4.6 出
 r3 变更：删除与 PRD 冲突/无机制的 4 个行为参数；避烟判定每步执行；`dt_cell` 条件式；§4.6 缓存粒度改为 `(exitId, cell)` + `doseField` 全场预计算  
 r4 变更（2026-12-09，纯增量，不改既有字段语义）：§1 补两个 `default` 方法 `exitFlowActive()` / `moduleInfo()`；新增 §4.7 协同模块（`coordinated`）运行期参数表与 Web 注入口径
 r5 变更（2026-12-09）：§1 再补 `consumesGuidance()`；新增 §4.8 指挥广播（`/guidance`、`SimContext.guidance*`、`interventions.jsonl` 旁路落盘）与三条实现护栏；`coordinated` 升 0.5.0（场景 `moduleVersion` 同步）
+r6 变更（2026-12-09）：新增 §4.9 出口封堵（`/blockExit`、`SimContext.pendingExitChange`、内核统一收口）与四条护栏；给出"封堵代价由容量而非选择决定"的实测口径。不改任何既有字段语义
 冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
 
 ## 1. 接口签名
@@ -264,6 +265,44 @@ cost(e) = α·F(e) + β·S(e) + γ·C(e)                                        
 | 广播 `exit-west` | complete | **263** | 30/30 |
 
 即：引导的价值取决于**出口选择是否合理**（好出口 −4% 时间，差出口 +34%），不是"有指挥就更快"。这条差异正是 §4.7 信任阈值可以做敏感性分析的地方。
+
+### 4.9 出口封堵（blockExit，仿真期人工干预）
+
+**语义**：指挥员宣布某出口**不可用**（烟火封路、结构坍塌、现场管制）。与 §4.8 不同，这不是"一条信息"，而是改环境——出口集合真的变小，所有模块都受影响。
+
+**接口**
+
+| 位置 | 内容 |
+|---|---|
+| `SimContext` | `pendingExitChange`（volatile）：控制器把 cell 置为不可通行后置 true，内核下一帧消费 |
+| HTTP | `GET|POST /blockExit?exitId=<出口 id>`；返回 `blocked / step / exitCellsRemaining / activeExits` |
+| 内核 | `SimEngine.updateFacilities`：设施变化 ∪ 人工干预 → `exitSetVersion+1`、`flowTrigger.markExitChanged()`、写 `agent_reroute` |
+| `/state` | `exits[]` 与出口 cell 同步收缩（无需新字段） |
+| 落盘 | `<runDir>/interventions.jsonl`（`type=exit_block`）+ `events.jsonl`（`agent_reroute`, `reason=exit_set_changed`, `exitCount`） |
+
+**四条实现护栏**
+
+1. **单一收口**：人工封堵不自己改版本号，而是置 `pendingExitChange`，与设施关窗（`exit-blocker`）汇入 `updateFacilities` 同一段。否则两条路径的副作用（版本号、L1 重算、审计事件）迟早对不上。
+2. **以 cell 为单位**：按 `grid.exitIds().indexOf` 定位出口，遍历 `exitIndexAt(i)==idx` 调 `clearExitAt`；**闭 0 个 cell 即视为已封闭**并返回 `SIM-002`，重复封堵不会产生第二条事件。
+3. **封堵当前引导出口 → 自动撤销引导**：否则 §4.8 的广播会把 agent 往墙里赶。撤销同样 `guidanceVersion+1`，模块据此丢弃旧知识。
+4. **不可恢复**：重开出口需要重建 cell 类型与出口索引，留待 V1.2；当前 API 只提供"关"。
+
+**实测**（`m1-coordinated-open`，30 agent，3 出口 → 2 出口，flow-rate，无引导）
+
+| 干预 | 实际封堵步 | 终止 | 步数 | 撤离 | 出口数 |
+|---|---|---|---|---|---|
+| 无干预 | — | all_terminal | 196 | 30/30 | 3→3 |
+| 封堵 `exit-west` | 88 | all_terminal | **304** | 30/30 | 3→2 |
+| 封堵 `exit-east` | 79 | all_terminal | **311** | 30/30 | 3→2 |
+| 封堵 `exit-west` | 159 | all_terminal | 196 | 30/30 | 3→2 |
+
+读法（这是与 §4.8 相反的结论，值得写进论文）：
+
+- **代价由容量决定，不由"堵哪个"决定**：同为早段封堵，堵差出口 304、堵好出口 311，只差 2%——30 人挤 2 个出口，排队时间压过路径差异。
+- **时点是主变量**：同样的出口在 step 159（人已在出口区排队完毕）堵掉，结果与基线**完全一致**（196）——此时封堵只是"关掉一扇没人再走的门"。
+- 请求步与实到步的差（20 → 79/88、100/150 → 159）来自 `/state` 轮询粒度与 `speed_40` 推进速度，不是封堵延迟。
+
+**已知限制**：封堵会牺牲出口通行能力，若在早段堵到只剩 1 个出口，可能触发 `SIM-002` 超时——这是物理结果，不做兜底；同一 `runDir` 内多次 `reset` 会让 `interventions.jsonl` 追加到同一文件，需按 `step/time` 区分轮次。
 
 ## 5. 方向编码
 

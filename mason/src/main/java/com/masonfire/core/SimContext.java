@@ -96,6 +96,15 @@ public final class SimContext implements AutoCloseable {
      */
     public volatile int guidanceVersion = 0;
 
+    /**
+     * 运行期人工封堵出口的待处理标记：控制器把某个出口的所有 cell 置为不可通行后置 true，
+     * 内核在下一帧第 3 步统一收口——{@link #exitSetVersion} +1、标记 L1 重算、写 {@code agent_reroute}。
+     *
+     * <p>为什么不在控制器里直接改版本号：出口集合变化必须走内核同一处收口，
+     * 否则「设施关窗」与「人工封堵」两条路径的副作用会不一致。
+     */
+    public volatile boolean pendingExitChange;
+
 
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
         this(cfg, outRoot, runTag, Paths.get("logs"));

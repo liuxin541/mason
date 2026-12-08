@@ -351,21 +351,30 @@ public final class SimEngine {
      * 感知并重算，并写入 {@code agent_reroute} 事件（AC-14-06）。
      */
     private void updateFacilities(int step, double time) {
-        if (facilities == null) {
+        boolean changed = false;
+        if (facilities != null) {
+            facilities.update(new FacilityContext(ctx, ctx.agentView, step, time), ctx.dt);
+            if (facilities.hasPendingExitChange()) {
+                facilities.clearExitChanges();
+                changed = true;
+            }
+        }
+        // 人工干预（/blockExit）：与设施关窗走同一收口，保证副作用一致
+        if (ctx.pendingExitChange) {
+            ctx.pendingExitChange = false;
+            changed = true;
+        }
+        if (!changed) {
             return;
         }
-        facilities.update(new FacilityContext(ctx, ctx.agentView, step, time), ctx.dt);
-        if (facilities.hasPendingExitChange()) {
-            facilities.clearExitChanges();
-            ctx.exitSetVersion++;
-            if (flowTrigger != null) {
-                flowTrigger.markExitChanged();
-            }
-            Map<String, Object> extras = new LinkedHashMap<String, Object>();
-            extras.put("reason", "exit_set_changed");
-            extras.put("exitCount", WindowPlugin.countActiveExits(ctx.grid));
-            ctx.runWriter.addEvent("agent_reroute", step, time, extras);
+        ctx.exitSetVersion++;
+        if (flowTrigger != null) {
+            flowTrigger.markExitChanged();
         }
+        Map<String, Object> extras = new LinkedHashMap<String, Object>();
+        extras.put("reason", "exit_set_changed");
+        extras.put("exitCount", WindowPlugin.countActiveExits(ctx.grid));
+        ctx.runWriter.addEvent("agent_reroute", step, time, extras);
     }
 
     /** 排空设施效果造成的 fireBlocked 变化（AC-13-04）。 */

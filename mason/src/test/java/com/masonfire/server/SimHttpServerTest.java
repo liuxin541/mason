@@ -616,6 +616,46 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-21: /blockExit 封堵出口——出口集合收缩、重复/未知 id 被拒、引导随之失效、写干预记录")
+    void blockExitEndpoint() throws Exception {
+        JsonNode load = M.readTree(text("/loadScenario?name=m1-coordinated-open.json"));
+        assertTrue(load.path("ok").asBoolean(), load.toString());
+        int cellsBefore = json("/state").path("exits").size();
+        assertTrue(cellsBefore >= 6, "三个出口各 2 cell，实际 " + cellsBefore);
+
+        // 先指着 exit-west 广播，再把它堵上：指引必须自动撤销，否则把人往墙里赶
+        assertTrue(M.readTree(text("/guidance?exitId=exit-west")).path("ok").asBoolean());
+        assertEquals("exit-west", state().path("guidance").path("exitId").asText());
+
+        JsonNode blk = M.readTree(text("/blockExit?exitId=exit-west"));
+        assertTrue(blk.path("ok").asBoolean(), blk.toString());
+        assertEquals("exit-west", blk.path("blocked").asText());
+        assertEquals(cellsBefore - 2, blk.path("exitCellsRemaining").asInt(), "封堵应以 cell 为单位生效");
+        assertEquals(cellsBefore - 2, json("/state").path("exits").size(), "/state 出口集合同步收缩");
+        assertFalse(blk.path("activeExits").toString().contains("exit-west"));
+
+        JsonNode again = M.readTree(text("/blockExit?exitId=exit-west"));
+        assertFalse(again.path("ok").asBoolean(), "已封闭的出口不可重复封堵");
+        assertTrue(again.path("error").asText().contains("已封闭"), again.toString());
+
+        JsonNode bad = M.readTree(text("/blockExit?exitId=no-such-exit"));
+        assertFalse(bad.path("ok").asBoolean());
+        assertTrue(bad.path("error").asText().contains("未知出口"));
+
+        // 干预记录（JSON Lines）。内核的 agent_reroute 由 ExitBlockTest 单步断言：
+        // events.jsonl 只在 finalize 时落盘，本用例不宜为它跑完整场。
+        java.util.List<Path> logs = new java.util.ArrayList<Path>();
+        try (java.util.stream.Stream<Path> w = Files.walk(tmp.resolve("runs"))) {
+            w.forEach(p -> {
+                if (p.getFileName().toString().equals("interventions.jsonl")) logs.add(p);
+            });
+        }
+        StringBuilder iv = new StringBuilder();
+        for (Path p : logs) iv.append(Files.readString(p, StandardCharsets.UTF_8));
+        assertTrue(iv.toString().contains("\"type\":\"exit_block\""), "应记录 exit_block: " + iv);
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {

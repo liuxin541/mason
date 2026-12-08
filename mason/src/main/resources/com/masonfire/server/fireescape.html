@@ -844,6 +844,7 @@
                 <select id="gdExitSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
                 <button id="gdSetBtn">广播引导</button>
                 <button id="gdClearBtn">撤销引导</button>
+                <button id="gdBlockBtn" style="color:#f88;">封堵该出口</button>
                 <span id="gdStatus" style="font-size:12px; color:#9cf;">无指引</span>
             </div>
             <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
@@ -5789,6 +5790,19 @@
         }).catch(e => addLog('指挥广播请求失败: ' + e, 'error'));
     }
 
+    function blockExit() {
+        const sel = document.getElementById('gdExitSel');
+        if (!sel || !sel.value) { addLog('请先选择要封堵的出口', 'warn'); return; }
+        const id = sel.value;
+        fetch('/blockExit?exitId=' + encodeURIComponent(id), { method: 'POST' })
+            .then(r => r.json()).then(d => {
+                if (!d.ok) { addLog('封堵失败：' + (d.error || ''), 'error'); return; }
+                addLog(`已封堵 ${id}，剩余出口 ${(d.activeExits || []).join('/')}`, 'warn');
+                gdExitsReady = false;      // 出口集合变了，下次刷新重建下拉
+                fetchState();
+            }).catch(e => addLog('封堵请求失败: ' + e, 'error'));
+    }
+
     function loadCompareScenarios() {
         const sel = document.getElementById('cmpScenarioSel');
         if (!sel) return;
@@ -6057,6 +6071,8 @@
     };
     const gdClearBtn = document.getElementById('gdClearBtn');
     if (gdClearBtn) gdClearBtn.onclick = function() { guidanceCommand('clear'); };
+    const gdBlockBtn = document.getElementById('gdBlockBtn');
+    if (gdBlockBtn) gdBlockBtn.onclick = blockExit;
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];

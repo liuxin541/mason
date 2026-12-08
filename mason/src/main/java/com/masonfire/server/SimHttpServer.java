@@ -229,6 +229,7 @@ public final class SimHttpServer {
         server.createContext("/compareMatrix", cors(new CompareMatrixHandler()));
         server.createContext("/cancelMatrix", cors(new CancelMatrixHandler()));
         server.createContext("/guidance", cors(new GuidanceHandler()));
+        server.createContext("/blockExit", cors(new BlockExitHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -577,6 +578,45 @@ public final class SimHttpServer {
             ctx.guidanceStep = ctx.step;
             ctx.guidanceVersion++;
             appendIntervention(clear ? "guidance_clear" : "guidance_set", exitId, idx);
+            return null;
+        }
+
+        /**
+         * 人工封堵出口：把该出口的所有 cell 置为不可通行，并交给内核统一收口
+         * （{@code exitSetVersion+1} → 模块重算流场/宽度 → 写 {@code agent_reroute}）。
+         *
+         * <p>与设施 {@code exit-blocker} 走同一条内核路径，避免两套副作用。
+         *
+         * @return {@code null} 表示成功，否则错误码
+         */
+        String applyBlockExit(String exitId) {
+            if (ctx == null) {
+                return "SIM-002: 仿真未加载";
+            }
+            if (exitId == null || exitId.isEmpty()) {
+                return "CFG-001: 缺少 exitId";
+            }
+            java.util.List<String> ids = ctx.grid.exitIds();
+            int idx = ids.indexOf(exitId);
+            if (idx < 0) {
+                return "CFG-001: 未知出口 " + exitId + "（可用: " + String.join(",", ids) + "）";
+            }
+            int closed = 0;
+            for (int i = 0; i < ctx.grid.size(); i++) {
+                if (ctx.grid.exitIndexAt(i) == idx && ctx.grid.clearExitAt(i)) {
+                    closed++;
+                }
+            }
+            if (closed == 0) {
+                return "SIM-002: 出口 " + exitId + " 已封闭";
+            }
+            // 正在引导的出口被堵上：指引随之失效，否则会把人往墙里赶
+            if (ctx.guidanceExit == idx) {
+                ctx.guidanceExit = -1;
+                ctx.guidanceVersion++;
+            }
+            ctx.pendingExitChange = true;
+            appendIntervention("exit_block", exitId, idx);
             return null;
         }
 
@@ -1352,6 +1392,47 @@ public final class SimHttpServer {
                 resp.put("exitIndex", -1);
             }
             resp.put("consumedByModule", c.agentModule != null && c.agentModule.consumesGuidance());
+            resp.put("interventions", "interventions.jsonl");
+            sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * 出口封堵端点：{@code GET/POST /blockExit?exitId=E1}。
+     *
+     * <p>与设施 {@code exit-blocker} 同一内核路径（置 cell 不可通行 + 版本号 +1 + L1 重算），
+     * 属"指挥员现场决策"这条线；不可恢复（重新开启出口需要重建 cell 类型，留待 V1.2）。
+     */
+    final class BlockExitHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String exitId = queryParam(q, "exitId");
+            ObjectNode resp = mapper.createObjectNode();
+            String err = controller.applyBlockExit(exitId);
+            if (err != null) {
+                resp.put("ok", false).put("error", err);
+                sendJson(ex, resp);
+                return;
+            }
+            SimContext c = controller.ctx;
+            int remaining = 0;
+            java.util.Set<String> alive = new java.util.HashSet<String>();
+            for (int i = 0; i < c.grid.size(); i++) {
+                String id = c.grid.exitIdAt(i);
+                if (id != null) {
+                    remaining++;
+                    alive.add(id);
+                }
+            }
+            resp.put("ok", true);
+            resp.put("blocked", exitId);
+            resp.put("step", c.step);
+            resp.put("exitCellsRemaining", remaining);
+            ArrayNode arr = resp.putArray("activeExits");
+            for (String id : alive) {
+                arr.add(id);
+            }
             resp.put("interventions", "interventions.jsonl");
             sendJson(ex, resp);
         }
