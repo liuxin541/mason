@@ -214,6 +214,7 @@ public final class SimHttpServer {
         server.createContext("/environment", cors(new EnvironmentHandler()));
         // 构件化 V1.1：构件清单与按选择重建引擎（引擎设置面板的「构件」区消费）
         server.createContext("/components", cors(new ComponentsHandler()));
+        server.createContext("/modules", cors(new ModulesHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -915,11 +916,18 @@ public final class SimHttpServer {
                     resp.put("ok", false).put("error", "scenario not found: " + name);
                 } else {
                     try {
+                        String module = queryParam(q, "module");
+                        String flow = queryParam(q, "exitFlow");
+                        if (flow != null && !flow.isEmpty()) {
+                            System.setProperty("mason.exitflow.enabled", flow);
+                        }
+                        p = materializeVariant(p, module);
                         controller.stopAuto();
                         controller.noFire = false;
                         controller.load(p, outRoot, false);
                         controller.startAuto();
                         resp.put("ok", true).put("scenario", p.getFileName().toString());
+                        resp.put("module", module == null ? "" : module);
                     } catch (Exception e) {
                         resp.put("ok", false).put("error", e.getMessage());
                     }
@@ -963,6 +971,13 @@ public final class SimHttpServer {
                 return;
             }
             try {
+                // 对照实验：可选换模块 + 可选打开出口通行模型（默认沿用当前设置）
+                String module = queryParam(q, "module");
+                String flow = queryParam(q, "exitFlow");
+                if (flow != null && !flow.isEmpty()) {
+                    System.setProperty("mason.exitflow.enabled", flow);
+                }
+                p = materializeVariant(p, module);
                 controller.stopAuto();
                 controller.noFire = false;
                 controller.load(p, outRoot, false);
@@ -982,6 +997,51 @@ public final class SimHttpServer {
      * 设施只读：一个设施需要位置、量级等 spec，不是"勾一个类型"就能造出来的，真正生效的
      * 设施由场景 JSON 的 {@code facilities[]} 定义。
      */
+    /** 已注册的智能体模块清单：供前端做「同场景换模块」对照实验。 */
+    final class ModulesHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode root = mapper.createObjectNode();
+            ArrayNode arr = root.putArray("modules");
+            for (String id : AgentModuleRegistry.ids()) {
+                ObjectNode o = arr.addObject();
+                o.put("id", id);
+                o.put("version", nonNull(AgentModuleRegistry.versionOf(id)));
+            }
+            root.put("current", controller.ctx != null ? controller.ctx.agentModule.id() : "");
+            root.put("exitFlowEnabled",
+                    Boolean.parseBoolean(System.getProperty("mason.exitflow.enabled", "false")));
+            sendJson(ex, root);
+        }
+    }
+
+    /**
+     * 把场景复制成一份变体配置：只在 {@code agents.moduleId/moduleVersion} 上做替换，     * 其余字段逐字保留，用于「同一场景、不同模块」的对照实验。
+     *
+     * @param scenario 源场景
+     * @param moduleId 目标模块 id；空表示不改
+     * @return 变体文件路径；moduleId 为空时返回源文件
+     */
+    private Path materializeVariant(Path scenario, String moduleId) throws IOException {
+        if (moduleId == null || moduleId.isEmpty()) {
+            return scenario;
+        }
+        String version = AgentModuleRegistry.versionOf(moduleId);
+        if (version == null) {
+            throw new IOException("unknown module: " + moduleId);
+        }
+        ObjectNode cfg = (ObjectNode) mapper.readTree(Files.readString(scenario, StandardCharsets.UTF_8));
+        ObjectNode agents = cfg.with("agents");
+        agents.put("moduleId", moduleId);
+        agents.put("moduleVersion", version);
+        Path dir = outRoot.resolve("_variants");
+        Files.createDirectories(dir);
+        Path dst = dir.resolve(scenario.getFileName().toString().replace(".json", "") + "--" + moduleId + ".json");
+        Files.writeString(dst, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
+                StandardCharsets.UTF_8);
+        return dst;
+    }
+
     final class ComponentsHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange ex) throws IOException {
@@ -1216,6 +1276,27 @@ public final class SimHttpServer {
 
     private static String nonNull(String s) {
         return s == null ? "" : s;
+    }
+
+    /** 取查询串里的单个参数（已 URL 解码）；不存在返回 null。 */
+    private static String queryParam(String query, String key) {
+        if (query == null || query.isEmpty()) {
+            return null;
+        }
+        for (String kv : query.split("&")) {
+            int eq = kv.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            if (key.equals(kv.substring(0, eq))) {
+                try {
+                    return URLDecoder.decode(kv.substring(eq + 1), StandardCharsets.UTF_8.name());
+                } catch (Exception e) {
+                    return kv.substring(eq + 1);
+                }
+            }
+        }
+        return null;
     }
 
     static final class ReadOnlyHandler implements HttpHandler {

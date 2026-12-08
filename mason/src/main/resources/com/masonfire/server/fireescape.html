@@ -820,6 +820,17 @@
     <div class="modal-content">
         <div class="modal-header"><h2>🗺️ 地图管理</h2><span class="close">&times;</span></div>
         <div class="map-list"><h3>已保存的地图</h3><ul id="mapList"></ul><button id="refreshMapsBtn">刷新列表</button></div>
+        <div class="map-list" id="experimentPanel">
+            <h3>智能体模块（同场景对照实验）</h3>
+            <label style="margin-right:14px;">模块
+                <select id="agentModuleSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
+            </label>
+            <label><input type="checkbox" id="exitFlowChk"> 出口通行模型（比流量 × 门宽）</label>
+            <p style="font-size:12px; color:#aaa; margin:8px 0 0;">
+                切换后点击左侧场景即按所选模块重新加载：<b>default</b> 为 V1.0 基线行为，
+                <b>coordinated</b> 为协同疏散（发现-传播-承诺）。出口通行模型默认关闭，对应 V1.0 冻结语义。
+            </p>
+        </div>
         <div class="map-editor">
             <h3>绘制新地图</h3>
             <canvas id="editorCanvas" width="600" height="400" class="editor-canvas"></canvas>
@@ -5590,6 +5601,7 @@
         modal.style.display = 'block';
         controls.enabled = false;
         loadMapList();
+        loadAgentModules();
         initEditor();
     };
     modalClose.onclick = () => {
@@ -5651,6 +5663,34 @@
         }
     }
 
+    function loadAgentModules() {
+        const sel = document.getElementById('agentModuleSel');
+        if (!sel) return;
+        fetch('/modules').then(r => r.json()).then(data => {
+            sel.innerHTML = '';
+            let cur = (data.current || '').trim();
+            (data.modules || []).forEach(m => {
+                if (m.id === 'mock') return;   // 占位模块不进实验下拉
+                let opt = document.createElement('option');
+                opt.value = m.id;
+                opt.textContent = `${m.id} ${m.version || ''}`.trim();
+                if (m.id === cur) opt.selected = true;
+                sel.appendChild(opt);
+            });
+            const chk = document.getElementById('exitFlowChk');
+            if (chk) chk.checked = !!data.exitFlowEnabled;
+        }).catch(e => addLog('获取模块列表失败: ' + e, 'error'));
+    }
+
+    function experimentQuery() {
+        const sel = document.getElementById('agentModuleSel');
+        const chk = document.getElementById('exitFlowChk');
+        let q = '';
+        if (sel && sel.value) q += `&module=${encodeURIComponent(sel.value)}`;
+        q += `&exitFlow=${chk && chk.checked ? 'true' : 'false'}`;
+        return q;
+    }
+
     function loadMapList() {
         fetch('/listMaps').then(r => r.json()).then(data => {
             let ul = document.getElementById('mapList'); ul.innerHTML = '';
@@ -5664,7 +5704,7 @@
                 span.textContent = map;
                 span.onclick = () => {
                     if (confirm(`加载地图 ${map} 会重置当前模拟，确定吗？`)) {
-                        fetch(`/loadMap?name=${encodeURIComponent(map)}`, { method: 'POST' }).then(() => {
+                        fetch(`/loadMap?name=${encodeURIComponent(map)}${experimentQuery()}`, { method: 'POST' }).then(() => {
                             addLog(`已加载地图: ${map}`, 'info');
                             modal.style.display = 'none'; controls.enabled = true;
                             fetchState();

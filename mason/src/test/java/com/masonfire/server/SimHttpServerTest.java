@@ -301,6 +301,23 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-12: /modules 列出智能体模块，/loadScenario 可按模块加载变体")
+    void modulesEndpointAndVariantLoad() throws Exception {
+        JsonNode mods = json("/modules");
+        String all = mods.path("modules").toString();
+        assertTrue(all.contains("\"default\""), "应列出 default: " + all);
+        assertTrue(all.contains("\"coordinated\""), "应列出 coordinated: " + all);
+
+        JsonNode ok = M.readTree(text("/loadScenario?name=m1-no-fire.json&module=coordinated"));
+        assertTrue(ok.path("ok").asBoolean(), "按模块加载应成功: " + ok);
+        assertEquals("coordinated", ok.path("module").asText());
+        command("pause");
+
+        JsonNode after = json("/modules");
+        assertEquals("coordinated", after.path("current").asText(), "当前模块应切换为 coordinated");
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {
