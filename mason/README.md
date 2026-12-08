@@ -99,6 +99,8 @@ BIM 分支下 `grid.nx/ny` 与 `exits[].cells` 可省略（由几何推导 / 由
 | `sweep-example` | FR-12 参数扫描描述 |
 | `bim/bim-minimal` | FR-01 最小 IFC（1F，墙/门/楼板，mm 单位）真解析 |
 | `bim/bim-office-1f` | FR-01 真实样例 `一号办公楼1.ifc`（6.4 MB / 107,266 实体）目标楼层 1F |
+| `bim/bim-office-1f-coord` | 同上几何，`coordinated` 模块（指挥干预对照用，基线 5 例失能） |
+| `bim/bim-office-1f-lowrisk` | 同几何低伤亡实验版（HRR 500 kW、`spreadRate=0.6`、`smokeYield=0.05`）：基线 616 步全员撤离、**零失能**，用于干预对照 |
 
 一键复现校验（**7 场景 × 3 次**，比对 environmentDigest / configHash / 逐帧物理状态与 §9 指标；
 前 5 个为 M1 内联场景，后 2 个为阶段 B BIM 场景）：
@@ -112,11 +114,11 @@ powershell -ExecutionPolicy Bypass -File scripts/run-m1.ps1
 `inputHash` 等于对应 IFC 文件字节的 SHA-256（`bim-office-1f` = `e181a7db…`，
 `bim-minimal` = `0e53a598…`），与配置串哈希路径区分。
 
-> 复现脚本比对的是 `environmentDigest` / `configHash` 与逐帧物理状态一致；两个 BIM 场景
-> 与 M1 场景一样配置 `maxSteps=200`，输出 `simulationStatus=timeout` /
-> `terminationReason=max_steps`、指标 `incomplete=true`、`exitCode=0`。
-> 这表示导入→仿真→输出链路成功且可复现，**不表示人员全部疏散完成**（详见
-> `docs/internal/stage-b-acceptance.md` §5 与 `stage-b-defects.md` B-D13）。
+> 复现脚本比对的是 `environmentDigest` / `configHash` 与逐帧物理状态一致。`bim-minimal` 仍按
+> M1 的 `maxSteps=200` 跑（输出 `simulationStatus=timeout` / `terminationReason=max_steps`、
+> `incomplete=true`、`exitCode=0`，这只表示导入→仿真→输出链路成功，**不表示疏散完成**）；
+> `bim-office-1f` 已把 `maxSteps` 提到 1500，按实测约 676 步跑到 `all_terminal`（详见
+> `docs/internal/stage-b-acceptance.md` §5、`stage-b-defects.md` B-D13 与 `next-steps.md` §20）。
 
 ## 4.1 Web 可视化（M1，复用原前端）
 

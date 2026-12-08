@@ -65,6 +65,32 @@ class BimEvacuationTest {
         return countState(ctx, "evacuated");
     }
 
+    @Test
+    @DisplayName("AC-M1-26: BIM 低伤亡实验版——基线零失能、全员撤离，干预对照才有信噪比")
+    void lowRiskBenchIsClean() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenarioDir("bim", "bim-office-1f-lowrisk.json"));
+        int evacuated;
+        int incap;
+        int finalStep;
+        try (SimContext ctx = new SimContext(cfg, tmp.resolve("low"), "low")) {
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            assertEquals(4, ctx.exitCountInitial);
+            while (!ctx.terminated && ctx.step < cfg.simulation.maxSteps) {
+                engine.step();
+            }
+            evacuated = countEvacuated(ctx);
+            incap = countState(ctx, "incapacitated");
+            finalStep = ctx.step;
+            ctx.terminated = true;
+            engine.finalizeRun();
+        }
+        // 高伤亡版（bim-office-1f-coord）基线 5 例失能、差异被死伤噪声吃掉；这版必须干净
+        assertEquals(0, incap, "低伤亡实验版基线不应有失能");
+        assertEquals(20, evacuated, "全员应撤离，实际 " + evacuated);
+        assertTrue(finalStep < cfg.simulation.maxSteps, "预算要留够（实测 ~616 步，maxSteps=2500）");
+    }
+
     private static int countState(SimContext ctx, String state) {
         int n = 0;
         for (com.masonfire.agent.AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {

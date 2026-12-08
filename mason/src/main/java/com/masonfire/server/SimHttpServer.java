@@ -321,6 +321,8 @@ public final class SimHttpServer {
         String selEnv;
         /** 场景原始 configHash（未叠加 components: 签名），保证签名可重算、不累积。 */
         String baseConfigHash;
+        /** 装载序号：第一次 run 目录用 {@code -server}，之后 {@code -server-rN}，避免重播覆盖。 */
+        int loadSeq;
 
         void load(Path configPath, Path outRoot, boolean stripFire) throws Exception {
             ConfigLoader loader = new ConfigLoader();
@@ -412,7 +414,11 @@ public final class SimHttpServer {
          * 是 final 字段，模型不能中途替换。
          */
         void loadConfig(ScenarioConfig loaded, Path outRoot) throws Exception {
-            SimContext newCtx = new SimContext(loaded, outRoot, "server");
+            // 同一次服务里重播/换场景不能覆盖上一次的结果：每次装载给独立 run 目录后缀
+            // （对照实验最怕"第二组把第一组写没了"——BIM 干预实验就踩过）
+            loadSeq++;
+            String runTag = loadSeq == 1 ? "server" : "server-r" + loadSeq;
+            SimContext newCtx = new SimContext(loaded, outRoot, runTag);
             SimEngine newEngine = new SimEngine(newCtx);
             newEngine.init();
             EnvironmentSpec newEnv = buildEnvironment(loaded, newCtx);
@@ -768,6 +774,19 @@ public final class SimHttpServer {
             // 出口
             ArrayNode exits = mapper.createArrayNode();
             java.util.List<String> exitIds = g.exitIds();
+            java.util.Map<String, Integer> sideSeq = new java.util.HashMap<String, Integer>();
+            java.util.Map<String, String> labels = new java.util.HashMap<String, String>();
+            for (int i = 0; i < g.size(); i++) {
+                if (g.cellTypeAt(i) == Grid2D.EXIT) {
+                    String side = exitSide(g.ix(i), g.iy(i), g.nx(), g.ny());
+                    Integer n = sideSeq.get(side);
+                    sideSeq.put(side, n == null ? 1 : n + 1);
+                    short ei = g.exitIndexAt(i);
+                    if (ei >= 0 && ei < exitIds.size()) {
+                        labels.put(exitIds.get(ei), side + "外门" + (n == null ? 1 : n + 1));
+                    }
+                }
+            }
             for (int i = 0; i < g.size(); i++) {
                 if (g.cellTypeAt(i) == Grid2D.EXIT) {
                     ObjectNode o = mapper.createObjectNode();
@@ -775,7 +794,13 @@ public final class SimHttpServer {
                     // 出口 id 同时给出：指挥面板按 id 下发引导，前端不必自己反推
                     short ei = g.exitIndexAt(i);
                     if (ei >= 0 && ei < exitIds.size()) {
-                        o.put("exitId", exitIds.get(ei));
+                        String id = exitIds.get(ei);
+                        o.put("exitId", id);
+                        // 人类可读名（"西侧外门1"）：BIM 派生 id 形如 bim-exit-041970，面板不可读
+                        String label = labels.get(id);
+                        if (label != null) {
+                            o.put("label", label);
+                        }
                     }
                     exits.add(o);
                 }
@@ -1455,6 +1480,29 @@ public final class SimHttpServer {
             resp.put("interventions", "interventions.jsonl");
             sendJson(ex, resp);
         }
+    }
+
+    /**
+     * 出口方位名（西/东/北/南），用于面板可读标签：取该格到四条边界的最短距离。
+     *
+     * <p>只做显示，不参与任何通行/选择逻辑；M1 手写场景的 {@code exit-west} 等语义 id 不受影响。
+     */
+    static String exitSide(int x, int y, int nx, int ny) {
+        int dl = x;
+        int dr = nx - 1 - x;
+        int dt = y;
+        int db = ny - 1 - y;
+        int m = Math.min(Math.min(dl, dr), Math.min(dt, db));
+        if (m == dl) {
+            return "西侧";
+        }
+        if (m == dr) {
+            return "东侧";
+        }
+        if (m == dt) {
+            return "北侧";
+        }
+        return "南侧";
     }
 
     /** 把任务状态与逐行结果落盘；失败不影响跑数（持久化是旁路）。 */

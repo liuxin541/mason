@@ -656,6 +656,37 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-25: 出口给出人类可读名——exits[].label 按方位派生、与 exitId 一一对应、不覆盖 id")
+    void exitLabels() throws Exception {
+        JsonNode exits = state().path("exits");
+        assertTrue(exits.size() > 0, "出口非空");
+        // 一个出口可能占多个 cell：label 按 exitId 唯一，多 cell 共享同一个名字
+        java.util.Map<String, String> byId = new java.util.HashMap<String, String>();
+        for (JsonNode e : exits) {
+            String id = e.path("exitId").asText("");
+            String label = e.path("label").asText("");
+            assertFalse(id.isEmpty(), "出口应带 exitId（指挥面板要按 id 下发）: " + e);
+            assertFalse(label.isEmpty(), "出口应带 label: " + e);
+            assertTrue(label.matches("[东西南北]侧外门\\d+"), "label 形状应为「西侧外门1」: " + label);
+            String prev = byId.put(id, label);
+            if (prev != null) {
+                assertEquals(prev, label, "同一 exitId 的多个 cell 必须同名: " + id);
+            }
+        }
+        assertEquals(byId.size(), new java.util.HashSet<String>(byId.values()).size(),
+                "不同 exitId 的 label 不得重复: " + byId);
+
+        // 方位派生本身（纯函数，越界/贴边也稳定）
+        assertEquals("西侧", SimHttpServer.exitSide(0, 5, 80, 37));
+        assertEquals("东侧", SimHttpServer.exitSide(79, 5, 80, 37));
+        assertEquals("北侧", SimHttpServer.exitSide(40, 0, 80, 37));
+        assertEquals("南侧", SimHttpServer.exitSide(40, 36, 80, 37));
+        // 平局取西/东（BIM 1F 的两扇西侧外门就在这种情形）
+        assertEquals("西侧", SimHttpServer.exitSide(7, 18, 80, 37));
+        assertEquals("东侧", SimHttpServer.exitSide(72, 18, 80, 37));
+    }
+
+    @Test
     @DisplayName("AC-M1-23: /state 暴露认知等级——persons 形状不变 + personKnowledge 旁路数组；default 全未知")
     void knowledgeExposure() throws Exception {
         // 默认模块：不认识出口，前端应画成普通颜色

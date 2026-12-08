@@ -5772,18 +5772,29 @@
 
     // 指挥广播：出口下拉（来自 /state.exits 的 exitId）+ 下发/撤销 + 状态回显
     let gdExitsReady = false;
+    let gdLabels = {};        // exitId -> 可读名（"西侧外门1"），BIM 派生 id 不可直读
+    function gdName(id) { return gdLabels[id] || id; }
     function refreshGuidance(st) {
         const sel = document.getElementById('gdExitSel');
         const status = document.getElementById('gdStatus');
         if (!sel || !status) return;
         if (!gdExitsReady && st && Array.isArray(st.exits)) {
             const ids = [];
-            st.exits.forEach(e => { if (e && e.exitId && !ids.includes(e.exitId)) ids.push(e.exitId); });
+            const labels = {};
+            st.exits.forEach(e => {
+                if (e && e.exitId && !ids.includes(e.exitId)) {
+                    ids.push(e.exitId);
+                    labels[e.exitId] = e.label || null;
+                }
+            });
             if (ids.length) {
+                gdLabels = labels;
                 sel.innerHTML = '';
                 ids.forEach(id => {
                     const o = document.createElement('option');
-                    o.value = id; o.textContent = id;
+                    o.value = id;
+                    o.textContent = gdName(id);
+                    if (gdLabels[id]) o.title = id;
                     sel.appendChild(o);
                 });
                 gdExitsReady = true;
@@ -5796,7 +5807,7 @@
             status.textContent = '无指引' + kl;
             status.style.color = '#9cf';
         } else {
-            status.textContent = `指引：${g.exitId}（第 ${g.step} 步）` + (g.consumedByModule ? '' : ' · 当前模块不消费') + kl;
+            status.textContent = `指引：${gdName(g.exitId)}（第 ${g.step} 步）` + (g.consumedByModule ? '' : ' · 当前模块不消费') + kl;
             status.style.color = g.consumedByModule ? '#8f8' : '#fa6';
         }
     }
@@ -5805,7 +5816,7 @@
         const q = '/guidance?exitId=' + encodeURIComponent(exitId || 'clear');
         fetch(q, { method: 'POST' }).then(r => r.json()).then(d => {
             if (!d.ok) { addLog('指挥广播失败: ' + (d.error || ''), 'error'); return; }
-            addLog(d.exitId ? `指挥广播：请前往 ${d.exitId}` : '已撤销指挥广播',
+            addLog(d.exitId ? `指挥广播：请前往 ${gdName(d.exitId)}` : '已撤销指挥广播',
                    d.consumedByModule ? 'info' : 'warn');
             fetchState();
         }).catch(e => addLog('指挥广播请求失败: ' + e, 'error'));
@@ -5818,7 +5829,8 @@
         fetch('/blockExit?exitId=' + encodeURIComponent(id), { method: 'POST' })
             .then(r => r.json()).then(d => {
                 if (!d.ok) { addLog('封堵失败：' + (d.error || ''), 'error'); return; }
-                addLog(`已封堵 ${id}，剩余出口 ${(d.activeExits || []).join('/')}`, 'warn');
+                const remain = (d.activeExits || []).map(gdName).join('/');
+                addLog(`已封堵 ${gdName(id)}，剩余出口 ${remain}`, 'warn');
                 gdExitsReady = false;      // 出口集合变了，下次刷新重建下拉
                 fetchState();
             }).catch(e => addLog('封堵请求失败: ' + e, 'error'));
