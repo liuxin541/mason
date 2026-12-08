@@ -110,7 +110,8 @@ public final class FlowField {
         buildWpInto(grid, exitIndex, pen, null, null, wp);
         int[] order = new int[n];
         int orderLen = compute(grid, exitIndex, edge, nx, wp,
-                this.cost, this.dir, new int[n], new BucketHead(maxBucket), new boolean[n], order, null);
+                this.cost, this.dir, new int[n], new BucketHead(maxBucket), new boolean[n], order,
+                null, null, null);
         this.settleOrder = Arrays.copyOf(order, orderLen);
     }
 
@@ -171,11 +172,13 @@ public final class FlowField {
     private static int compute(Grid2D grid, int exitIndex, byte[] edge, int nx, byte[] wp,
                                int[] costOut, short[] dirOut,
                                int[] tNxt, BucketHead head, boolean[] tSettled, int[] tOrder,
-                               int[] exitCells) {
+                               int[] exitCells, float[] doseOut, float[] smokeF) {
         int n = grid.size();
         Arrays.fill(costOut, INF);
         head.reset();
         Arrays.fill(tSettled, false);
+        // 剂量回溯的 cell 偏移（d>>1 → N/E/S/W），仅在需要剂量时构造
+        final int[] doff = (doseOut != null) ? new int[]{-nx, 1, nx, -1} : null;
 
         int current = 0;
         int remaining = 0;
@@ -217,6 +220,12 @@ public final class FlowField {
             }
             tSettled[cell] = true;
             tOrder[orderLen++] = cell;
+            // 剂量场随结算同轨求值：dir 在弹出时已定型，且 next 代价严格更小（w≥1）必已结算，
+            // 故 dose[next] 必为已算值。递推式与操作数顺序同 DoseField 全表回溯，结果逐位一致。
+            if (doseOut != null) {
+                int dd = dirOut[cell];
+                doseOut[cell] = (dd == -2) ? 0.0f : smokeF[cell] + doseOut[cell + doff[dd >> 1]];
+            }
             int cc = costOut[cell];
             int m = edge[cell] & 0xFF;
             // 4 邻域展开：N(0,-nx)/E(1,+1)/S(2,+nx)/W(3,-1)，方向码由 RD[k] 反向给出
@@ -289,8 +298,9 @@ public final class FlowField {
     static int computeShared(Grid2D grid, int exitIndex, byte[] edge, int nx, byte[] wp,
                              int[] costOut, short[] dirOut,
                              int[] tNxt, BucketHead head, boolean[] tSettled, int[] tOrder,
-                             int[] exitCells) {
-        return compute(grid, exitIndex, edge, nx, wp, costOut, dirOut, tNxt, head, tSettled, tOrder, exitCells);
+                             int[] exitCells, float[] doseOut, float[] smokeF) {
+        return compute(grid, exitIndex, edge, nx, wp, costOut, dirOut, tNxt, head, tSettled,
+                tOrder, exitCells, doseOut, smokeF);
     }
 
     static int maxWeightShared(float[] pen) {

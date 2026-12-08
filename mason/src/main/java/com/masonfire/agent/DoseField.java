@@ -26,8 +26,16 @@ public final class DoseField {
         this(grid.nx(), field.settleOrder(), field.dirArray(), toFloat(smoke));
     }
 
+    /** 热路径：直接包装已在 Dijkstra 结算时刻算好的剂量数组（与流场共享一次遍历，零额外回溯）。 */
+    DoseField(float[] dose) {
+        this.dose = dose;
+    }
+
     /**
-     * 热路径：直接以已算好的「沉淀序 + 方向数组 + float 烟气」构造，避免重复取数与类型转换。
+     * 兼容路径（测试 / 单场自算）：以「沉淀序 + 方向数组 + float 烟气」独立回溯一次。
+     *
+     * <p>生产热路径不再走这里——{@link FlowFieldSet} 把剂量并入 Dijkstra 结算时刻，
+     * 省去每场一遍全网格回溯；本构造器保留给针对单场语义的单元测试。
      *
      * <p>方向码 d∈{0,2,4,6} 经 {@code d>>1}∈{0,1,2,3} 映射到偏移 {@code {-nx,+1,+nx,-1}}（N/E/S/W），
      * 以 L1 内的小数组查表取代 switch 分支，避免方向变化引起的分支误预测。正确流场下 {@code dose[next]}

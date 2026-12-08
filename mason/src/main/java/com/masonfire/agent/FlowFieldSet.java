@@ -80,8 +80,9 @@ public final class FlowFieldSet {
         // 各出口输出数组预分配（持久持有）
         int[][] costOut = new int[e][n];
         short[][] dirOut = new short[e][n];
-        int[][] orderOut = new int[e][n];
-        int[] orderLen = new int[e];
+        float[][] doseOut = new float[e][n];
+        // 沉淀序：每场一份精确长度数组（FlowField 与 DoseField 共享）
+        int[][] orderBufs = new int[e][];
 
         // E 张场相互独立，理论上可跨核并行；但本负载为「内存延迟受限」——实测 4~20 线程因共享
         // 每场 ~4MB 工作集（cost/dir/nxt/settled/order）超出 LLC 而相互驱逐，反而慢于串行
@@ -93,7 +94,7 @@ public final class FlowFieldSet {
             TempBuf buf = new TempBuf(n, maxBucket);
             for (int x = 0; x < e; x++) {
                 computeField(grid, x, edge, fldNx, baseWp, exitCells, e, buf,
-                        costOut[x], dirOut[x], orderOut[x], orderLen, maxBucket);
+                        costOut[x], dirOut[x], doseOut[x], smokeF, orderBufs, maxBucket);
             }
         } else {
             final int fn = n;
@@ -107,7 +108,7 @@ public final class FlowFieldSet {
                 futures.add(ex.submit(() -> {
                     TempBuf buf = bufLocal.get();
                     computeField(grid, exId, edge, fldNx, baseWp, exitCells, e, buf,
-                            costOut[exId], dirOut[exId], orderOut[exId], orderLen, fmb);
+                            costOut[exId], dirOut[exId], doseOut[exId], smokeF, orderBufs, fmb);
                     return null;
                 }));
             }
@@ -127,10 +128,10 @@ public final class FlowFieldSet {
         FlowField[] fArr = new FlowField[e];
         DoseField[] dArr = new DoseField[e];
         for (int x = 0; x < e; x++) {
-            fArr[x] = new FlowField(grid, x, costOut[x], dirOut[x],
-                    Arrays.copyOf(orderOut[x], orderLen[x]));
-            dArr[x] = new DoseField(grid.nx(), Arrays.copyOf(orderOut[x], orderLen[x]),
-                    dirOut[x], smokeF);
+            // 沉淀序只保留一份：FlowField 与 DoseField 共享同一数组，消除每场 2 次 1MB 冗余拷贝
+            int[] order = orderBufs[x];
+            fArr[x] = new FlowField(grid, x, costOut[x], dirOut[x], order);
+            dArr[x] = new DoseField(doseOut[x]);
         }
         this.fields = Arrays.asList(fArr);
         this.doses = Arrays.asList(dArr);
@@ -139,7 +140,7 @@ public final class FlowFieldSet {
     /** 预算单出口流场到指定输出数组（使用给定线程私有临时缓冲）。 */
     private static void computeField(Grid2D grid, int exitIndex, byte[] edge, int fldNx, byte[] baseWp,
                                     int[][] exitCells, int e, TempBuf buf, int[] costOut, short[] dirOut,
-                                    int[] orderOut, int[] orderLen, int maxBucket) {
+                                    float[] doseOut, float[] smokeF, int[][] orderBufs, int maxBucket) {
         // 基础权重场拷贝 + 把「其它出口」翻成墙（每场仅 ~e-1 次写，替代逐场 250k 重建）
         System.arraycopy(baseWp, 0, buf.wp, 0, baseWp.length);
         for (int y = 0; y < e; y++) {
@@ -151,10 +152,12 @@ public final class FlowFieldSet {
                 buf.wp[c] = 0;
             }
         }
+        // 剂量表以 NaN 起底（不可达 cell 保持 NaN），随后在 Dijkstra 结算时刻就地写入
+        Arrays.fill(doseOut, Float.NaN);
         int len = FlowField.computeShared(grid, exitIndex, edge, fldNx, buf.wp,
-                costOut, dirOut, buf.nxt, buf.head, buf.settled, buf.orderBuf, exitCells[exitIndex]);
-        System.arraycopy(buf.orderBuf, 0, orderOut, 0, len);
-        orderLen[exitIndex] = len;
+                costOut, dirOut, buf.nxt, buf.head, buf.settled, buf.orderBuf,
+                exitCells[exitIndex], doseOut, smokeF);
+        orderBufs[exitIndex] = Arrays.copyOf(buf.orderBuf, len);
     }
 
     private static int[] append(int[] a, int v) {
