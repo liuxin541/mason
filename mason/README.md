@@ -257,6 +257,17 @@ python scripts/_validate_output.py runs
 > `{maxSteps, step, remaining, estimatedNeed, sufficient, exhausted}`，前端步数条显示
 > `已用/预算` 并在预算不足时提示；`SimEngine` 在预算耗尽仍有人未到终态时写
 > `budget_exhausted` 日志，避免"静默截断"被误读成仿真跑完。
+>
+> BIM 三个场景的 `maxSteps` 都是参考步数的显式倍数，倍数即"留多少余量"：
+
+| 场景 | 参考步数 | maxSteps | 倍数 | 实测 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `bim-office-1f` | 780 | 1500 | 1.9× | 676 | 无干预基线 |
+| `bim-office-1f-coord` | 780 | 1500 | 1.9× | 675–676 | 协同模块，无干预 |
+| `bim-office-1f-lowrisk` | 780 | 2500 | 3.2× | 616 | 低伤亡版；封堵+引导实测 1250 步，故留更大余量 |
+
+> 参考步数是"从最远点到出口"的最坏路径估计，不是预测值；小场景（`m1-*`）人员本就
+> 贴着出口出发，实测步数远低于估计，`maxSteps` 保持原来的小值不影响正确性。
 
 字段对账（schema 叶子字段 ↔ PRD §7.1，v2.8 为 88/88 零差异）：
 
