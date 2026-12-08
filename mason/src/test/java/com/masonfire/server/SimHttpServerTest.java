@@ -656,6 +656,53 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-23: /state 暴露认知等级——persons 形状不变 + personKnowledge 旁路数组；default 全未知")
+    void knowledgeExposure() throws Exception {
+        // 默认模块：不认识出口，前端应画成普通颜色
+        JsonNode defState = state();
+        JsonNode defKnow = defState.path("personKnowledge");
+        assertEquals(defState.path("persons").size(), defKnow.size(), "旁路数组必须与 persons 等长");
+        for (JsonNode p : defState.path("persons")) {
+            assertEquals(3, p.size(), "persons 形状必须保持 [x,y,z]: " + p);
+        }
+        for (JsonNode kl : defKnow) {
+            assertEquals(-1, kl.asInt(), "default 模块不得声称认知");
+        }
+        assertEquals(0, defState.path("knowledge").path("knownActive").asInt());
+        assertEquals(defState.path("persons").size(), defState.path("knowledge").path("totalActive").asInt());
+
+        // 协同模块 + 广播：至少有人被标记为「听指挥」，且覆盖率与旁路数组一致
+        assertTrue(M.readTree(text("/loadScenario?name=m1-coordinated-open.json")).path("ok").asBoolean());
+        assertTrue(M.readTree(text("/guidance?exitId=exit-east")).path("ok").asBoolean());
+        int step0 = state().path("step").asInt();
+        command("start");
+        waitForStep(step0 + 6);
+        command("pause");
+        JsonNode st = state();
+        JsonNode k = st.path("knowledge");
+        assertTrue(k.path("totalActive").asInt() > 0, "应有活动人员: " + k);
+        assertTrue(k.path("knownActive").asInt() > 0, "广播后应有人已知出口: " + k);
+        assertTrue(k.path("guidedKnown").asInt() > 0, "应有人采信被指挥的出口: " + k);
+        assertTrue(k.path("guidedKnown").asInt() <= k.path("knownActive").asInt(), "听指挥人数不应超过已知人数");
+
+        int known = 0;
+        int guided = 0;
+        for (JsonNode kl : st.path("personKnowledge")) {
+            int v = kl.asInt();
+            assertTrue(v >= -1 && v <= 1, "认知等级越界: " + v);
+            if (v >= 0) {
+                known++;
+            }
+            if (v == 1) {
+                guided++;
+            }
+        }
+        assertEquals(k.path("knownActive").asInt(), known, "覆盖率读数必须与旁路数组自洽");
+        assertEquals(k.path("guidedKnown").asInt(), guided);
+        assertTrue(guided > 0, "应能看到听指挥的人（绿色点）");
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {

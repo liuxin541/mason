@@ -285,6 +285,36 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         learnStep[agent] = step;
     }
 
+    /**
+     * 单 agent 的认知等级，供前端「知识状态着色」：{@code -1} 未知、{@code 0} 已知出口、{@code 1} 已知被指挥的出口。
+     *
+     * <p>只读快照，不参与决策；未知 id 或未初始化一律返回 -1。
+     */
+    @Override
+    public int knowledgeLevel(String agentId) {
+        if (knownExit == null || agentId == null) {
+            return -1;
+        }
+        int i = agentIndexOf(agentId);
+        if (i < 0 || i >= knownExit.length || knownExit[i] < 0) {
+            return -1;
+        }
+        return (guidanceExitActive >= 0 && knownExit[i] == guidanceExitActive) ? 1 : 0;
+    }
+
+    /** 把 {@code agent-0007} 解析成 7；格式不符返回 -1（宁可不着色，也不猜）。 */
+    private static int agentIndexOf(String agentId) {
+        int dash = agentId.lastIndexOf('-');
+        if (dash < 0 || dash == agentId.length() - 1) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(agentId.substring(dash + 1));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     /** 已获得出口信息的活动 agent 数（测试 / 实验脚本用，不进入 output.json）。 */
     public int knownCount() {
         if (knownExit == null) return 0;
@@ -295,8 +325,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         return n;
     }
 
-    /** 获知步号的算术平均（-1 表示尚无人获知）。 */
-    public double averageLearningStep() {
+    /** 获知步号的算术平均（-1 表示尚无人获知）。 */    public double averageLearningStep() {
         if (learnStep == null) return -1.0;
         long sum = 0;
         int n = 0;

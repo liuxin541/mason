@@ -58,6 +58,12 @@ class GuidanceBroadcastTest {
                 CoordinatedAgentModule cam = (CoordinatedAgentModule) ctx.agentModule;
                 knownOut[0] = cam.knownCount();
                 knownOut[1] = cam.guidanceAdopted();
+                // 认知等级只读查询：合法 id 返回 0/1，未知 id 必须 -1 而不是抛异常
+                assertEquals(-1, cam.knowledgeLevel("no-such-agent"));
+                assertEquals(-1, cam.knowledgeLevel(null));
+                assertEquals(-1, cam.knowledgeLevel("agent-x"));
+                int lv = cam.knowledgeLevel("agent-0000");
+                assertTrue(lv >= -1 && lv <= 1, "认知等级越界: " + lv);
             }
             return m;
         }

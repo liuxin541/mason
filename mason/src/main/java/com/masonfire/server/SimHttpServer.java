@@ -691,7 +691,9 @@ public final class SimHttpServer {
                         if (!term) {
                             active++;
                             if (showPersons) {
-                                persons.add(new int[]{f.cell[0], f.cell[1]});
+                                // 第 4 位是该 agent 的认知等级（-1 未知 / 0 已知出口 / 1 已知被指挥出口）
+                                persons.add(new int[]{f.cell[0], f.cell[1],
+                                        ctx.agentModule.knowledgeLevel(f.agentId)});
                             }
                         }
                     }
@@ -786,12 +788,29 @@ public final class SimHttpServer {
             putEnvAlignment(root);
 
             ArrayNode pers = mapper.createArrayNode();
+            ArrayNode persKnow = mapper.createArrayNode();
+            int knownActive = 0, guidedKnown = 0;
             for (int[] p : persons) {
                 ArrayNode a = mapper.createArrayNode();
+                int kl = p.length > 2 ? p[2] : -1;
+                // persons 形状保持 [x,y,z] 不变（旧前端契约），认知等级走同长度的旁路数组
                 a.add(p[0]).add(p[1]).add(0);
                 pers.add(a);
+                persKnow.add(kl);
+                if (kl >= 0) {
+                    knownActive++;
+                }
+                if (kl == 1) {
+                    guidedKnown++;
+                }
             }
             root.set("persons", pers);
+            root.set("personKnowledge", persKnow);
+            // 认知覆盖率（活动人员中已知出口 / 已知指挥出口的人数），供面板读数
+            ObjectNode know = root.putObject("knowledge");
+            know.put("knownActive", knownActive);
+            know.put("guidedKnown", guidedKnown);
+            know.put("totalActive", persons.size());
 
             root.put("running", running);
             root.put("finalized", finalized);

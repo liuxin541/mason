@@ -82,4 +82,19 @@ public interface AgentModule {
     default boolean consumesGuidance() {
         return false;
     }
+
+    /**
+     * 单个 Agent 对出口的认知等级，用于前端空间着色（「谁已经知道该往哪走」）。
+     *
+     * <ul>
+     *   <li>{@code -1}：未知 / 模块不提供（默认即此值，前端按普通颜色画）</li>
+     *   <li>{@code 0}：知道至少一个可用出口（通过同伴或观察获得）</li>
+     *   <li>{@code 1}：知道且采信了指挥广播指定的出口</li>
+     * </ul>
+     *
+     * <p>只读查询，不改变任何行为；未知 agentId 必须返回 -1 而不是抛异常。
+     */
+    default int knowledgeLevel(String agentId) {
+        return -1;
+    }
 }

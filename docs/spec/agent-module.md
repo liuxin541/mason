@@ -9,6 +9,7 @@ r3 变更：删除与 PRD 冲突/无机制的 4 个行为参数；避烟判定�
 r4 变更（2026-12-09，纯增量，不改既有字段语义）：§1 补两个 `default` 方法 `exitFlowActive()` / `moduleInfo()`；新增 §4.7 协同模块（`coordinated`）运行期参数表与 Web 注入口径
 r5 变更（2026-12-09）：§1 再补 `consumesGuidance()`；新增 §4.8 指挥广播（`/guidance`、`SimContext.guidance*`、`interventions.jsonl` 旁路落盘）与三条实现护栏；`coordinated` 升 0.5.0（场景 `moduleVersion` 同步）
 r6 变更（2026-12-09）：新增 §4.9 出口封堵（`/blockExit`、`SimContext.pendingExitChange`、内核统一收口）与四条护栏；给出"封堵代价由容量而非选择决定"的实测口径。不改任何既有字段语义
+r7 变更（2026-12-09）：§1 新增只读扩展点 `knowledgeLevel(agentId)`；新增 §4.10 知识状态着色（`personKnowledge[]` 旁路数组 + `knowledge` 覆盖率），`persons[]` 形状不变
 冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
 
 ## 1. 接口签名
@@ -303,6 +304,23 @@ cost(e) = α·F(e) + β·S(e) + γ·C(e)                                        
 - 请求步与实到步的差（20 → 79/88、100/150 → 159）来自 `/state` 轮询粒度与 `speed_40` 推进速度，不是封堵延迟。
 
 **已知限制**：封堵会牺牲出口通行能力，若在早段堵到只剩 1 个出口，可能触发 `SIM-002` 超时——这是物理结果，不做兜底；同一 `runDir` 内多次 `reset` 会让 `interventions.jsonl` 追加到同一文件，需按 `step/time` 区分轮次。
+
+### 4.10 知识状态着色（knowledgeLevel，只读扩展点）
+
+**动机**：§4.7/§4.8 只能给出"已获知 N 人"这类标量；指挥员看不到**哪些人还不知道**，也就无法判断"该不该再喊一次"。本节把认知状态空间化。
+
+**接口**
+
+| 位置 | 内容 |
+|---|---|
+| `AgentModule` | `default int knowledgeLevel(String agentId)`，默认 `-1`（不提供），**只读、不改行为** |
+| `coordinated` | `-1` 未知 / `0` 已知某可用出口 / `1` 已知且采信被指挥的出口；未知 id 或格式不符一律 `-1` |
+| `/state` | 新增 `personKnowledge[]`（与 `persons[]` **等长的旁路数组**）与 `knowledge{knownActive,guidedKnown,totalActive}` |
+| 前端 | 人员点按等级着色：白=未知、蓝=已知出口、绿=听指挥；面板同时显示覆盖率读数 |
+
+**契约纪律**：`persons[]` 形状**保持 `[x,y,z]` 不变**（旧前端契约由 `AC-M1-01` 锁死），认知等级走同索引的 `personKnowledge[]`。任何"往 persons 里加第 4 位"的写法都会让旧前端与契约测试一起红——这是本轮实际撞到的第一堵墙。
+
+**意义**：与 §4.8 配合，同一屏上能同时读到"指令下达了什么"和"指令传到了谁"，为"再喊一次是否值得"提供判据；也为论文里"信息传播的空间形态"提供可直接截图的证据。
 
 ## 5. 方向编码
 

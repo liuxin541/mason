@@ -848,6 +848,11 @@
                 <span id="gdStatus" style="font-size:12px; color:#9cf;">无指引</span>
             </div>
             <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
+                人员颜色表示「知道往哪走」：<span style="color:#fff;">白</span> 还没打听到出口、
+                <span style="color:#50a0ff;">蓝</span> 已知道可用出口、
+                <span style="color:#3cdc78;">绿</span> 已采信指挥广播的出口。
+            </p>
+            <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
                 指挥广播是「宣布」不是「命令」：只有 <b>coordinated</b> 采纳，且仍受信任阈值约束
                 （广播出口明显更差时 agent 会自己找路）；<b>default</b> 完全无感。
                 每次下发/撤销都会追加一行 <code>interventions.jsonl</code> 供实验记录。
@@ -3924,11 +3929,16 @@
             }
         }
 
-        // 人员（按范围归属）
+        // 人员（按范围归属；认知等级在同长度的 personKnowledge 旁路数组里：
+        //  -1 未知 / 0 已知可用出口 / 1 已知被指挥的出口）
         if (opts.persons && currentData.persons) {
-            ctx.fillStyle = `rgba(255,255,255,${dim})`;
-            for (const p of currentData.persons) {
+            const pk = Array.isArray(currentData.personKnowledge) ? currentData.personKnowledge : null;
+            for (let pi = 0; pi < currentData.persons.length; pi++) {
+                const p = currentData.persons[pi];
                 if (zInThisFloor(p[2])) {
+                    const kl = pk && typeof pk[pi] === 'number' ? pk[pi] : -1;
+                    ctx.fillStyle = kl === 1 ? `rgba(60,220,120,${dim})`
+                        : (kl === 0 ? `rgba(80,160,255,${dim})` : `rgba(255,255,255,${dim})`);
                     const px = p[0] * cellW + cellW / 2;
                     const py = p[1] * cellH + cellH / 2;
                     ctx.beginPath();
@@ -5068,13 +5078,22 @@
         buildPersonMeshes(data, personGroup);
     }
 
-    // 构建人员网格（每个人员一个白色小球）
+    // 构建人员网格（每个人员一个小球；颜色表示「知不知道往哪走」）
+    let personMatUnknown = null, personMatKnown = null, personMatGuided = null;
     function buildPersonMeshes(data, group) {
         if (!data.persons || data.persons.length === 0) return;
+        if (!personMatUnknown) {
+            personMatUnknown = new THREE.MeshLambertMaterial({ color: 0xffffff });
+            personMatKnown = new THREE.MeshLambertMaterial({ color: 0x50a0ff });
+            personMatGuided = new THREE.MeshLambertMaterial({ color: 0x3cdc78 });
+        }
         const sphereGeo = new THREE.SphereGeometry(dx * 0.35, 8, 8);
-        const sphereMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-        for (let p of data.persons) {
-            const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+        const pk = Array.isArray(data.personKnowledge) ? data.personKnowledge : null;
+        for (let i = 0; i < data.persons.length; i++) {
+            const p = data.persons[i];
+            const kl = pk && typeof pk[i] === 'number' ? pk[i] : -1;
+            const mat = kl === 1 ? personMatGuided : (kl === 0 ? personMatKnown : personMatUnknown);
+            const sphere = new THREE.Mesh(sphereGeo, mat);
             sphere.position.set(p[0] * dx + dx/2, p[2] * dz + dz/2, p[1] * dx + dx/2);
             group.add(sphere);
         }
@@ -5771,11 +5790,13 @@
             }
         }
         const g = (st && st.guidance) || null;
+        const k = (st && st.knowledge) || null;
+        const kl = k ? ` · 已知出口 ${k.knownActive}/${k.totalActive}，其中听指挥 ${k.guidedKnown}` : '';
         if (!g || !g.exitId) {
-            status.textContent = '无指引';
+            status.textContent = '无指引' + kl;
             status.style.color = '#9cf';
         } else {
-            status.textContent = `指引：${g.exitId}（第 ${g.step} 步）` + (g.consumedByModule ? '' : ' · 当前模块不消费');
+            status.textContent = `指引：${g.exitId}（第 ${g.step} 步）` + (g.consumedByModule ? '' : ' · 当前模块不消费') + kl;
             status.style.color = g.consumedByModule ? '#8f8' : '#fa6';
         }
     }
