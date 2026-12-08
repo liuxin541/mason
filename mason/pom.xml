@@ -35,7 +35,7 @@
 		<logback.version>1.2.13</logback.version>
 		<slf4j.version>1.7.36</slf4j.version>
 		<surefire.version>3.2.5</surefire.version>
-		<jacoco.version>0.8.11</jacoco.version>
+		<jacoco.version>0.8.13</jacoco.version>
 	</properties>
 
 	<!-- 锁定传递依赖版本：networknt / logback 会带各自的 Jackson、SLF4J -->
@@ -126,6 +126,9 @@
 							<excludes combine.self="override"/>
 							<forkCount>1</forkCount>
 							<reuseForks>false</reuseForks>
+							<!-- 性能基准不需要覆盖率：显式置空 argLine，不注入 JaCoCo agent，
+							     避免探针插桩在内存密集流场循环上放大耗时（AC-07-07 预算口径）。 -->
+							<argLine></argLine>
 						</configuration>
 					</execution>
 				</executions>
