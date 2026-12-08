@@ -88,6 +88,47 @@ class GuidanceBroadcastTest {
     }
 
     @Test
+    @DisplayName("AC-M1-28: 广播的采纳/失效都留痕——封堵导致知识清空时写 guidance_invalidated")
+    void guidanceEventsAreExplicit() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
+        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "gd-events", tmp.resolve("logs"))) {
+            ctx.guidanceExit = 2;
+            ctx.guidanceStep = 0;
+            ctx.guidanceVersion = 1;
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            for (int i = 0; i < 6; i++) {
+                engine.step();
+            }
+            // 模拟一次封堵（/blockExit 与设施关窗走同一收口）：出口集合变化 → 知识整体清空
+            ctx.pendingExitChange = true;
+            engine.step();
+            engine.finalizeRun();
+
+            JsonNode out = M.readTree(Files.readAllBytes(ctx.runDir.resolve("output.json")));
+            int adopted = 0;
+            int invalidated = 0;
+            int cleared = 0;
+            for (JsonNode ev : out.get("events")) {
+                if (!"agent_reroute".equals(ev.path("eventType").asText())) continue;
+                String reason = ev.path("reason").asText("");
+                if ("guidance_adopted".equals(reason)) {
+                    adopted++;
+                    assertTrue(ev.path("agents").asInt() > 0, "采纳事件必须带人数");
+                    assertEquals(2, ev.path("exit").asInt(), "采纳事件必须带被广播的出口");
+                } else if ("guidance_invalidated".equals(reason)) {
+                    invalidated++;
+                    assertEquals("exit_set_changed", ev.path("cause").asText());
+                    cleared = Math.max(cleared, ev.path("clearedAgents").asInt());
+                }
+            }
+            assertTrue(adopted > 0, "广播写入知识时必须留 guidance_adopted 痕迹");
+            assertEquals(1, invalidated, "封堵导致广播失效时必须且只留一条 guidance_invalidated");
+            assertTrue(cleared > 0, "失效事件必须报出被清空的人数，实际 " + cleared);
+        }
+    }
+
+    @Test
     @DisplayName("AC-M1-20b: 默认模块对指挥广播无感——同种子轨迹逐字节相同")
     void defaultModuleIgnoresGuidance() throws Exception {
         // 直接用钉死 default/0.3.2 的场景，避免在测试里改配置（改了就不是"默认模块原状"了）

@@ -63,6 +63,8 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     /** 因信任阈值不足而放弃广播出口的人次。 */
     private long guidanceRejected;
     private int seenExitVersion = Integer.MIN_VALUE;
+    /** 最近一次 init 的上下文：基类钩子 {@code afterExitAssignment(int)} 不带 ctx，写事件得靠它。 */
+    private SimContext ctxRef;
 
     @Override
     public String id() {
@@ -93,6 +95,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
             learnStep[i] = -1;
         }
         this.seenExitVersion = ctx.exitSetVersion;
+        this.ctxRef = ctx;
     }
 
     @Override
@@ -104,10 +107,28 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         // 出口集合变化（窗户破拆 / 预设关闭）会让出口序号语义漂移：清空知识重新发现
         if (ctx.exitSetVersion != seenExitVersion) {
             seenExitVersion = ctx.exitSetVersion;
+            int cleared = 0;
             for (int i = 0; i < knownExit.length; i++) {
+                if (guidanceExitActive >= 0 && knownExit[i] == guidanceExitActive) {
+                    cleared++;
+                }
                 knownExit[i] = -1;
                 knownPrev[i] = -1;
                 learnStep[i] = -1;
+            }
+            // ★ 显式记账：封堵/破拆会让"已知出口"整体失忆，广播内容随之失效。
+            //   不写这条事件的话，外部只能看到 guidedKnown 从 N 突然掉到 0，无法判断是
+            //   "被否决"还是"出口集合变了"，实验复盘时没法归因。
+            //   事件类型沿用 {@code agent_reroute}（output-spec 的 eventType 是封闭枚举，
+            //   新增类型要走 spec 升版），用 reason 区分语义。
+            if (cleared > 0) {
+                java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
+                extras.put("reason", "guidance_invalidated");
+                extras.put("cause", "exit_set_changed");
+                extras.put("exit", guidanceExitActive);
+                extras.put("clearedAgents", cleared);
+                extras.put("exitSetVersion", ctx.exitSetVersion);
+                emitEvent("agent_reroute", ctx.step, extras);
             }
         }
         super.step(ctx, dt);   // 默认 8 步流程，末尾回调 afterExitAssignment
@@ -139,14 +160,37 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         }
         seenGuidanceVersion = ctx.guidanceVersion;
         guidanceExitActive = g;
+        int adoptedNow = 0;
         for (int i = 0; i < rec.count; i++) {
             if (!rec.state(i).isActive()) continue;
             if (knownExit[i] != g) {
                 knownExit[i] = (short) g;
                 learnStep[i] = ctx.step;
                 guidanceAdopted++;
+                adoptedNow++;
             }
         }
+        if (adoptedNow > 0) {
+            java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
+            extras.put("reason", "guidance_adopted");
+            extras.put("exit", g);
+            extras.put("agents", adoptedNow);
+            extras.put("guidanceVersion", ctx.guidanceVersion);
+            emitEvent("agent_reroute", ctx.step, extras);
+        }
+    }
+
+    /**
+     * 写一条实验事件（进 output.json 的 {@code events} 数组）。
+     *
+     * <p>模块层没有事件端口，只能借 {@code ctx.runWriter}；ctx 为空时静默跳过，
+     * 保证「模块单独可测」不被输出层依赖绑死。
+     */
+    private void emitEvent(String type, int step, java.util.Map<String, Object> extras) {
+        if (ctxRef == null || ctxRef.runWriter == null) {
+            return;
+        }
+        ctxRef.runWriter.addEvent(type, step, ctxRef.time, extras);
     }
 
     @Override
@@ -182,6 +226,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
 
         System.arraycopy(knownExit, 0, knownPrev, 0, rec.count);
 
+        int rejectedThisStep = 0;
         for (int i = 0; i < rec.count; i++) {
             if (!rec.state(i).isActive()) continue;
             int cell = rec.cellIndex[i];
@@ -195,6 +240,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
                 knownExit[i] = -1;
                 learnStep[i] = -1;
                 guidanceRejected++;
+                rejectedThisStep++;
                 continue;
             }
 
@@ -212,6 +258,18 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
                     }
                 }
             }
+        }
+
+        // ★ 否决也记账：信任阈值判定"广播出口明显更差"时，本步会有一批人撤回对广播的信任。
+        //   聚合成一条按步事件（不逐人写，避免 90+ 次 reroute 刷爆 events.jsonl）。
+        if (rejectedThisStep > 0) {
+            java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
+            extras.put("reason", "guidance_rejected");
+            extras.put("cause", "trust_margin");
+            extras.put("exit", guidanceExitActive);
+            extras.put("agents", rejectedThisStep);
+            extras.put("trustMargin", trustMargin);
+            emitEvent("agent_reroute", step, extras);
         }
     }
 
