@@ -77,3 +77,8 @@ mason/logs/
 _verify/
 # 离线依赖缓存：由 scripts/fetch-offline-deps.ps1 回填，不入库
 mason/repository/
+# JaCoCo 覆盖率 agent 输出（每次 verify 重新生成）
+jacoco.exec
+
+# 验收证据日志例外：docs/evidence/ 下的 *.log 属证据，必须入库
+!docs/evidence/**/*.log

@@ -253,7 +253,7 @@ python scripts/audit_fields.py
 
 阶段 B 验收证据、AC-01-01~06 逐条结果与遗留缺陷登记见
 `docs/internal/stage-b-acceptance.md` 与 `docs/internal/stage-b-defects.md`；
-`mvn -o clean verify` 全量日志存于 `runs/stage-b-verify.log`。
+`mvn -o clean verify` 全量日志存于 `docs/evidence/stage-b/stage-b-verify.log`（哈希见同目录 README）。
 
 ## 5. 运行产物
 
@@ -302,7 +302,7 @@ python scripts/_validate_output.py runs/gate
   `ifc-subset-v1.md`（v2.8 新增第六份，B0 冻结，维护人 `@liuxin541`）
 - 源码包：`com.masonfire.{core,grid,fire,config,agent,facility,output,analysis,experiment,cli,reproduce,server,bim,env}`（`env` 为阶段 D 环境构件包）
 - 联调证据：`docs/evidence/m1-web/`（HTTP `/state` 样例、浏览器截图、AC-05-01 像素报告）、
-  `runs/stage-b-verify.log`（阶段 B 全量门禁）
+  `docs/evidence/stage-b/stage-b-verify.log`（阶段 B 全量门禁，归档副本）
 - 字段对账：`python scripts/audit_fields.py`（schema 叶子字段 ↔ PRD §7.1）
 
 > D-6 解冻（v2.7）把 §7.1 补至 86/86 零差异，并登记偏差 2（`junit-vintage-engine` 桥）
