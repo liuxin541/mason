@@ -142,7 +142,7 @@ public class DefaultAgentModule implements AgentModule {
      * 按出口序号汇总出口宽度（米），供 {@link ExitFlowModel} 计算服务率。
      *
      * <p>出口序号来自 {@code Grid2D.exitIndexAt}，与 {@code FlowFieldSet} 的出口下标一致；
-     * 宽度按 exitId 从场景定义取。
+     * 宽度按 exitId 从场景定义取（BIM 派生出口由 ConfigLoader 在加载期补成 1.0 m 的门宽）。
      */
     private double[] buildExitWidths(ScenarioConfig cfg, Grid2D g) {
         java.util.Map<String, Double> byId = new java.util.HashMap<String, Double>();

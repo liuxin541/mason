@@ -74,11 +74,16 @@ public final class TestFixtures {
 
     /** 定位 scenarios/m1/ 下文件，兼容从 repo 根或 maven 模块目录运行。 */
     public static Path scenario(String name) {
-        Path a = Paths.get("scenarios", "m1", name);
+        return scenarioDir("m1", name);
+    }
+
+    /** 定位 scenarios/{dir}/ 下文件（bim 等），兼容从 repo 根或 maven 模块目录运行。 */
+    public static Path scenarioDir(String dir, String name) {
+        Path a = Paths.get("scenarios", dir, name);
         if (Files.isRegularFile(a)) {
             return a;
         }
-        Path b = Paths.get("..", "scenarios", "m1", name);
+        Path b = Paths.get("..", "scenarios", dir, name);
         if (Files.isRegularFile(b)) {
             return b;
         }

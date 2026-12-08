@@ -245,6 +245,11 @@ java -cp "mason/target/classes;mason/target/dependency/*" com.masonfire.cli.Main
 python scripts/_validate_output.py runs
 ```
 
+> 注：`bim-office-1f` 的 `maxSteps` 为 1500。该场景一次完整疏散约需 676 步
+> （80×37 @0.5 m 单层栅格、4 个由 IFC 外门派生的 1.0 m 出口），沿用 M1 的 200 步
+> 会让运行停在 `timeout`、看着像"BIM 跑不动"。`bim-office-1f-coord.json` 是同几何的
+> `coordinated` 版本，供指挥干预对照实验使用。
+
 字段对账（schema 叶子字段 ↔ PRD §7.1，v2.8 为 88/88 零差异）：
 
 ```bash

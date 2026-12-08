@@ -38,7 +38,7 @@
   },
   "exits": [],
   "simulation": {
-    "maxSteps": 200,
+    "maxSteps": 1500,
     "maxTime": 1200.0,
     "timeStep": 0.1,
     "maxExits": 20,
