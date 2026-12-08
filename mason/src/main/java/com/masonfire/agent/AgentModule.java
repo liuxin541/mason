@@ -62,4 +62,13 @@ public interface AgentModule {
     default boolean exitFlowActive() {
         return false;
     }
+
+    /**
+     * 模块自述的运行期信息（可调参数、内部统计），供 Web 面板展示；默认空表。
+     *
+     * <p>只读快照，不参与输出契约；键名由各模块自定义。
+     */
+    default java.util.Map<String, Object> moduleInfo() {
+        return java.util.Collections.emptyMap();
+    }
 }

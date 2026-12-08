@@ -6,6 +6,7 @@ Owner：智能体模块负责人
 最后更新：2026-11-10  
 r2 变更：incapacitated 占位语义、耦合双阈值命名空间、§4.6 出口选择代价归一化口径  
 r3 变更：删除与 PRD 冲突/无机制的 4 个行为参数；避烟判定每步执行；`dt_cell` 条件式；§4.6 缓存粒度改为 `(exitId, cell)` + `doseField` 全场预计算  
+r4 变更（2026-12-09，纯增量，不改既有字段语义）：§1 补两个 `default` 方法 `exitFlowActive()` / `moduleInfo()`；新增 §4.7 协同模块（`coordinated`）运行期参数表与 Web 注入口径
 冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
 
 ## 1. 接口签名
@@ -33,6 +34,15 @@ public interface AgentModule {
 3. `step` 失败：`SimException`（SIM-002），仿真内核隔离，不崩溃；
 4. `collectOutput` 返回的 `AgentOutput` 必须通过 `output-spec.schema.json` 校验（OUT-001）；
 5. **位置输出必须是整数 cell 坐标**，非整数返回 MOD-003。
+
+两个带默认实现的扩展方法（模块可不覆写，默认不改变 V1.0 行为）：
+
+```java
+default boolean exitFlowActive() { return false; }          // true = 该模块走 V1.1 flow-rate 出口通行
+default Map<String,Object> moduleInfo() { return Collections.emptyMap(); }  // 供 /components 面板展示
+```
+
+`moduleInfo()` 返回的键值必须是**只读快照**，不得含可变集合引用；键名不在本 spec 冻结范围内（面板展示用），但一旦在 PRD §7.2 或本文件登记即视为对外契约。
 
 ## 2. 行为状态机
 
@@ -204,6 +214,23 @@ cost(e) = α·F(e) + β·S(e) + γ·C(e)                                        
 5. `β·S(e)` 与 PRD §6.2.10 的 `smokePenalty`（逐 cell 瞬时惩罚）作用域不同，不构成烟气重复计入；
 6. **缓存与性能预算**：`doseField[e]` 用 `float[]` 一维数组（索引 `iy*nx+ix`），与流场同布局；500×500 / 20 出口约 20 MB，计入 `simulation.flowfieldMemoryBudgetMB`。生成在 L1 重算内完成，复杂度 **O(nx·ny·E)**，不得退化为 O(Agent 数 × 出口数 × 路径长度)；1000 Agent / 20 出口同步重选须落在 PRD §6.2.2 的 200 ms 与 5 ms/步预算内，并在 `benchmark.md` 压力场景验证；
 7. V0.3 启用救援队时，PRD FR-15 指定的出口优先于 `cost` 最小值（仅作用于出口选择，不改写 `cost` 数组）。
+
+### 4.7 协同模块（`agents.moduleId = coordinated`）运行期参数
+
+`coordinated` 是 `default` 的可选扩展模块（对照实验用），在 `default` 行为之上叠加"发现出口 → 邻居分享 → 信任阈值切换"。三个参数原为 `private static final`，Web 端"应用并重载"永远不生效，v4 起改为 **`init()` 期读取的实例字段**。
+
+| 参数 | 系统属性 | Web 查询参数 | 类型 | 默认 | 范围 | 含义 |
+|---|---|---|---|---|---|---|
+| `discoverPathCells` | `mason.coordinated.discoverCells` | `coordDiscover` | int | 6 | 1..64 | 沿流场回溯多少 cell 内的出口算"亲眼可见" |
+| `shareRadiusCells` | `mason.coordinated.shareRadius` | `coordShare` | int | 4 | 0..32 | 向多少 cell 半径内的邻居分享已知出口（0=不分享） |
+| `trustMargin` | `mason.coordinated.trustMargin` | `coordTrust` | number | 0.30 | 0..2 | 采用他人信息所需的代价改进阈值（无量纲，与 §4.6 归一化代价同尺度） |
+
+注入口径：
+
+1. **只在 `init()` 读取**，即 `POST /loadMap`、`GET /loadScenario` 重建模块时生效；仿真中途改属性不回溯已学到的知识；
+2. 注入前统一 `clamp` 到上表范围，**越界直接拒绝整组参数**（`ok:false` + 指明哪个参数），不写半套配置；
+3. 这三个参数**不写入 `RunManifest`**——它们是实验自变量而非运行语义，须由实验方在报告/论文中连同场景与 `exitFlow` 一起记录；
+4. 面板统计经 `moduleInfo()` 暴露，键为 `discoverCells` / `shareRadius` / `trustMargin` / `known`（当前已知出口人数）/ `avgLearnStep`（平均习得步，一位小数，`-1` 表示尚无人获知）。`known` 与 `avgLearnStep` 每步随状态变化，只用于观察，不参与任何判据。
 
 ## 5. 方向编码
 

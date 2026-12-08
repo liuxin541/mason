@@ -14,13 +14,13 @@ import com.masonfire.grid.Grid2D;
  *
  * <p><b>行为模型</b>（每步在默认模块「感知→决策→移动」的决策段之后执行）：
  * <ol>
- *   <li><b>直接发现</b>：若默认评分给出的出口路径代价不超过 {@link #DISCOVER_PATH_CELLS}
+ *   <li><b>直接发现</b>：若默认评分给出的出口路径代价不超过 {@link #discoverPathCells}
  *       （约等于「在同一房间内看得见门」），记为该 agent 的「已知出口」；</li>
- *   <li><b>社会传播</b>：以 agent 所在 cell 为中心、切比雪夫半径 {@link #SHARE_RADIUS_CELLS} 内，
+ *   <li><b>社会传播</b>：以 agent 所在 cell 为中心、切比雪夫半径 {@link #shareRadiusCells} 内，
  *       统计邻居（上一步已知道出口者）的出口票数，取票数最高者作为候选；同一代只读上一步快照，
  *       保证「一步一代」不被遍历顺序污染（确定性）；</li>
  *   <li><b>信任采纳</b>：对已知道出口的 agent，用 {@link ExitChooser#choose(FlowFieldSet, int, int, double)}
- *       把该出口作为偏好，容忍阈值 {@link #TRUST_MARGIN}；偏好出口评分明显更差（例如被烟气阻断、
+ *       把该出口作为偏好，容忍阈值 {@code trustMargin}；偏好出口评分明显更差（例如被烟气阻断、
  *       绕行过远或路径拥堵更重）时自动退回完整 F/S/C 评分，避免盲从致险；</li>
  *   <li><b>救援队引导优先</b>：处于救援引导期内的 agent 不做覆写（AC-15-05 优先级不变）。</li>
  * </ol>
@@ -38,14 +38,12 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     public static final String ID = "coordinated";
     public static final String VERSION = "0.4.0";
 
-    /** 「看得见门」的路径代价上限（cell 数，≈ 3m）。 */
-    private static final int DISCOVER_PATH_CELLS = intProp("mason.coordinated.discoverCells", 6);
+    /** 「看得见门」的路径代价上限（cell 数，≈ 3m）。init 期从系统属性读取，便于同进程内逐次加载调参。 */
+    private int discoverPathCells = 6;
     /** 信息传播半径（切比雪夫距离，cell）。项目 grid 单元 0.5m ⇒ 4 cell ≈ 2m。 */
-    private static final int SHARE_RADIUS_CELLS = intProp("mason.coordinated.shareRadius", 4);
+    private int shareRadiusCells = 4;
     /** 信任阈值（归一化评分单位）：偏好出口评分不高于最优 + margin 时采纳。 */
-    private static final double TRUST_MARGIN = doubleProp("mason.coordinated.trustMargin", 0.30);
-    /** 改选确认步数：连续 N 步都判定要改选才执行（默认 2，抑制抖动）。 */
-    private static final int SWITCH_CONFIRM_STEPS = intProp("mason.coordinated.switchConfirmSteps", 2);
+    private double trustMargin = 0.30;
 
     private short[] knownExit;
     private short[] knownPrev;
@@ -71,6 +69,10 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     @Override
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
         super.init(cfg, ctx);
+        // 参数在 init 期读取（而非 class-init 期），使 Web 端「应用参数并重载」能真正生效
+        this.discoverPathCells = clamp(intProp("mason.coordinated.discoverCells", 6), 1, 64);
+        this.shareRadiusCells = clamp(intProp("mason.coordinated.shareRadius", 4), 0, 32);
+        this.trustMargin = clamp(doubleProp("mason.coordinated.trustMargin", 0.30), 0.0, 2.0);
         int n = records().count;
         this.knownExit = new short[n];
         this.knownPrev = new short[n];
@@ -136,7 +138,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
                 // 1) 直接发现：默认评分出口的路径代价足够短
                 int chosen = rec.chosenExit[i];
                 if (chosen >= 0 && chosen < e && set.field(chosen).isReachable(cell)
-                        && set.field(chosen).costAt(cell) <= DISCOVER_PATH_CELLS) {
+                        && set.field(chosen).costAt(cell) <= discoverPathCells) {
                     markKnown(i, chosen, step);
                 } else {
                     // 2) 社会传播：邻居（上一步快照）投票
@@ -152,7 +154,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     /**
      * 3) 信任采纳：把已知出口作为「偏好」注入出口选择入口。
      *
-     * <p>偏好只在评分不劣于最优 + {@link #TRUST_MARGIN} 时生效，否则自动退回 F/S/C 最优；
+     * <p>偏好只在评分不劣于最优 + {@code trustMargin} 时生效，否则自动退回 F/S/C 最优；
      * 由于选择发生在 {@code assignExits()} 内部，切换会被基类的 {@code reroute_count}
      * 正常计数一次，不存在「事后覆写被逐步覆盖」的重复计数。
      */
@@ -175,7 +177,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
 
     @Override
     protected double preferenceMargin() {
-        return TRUST_MARGIN;
+        return trustMargin;
     }
 
     /** 以 cell 为中心半径内统计邻居已知出口票数，返回票数最高者（并列取小序号）；无票返回 -1。 */
@@ -183,10 +185,10 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         int cx = g.ix(cell);
         int cy = g.iy(cell);
         int touched = 0;
-        for (int dy = -SHARE_RADIUS_CELLS; dy <= SHARE_RADIUS_CELLS; dy++) {
+        for (int dy = -shareRadiusCells; dy <= shareRadiusCells; dy++) {
             int y = cy + dy;
             if (y < 0 || y >= ny) continue;
-            for (int dx = -SHARE_RADIUS_CELLS; dx <= SHARE_RADIUS_CELLS; dx++) {
+            for (int dx = -shareRadiusCells; dx <= shareRadiusCells; dx++) {
                 int x = cx + dx;
                 if (x < 0 || x >= nx) continue;
                 int nb = y * nx + x;
@@ -241,6 +243,46 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
             }
         }
         return n == 0 ? -1.0 : (double) sum / n;
+    }
+
+    /** 直接发现阈值（cell）：路径代价不超过它即视为「看得见门」。 */
+    public int discoverPathCells() {
+        return discoverPathCells;
+    }
+
+    /** 社会传播半径（切比雪夫，cell）。 */
+    public int shareRadiusCells() {
+        return shareRadiusCells;
+    }
+
+    /** 信任阈值（归一化评分单位）。 */
+    public double trustMargin() {
+        return trustMargin;
+    }
+
+    /**
+     * Web 面板消费的运行期信息：三个可调参数 + 知识传播实时统计。
+     *
+     * <p>{@code known} 为已获知出口的活动 agent 数；{@code avgLearnStep} 为获知步号均值（-1 表示尚无人获知）。
+     */
+    @Override
+    public java.util.Map<String, Object> moduleInfo() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        m.put("discoverCells", discoverPathCells);
+        m.put("shareRadius", shareRadiusCells);
+        m.put("trustMargin", trustMargin);
+        m.put("known", knownCount());
+        m.put("avgLearnStep", Math.round(averageLearningStep() * 10.0) / 10.0);
+        return m;
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    private static double clamp(double v, double lo, double hi) {
+        if (Double.isNaN(v)) return lo;
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     private static int intProp(String key, int dflt) {

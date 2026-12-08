@@ -360,6 +360,132 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-16: 矩阵任务落盘 job.json，进程重启后可读回；running 恢复为 interrupted 并可续跑")
+    void compareMatrixJobSurvivesRestart() throws Exception {
+        JsonNode sub = M.readTree(text("/compareMatrix?name=m1-no-fire.json&seeds=1,2&exitFlow=false"));
+        String jobId = sub.path("jobId").asText();
+        JsonNode done = waitMatrix(jobId, 120);
+        assertEquals("done", done.path("state").asText(), done.toString());
+        assertEquals(4, done.path("rows").size());
+
+        Path jobJson = tmp.resolve("runs").resolve("_matrix").resolve(jobId).resolve("job.json");
+        assertTrue(Files.isRegularFile(jobJson), "任务必须落盘: " + jobJson);
+        JsonNode persisted = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        assertEquals("done", persisted.path("state").asText());
+        assertEquals(4, persisted.path("rows").size());
+        assertEquals("m1-no-fire.json", persisted.path("scenario").asText());
+
+        // 换一个服务实例（同一 outRoot）模拟进程重启：任务表应被扫描恢复
+        srv.stop();
+        SimHttpServer restarted = new SimHttpServer();
+        restarted.port = 0;
+        restarted.scenariosDir = TestFixtures.scenario("m1-smoke-basic.json").getParent();
+        restarted.outRoot = tmp.resolve("runs");
+        restarted.defaultConfig = TestFixtures.scenario("m1-smoke-basic.json");
+        restarted.start();
+        try {
+            String base2 = "http://127.0.0.1:" + restarted.actualPort();
+            HttpResponse<byte[]> resp = client.send(HttpRequest.newBuilder(
+                            URI.create(base2 + "/compareMatrix?jobId=" + jobId))
+                    .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            JsonNode restored = M.readTree(new String(resp.body(), StandardCharsets.UTF_8));
+            assertTrue(restored.path("ok").asBoolean(), "重启后应能读到历史任务: " + restored);
+            assertEquals("done", restored.path("state").asText());
+            assertEquals(4, restored.path("rows").size(), "逐行结果也应恢复");
+        } finally {
+            restarted.stop();
+            // 交回给 tearDown 的 srv 一个已停止实例，避免重复 stop 报错
+            srv = restarted;
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-17: 取消停在当前进度，续跑跳过已完成组合直至 total")
+    void compareMatrixCancelThenResume() throws Exception {
+        JsonNode sub = M.readTree(text("/compareMatrix?name=m1-no-fire.json&seeds=1,2,3&exitFlow=false"));
+        String jobId = sub.path("jobId").asText();
+        assertEquals(6, sub.path("total").asInt());
+
+        JsonNode cancel = M.readTree(text("/cancelMatrix?jobId=" + jobId));
+        assertTrue(cancel.path("ok").asBoolean() || "job already finished".equals(cancel.path("error").asText()),
+                cancel.toString());
+        JsonNode stopped = waitMatrix(jobId, 60);
+        assertEquals("cancelled", stopped.path("state").asText(), "应停在 cancelled: " + stopped);
+        int doneRows = stopped.path("rows").size();
+        assertTrue(doneRows < 6, "取消后不应跑满: " + doneRows);
+
+        JsonNode again = M.readTree(text("/cancelMatrix?jobId=" + jobId));
+        assertFalse(again.path("ok").asBoolean(), "已结束的任务不可重复取消");
+
+        JsonNode resume = M.readTree(text("/compareMatrix?jobId=" + jobId + "&resume=1"));
+        assertTrue(resume.path("ok").asBoolean(), resume.toString());
+        assertTrue(resume.path("resumed").asBoolean(), "resume=1 必须被识别为续跑: " + resume);
+        JsonNode finished = waitMatrix(jobId, 180);
+        assertEquals("done", finished.path("state").asText(), finished.toString());
+        assertEquals(6, finished.path("rows").size(), "续跑必须补齐且不重复");
+        assertEquals(6, finished.path("progress").asInt());
+    }
+
+    /** 轮询到终态（done/failed/cancelled/interrupted），返回最后一次响应。 */
+    private JsonNode waitMatrix(String jobId, int maxPolls) throws Exception {
+        JsonNode last = null;
+        for (int i = 0; i < maxPolls; i++) {
+            last = json("/compareMatrix?jobId=" + jobId);
+            String st = last.path("state").asText();
+            if ("done".equals(st) || "failed".equals(st) || "cancelled".equals(st) || "interrupted".equals(st)) {
+                return last;
+            }
+            Thread.sleep(250);
+        }
+        assertNotNull(last, "轮询应有响应");
+        return last;
+    }
+
+    @Test
+    @DisplayName("AC-M1-18: 协同参数在加载期生效，/components 暴露参数与知识传播统计")
+    void coordinatedParamsApplyOnLoad() throws Exception {
+        String d0 = System.getProperty("mason.coordinated.discoverCells");
+        String s0 = System.getProperty("mason.coordinated.shareRadius");
+        String t0 = System.getProperty("mason.coordinated.trustMargin");
+        try {
+            JsonNode load = M.readTree(text(
+                    "/loadScenario?name=m1-coordinated-open.json&module=coordinated"
+                            + "&coordDiscover=8&coordShare=3&coordTrust=0.25"));
+            assertTrue(load.path("ok").asBoolean(), load.toString());
+
+            JsonNode info = json("/components").path("current").path("moduleInfo");
+            assertEquals("coordinated", json("/components").path("current").path("agents").asText());
+            assertEquals(8, info.path("discoverCells").asInt(), "加载期参数必须生效: " + info);
+            assertEquals(3, info.path("shareRadius").asInt());
+            assertEquals(0.25, info.path("trustMargin").asDouble(), 1e-9);
+            assertTrue(info.has("known"), "应给出知识传播统计");
+
+            // 越界参数必须拒绝且不写半套配置
+            JsonNode bad = M.readTree(text("/loadScenario?name=m1-no-fire.json&coordDiscover=999"));
+            assertFalse(bad.path("ok").asBoolean(), bad.toString());
+            assertTrue(bad.path("error").asText().contains("coordDiscover"));
+
+            // 换回 default：无 moduleInfo（默认空表）
+            JsonNode back = M.readTree(text("/loadScenario?name=m1-no-fire.json&module=default"));
+            assertTrue(back.path("ok").asBoolean(), back.toString());
+            assertFalse(json("/components").path("current").has("moduleInfo"), "default 模块不该有 moduleInfo");
+        } finally {
+            restoreProp("mason.coordinated.discoverCells", d0);
+            restoreProp("mason.coordinated.shareRadius", s0);
+            restoreProp("mason.coordinated.trustMargin", t0);
+        }
+    }
+
+    private static void restoreProp(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {

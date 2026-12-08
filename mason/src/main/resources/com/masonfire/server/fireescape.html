@@ -826,9 +826,23 @@
                 <select id="agentModuleSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
             </label>
             <label><input type="checkbox" id="exitFlowChk"> 出口通行模型（比流量 × 门宽）</label>
+            <div style="margin-top:8px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <span style="font-size:12px; color:#aaa;">协同参数</span>
+                <label style="font-size:12px;">发现 ≤
+                    <input id="coordDiscover" type="number" min="1" max="64" value="6"
+                           style="width:52px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
+                <label style="font-size:12px;">传播半径
+                    <input id="coordShare" type="number" min="0" max="32" value="4"
+                           style="width:52px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
+                <label style="font-size:12px;">信任阈值
+                    <input id="coordTrust" type="number" min="0" max="2" step="0.05" value="0.3"
+                           style="width:62px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
+            </div>
+            <div id="moduleInfo" style="margin-top:6px; font-size:12px; color:#9cf;"></div>
             <p style="font-size:12px; color:#aaa; margin:8px 0 0;">
-                切换后点击左侧场景即按所选模块重新加载：<b>default</b> 为 V1.0 基线行为，
-                <b>coordinated</b> 为协同疏散（发现-传播-承诺）。出口通行模型默认关闭，对应 V1.0 冻结语义。
+                切换后点击左侧场景即按所选模块重新加载：<b>default</b> 为基线行为，
+                <b>coordinated</b> 为协同疏散（发现-传播-承诺），三个参数在<b>加载时</b>生效。
+                出口通行模型默认开启（V1.1 语义：比流量 × 门宽），取消勾选退回 V1.0 容量节流语义。
             </p>
             <div style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                 <select id="cmpScenarioSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
@@ -841,6 +855,8 @@
                 <input id="cmpSeeds" type="text" value="1,7,20261209"
                        style="width:160px; background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;">
                 <button id="cmpMatrixBtn">跑多种子矩阵</button>
+                <button id="cmpMatrixCancelBtn" style="display:none;">取消</button>
+                <button id="cmpMatrixResumeBtn" style="display:none;">继续</button>
                 <span id="cmpMatrixStatus" style="font-size:12px; color:#8bd;"></span>
             </div>
             <div id="cmpMatrixResult" style="margin-top:8px; font-size:12px; color:#ddd;"></div>
@@ -5616,6 +5632,11 @@
         controls.enabled = false;
         loadMapList();
         loadAgentModules();
+    // 模态窗开着时才轮询协同模块统计，避免常驻干扰
+    setInterval(() => {
+        const m = document.getElementById('mapModal');
+        if (m && m.offsetParent !== null) refreshModuleInfo();
+    }, 5000);
         initEditor();
     };
     modalClose.onclick = () => {
@@ -5693,8 +5714,27 @@
             });
             const chk = document.getElementById('exitFlowChk');
             if (chk) chk.checked = !!data.exitFlowEnabled;
+            refreshModuleInfo();
             loadCompareScenarios();
         }).catch(e => addLog('获取模块列表失败: ' + e, 'error'));
+    }
+
+    // 协同模块运行期信息：三个可调参数 + 知识传播实时统计（/components 的 current.moduleInfo）
+    function refreshModuleInfo() {
+        const box = document.getElementById('moduleInfo');
+        if (!box) return;
+        fetch('/components').then(r => r.json()).then(d => {
+            const cur = d.current || {};
+            const info = cur.moduleInfo;
+            if (!info) { box.textContent = ''; return; }
+            const parts = [];
+            if (typeof info.known === 'number') parts.push(`已知出口 ${info.known} 人`);
+            if (typeof info.avgLearnStep === 'number' && info.avgLearnStep >= 0) {
+                parts.push(`平均习得步 ${info.avgLearnStep}`);
+            }
+            parts.push(`发现≤${info.discoverCells} · 半径 ${info.shareRadius} · 阈值 ${info.trustMargin}`);
+            box.textContent = `协同模块（${cur.agents || ''}）：${parts.join(' ｜ ')}`;
+        }).catch(() => {});
     }
 
     function loadCompareScenarios() {
@@ -5772,7 +5812,9 @@
     }
 
     let matrixTimer = null;
+    let matrixJobId = null;
     function pollMatrix(jobId) {
+        matrixJobId = jobId;
         const st = document.getElementById('cmpMatrixStatus');
         if (matrixTimer) { clearInterval(matrixTimer); matrixTimer = null; }
         matrixTimer = setInterval(() => {
@@ -5782,11 +5824,46 @@
                 }
                 st.textContent = `${resp.state} ${resp.progress}/${resp.total}`;
                 renderMatrix(resp);
-                if (resp.state === 'done' || resp.state === 'failed') {
+                // done/failed/cancelled/interrupted 都是终态；interrupted 来自进程重启后的恢复
+                const finished = ['done', 'failed', 'cancelled', 'interrupted'].indexOf(resp.state) >= 0;
+                if (finished) {
                     clearInterval(matrixTimer); matrixTimer = null;
+                    matrixButtons(resp.state);
                 }
             }).catch(e => { st.textContent = '轮询失败'; clearInterval(matrixTimer); matrixTimer = null; });
         }, 1200);
+    }
+
+    // 只有运行中给「取消」；被取消/中断的给「继续」（续跑跳过已完成组合）
+    function matrixButtons(state) {
+        const cancelBtn = document.getElementById('cmpMatrixCancelBtn');
+        const resumeBtn = document.getElementById('cmpMatrixResumeBtn');
+        if (!cancelBtn || !resumeBtn) return;
+        const running = state === 'running' || state === '提交中';
+        cancelBtn.style.display = running ? '' : 'none';
+        resumeBtn.style.display = (state === 'cancelled' || state === 'interrupted') ? '' : 'none';
+    }
+
+    function cancelMatrix() {
+        if (!matrixJobId) return;
+        const st = document.getElementById('cmpMatrixStatus');
+        fetch(`/cancelMatrix?jobId=${encodeURIComponent(matrixJobId)}`, { method: 'POST' })
+            .then(r => r.json()).then(resp => {
+                st.textContent = resp.ok ? '已请求取消（当前这一局跑完即停）' : (resp.error || '取消失败');
+                if (resp.ok) pollMatrix(matrixJobId);
+            }).catch(e => { st.textContent = '取消失败'; addLog('取消失败: ' + e, 'error'); });
+    }
+
+    function resumeMatrix() {
+        if (!matrixJobId) return;
+        const st = document.getElementById('cmpMatrixStatus');
+        fetch(`/compareMatrix?jobId=${encodeURIComponent(matrixJobId)}&resume=1`, { method: 'POST' })
+            .then(r => r.json()).then(resp => {
+                if (!resp.ok) { st.textContent = resp.error || '续跑失败'; return; }
+                st.textContent = '续跑中…';
+                matrixButtons('running');
+                pollMatrix(matrixJobId);
+            }).catch(e => { st.textContent = '续跑失败'; addLog('续跑失败: ' + e, 'error'); });
     }
 
     function runMatrix() {
@@ -5801,6 +5878,7 @@
         fetch(url, { method: 'POST' }).then(r => r.json()).then(resp => {
             if (!resp.ok) { st.textContent = '提交失败'; renderMatrix(resp); return; }
             st.textContent = `已提交 ${resp.jobId}`;
+            matrixButtons('running');
             pollMatrix(resp.jobId);
         }).catch(e => { st.textContent = '提交失败'; addLog('矩阵提交失败: ' + e, 'error'); });
     }
@@ -5826,6 +5904,14 @@
         let q = '';
         if (sel && sel.value) q += `&module=${encodeURIComponent(sel.value)}`;
         q += `&exitFlow=${chk && chk.checked ? 'true' : 'false'}`;
+        if (sel && sel.value === 'coordinated') {
+            const d = document.getElementById('coordDiscover');
+            const sr = document.getElementById('coordShare');
+            const t = document.getElementById('coordTrust');
+            if (d && d.value) q += `&coordDiscover=${encodeURIComponent(d.value)}`;
+            if (sr && sr.value) q += `&coordShare=${encodeURIComponent(sr.value)}`;
+            if (t && t.value) q += `&coordTrust=${encodeURIComponent(t.value)}`;
+        }
         return q;
     }
 
@@ -5907,6 +5993,10 @@
     if (cmpBtn) cmpBtn.onclick = runCompare;
     const matrixBtn = document.getElementById('cmpMatrixBtn');
     if (matrixBtn) matrixBtn.onclick = runMatrix;
+    const matrixCancelBtn = document.getElementById('cmpMatrixCancelBtn');
+    if (matrixCancelBtn) matrixCancelBtn.onclick = cancelMatrix;
+    const matrixResumeBtn = document.getElementById('cmpMatrixResumeBtn');
+    if (matrixResumeBtn) matrixResumeBtn.onclick = resumeMatrix;
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];

@@ -209,6 +209,7 @@ public final class SimHttpServer {
         if (defaultConfig != null) {
             controller.load(defaultConfig, outRoot, false);
         }
+        restoreJobs();
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/state", cors(new StateHandler()));
@@ -226,6 +227,7 @@ public final class SimHttpServer {
         server.createContext("/modules", cors(new ModulesHandler()));
         server.createContext("/compare", cors(new CompareHandler()));
         server.createContext("/compareMatrix", cors(new CompareMatrixHandler()));
+        server.createContext("/cancelMatrix", cors(new CancelMatrixHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -940,6 +942,12 @@ public final class SimHttpServer {
                     try {
                         String module = queryParam(q, "module");
                         String flow = queryParam(q, "exitFlow");
+                        String coordErr = applyCoordinatedParams(q);
+                        if (coordErr != null) {
+                            resp.put("ok", false).put("error", coordErr);
+                            sendJson(ex, resp);
+                            return;
+                        }
                         if (flow != null && !flow.isEmpty()) {
                             System.setProperty("mason.exitflow.enabled", flow);
                         }
@@ -993,9 +1001,15 @@ public final class SimHttpServer {
                 return;
             }
             try {
-                // 对照实验：可选换模块 + 可选打开出口通行模型（默认沿用当前设置）
+                // 对照实验：可选换模块 + 可选打开出口通行模型（默认沿用当前设置）+ 可选协同参数
                 String module = queryParam(q, "module");
                 String flow = queryParam(q, "exitFlow");
+                String coordErr = applyCoordinatedParams(q);
+                if (coordErr != null) {
+                    System.err.println("loadMap: " + coordErr);
+                    sendOk(ex);
+                    return;
+                }
                 if (flow != null && !flow.isEmpty()) {
                     System.setProperty("mason.exitflow.enabled", flow);
                 }
@@ -1023,18 +1037,33 @@ public final class SimHttpServer {
      * 多种子矩阵对比（异步）：一次提交「场景 × 模块 × 种子」的批量实验，前端轮询进度与结果。
      *
      * <p>{@code POST /compareMatrix?name=&seeds=1,7,20261209&exitFlow=true} 返回 {@code jobId}；
-     * {@code GET /compareMatrix?jobId=...} 返回 {@code state/running|done|failed}、{@code progress/total}、
-     * 逐行 {@code rows} 与按模块聚合的 {@code summary}。任务在单线程池串行执行，避免并发压满 CPU。
+     * {@code GET /compareMatrix?jobId=...} 返回 {@code state}（{@code running|done|failed|cancelled|interrupted}）、
+     * {@code progress/total}、逐行 {@code rows} 与按模块聚合的 {@code summary}。
+     * 任务在单线程池串行执行，避免并发压满 CPU。
+     *
+     * <p><b>持久化</b>：每次状态变化与每跑完一行都写 {@code <outRoot>/_matrix/<jobId>/job.json}；
+     * 进程重启时扫描该目录恢复任务，原为 {@code running} 的标记为 {@code interrupted}（不自动续跑，
+     * 避免重启后静默压满机器），可用 {@code POST /compareMatrix?jobId=...&resume=1} 显式续跑，
+     * 续跑跳过 {@code rows} 里已完成的「模块 × 种子」组合。
      */
     static final class CompareJob {
         final String id;
         final String scenario;
         final boolean exitFlow;
         final List<Long> seeds;
+        final int total;
+        final long createdAt = System.currentTimeMillis();
+        volatile long updatedAt = createdAt;
         volatile String state = "running";
         volatile int progress;
-        volatile int total;
         volatile String error;
+        /** 取消请求：worker 在每个组合开始前检查，命中即停在当前进度。 */
+        volatile boolean cancelRequested;
+        /**
+         * 运行代次：取消/续跑都会自增，旧 worker 在下一个检查点发现代次不符即静默退出，
+         * 避免「续跑已提交、旧 worker 还在继续跑」的重复执行。
+         */
+        volatile int runEpoch;
         final ArrayNode rows;
         final ObjectNode summary;
 
@@ -1046,6 +1075,17 @@ public final class SimHttpServer {
             this.rows = rows;
             this.summary = summary;
             this.total = seeds.size() * 2;
+        }
+
+        /** 已完成组合的键集合（{@code module|seed}），用于续跑去重。 */
+        java.util.Set<String> doneKeys() {
+            java.util.Set<String> done = new java.util.HashSet<String>();
+            synchronized (this) {
+                for (com.fasterxml.jackson.databind.JsonNode r : rows) {
+                    done.add(r.path("module").asText() + "|" + r.path("seed").asText());
+                }
+            }
+            return done;
         }
     }
 
@@ -1059,20 +1099,48 @@ public final class SimHttpServer {
                 CompareJob job = jobs.get(jobId);
                 if (job == null) {
                     resp.put("ok", false).put("error", "job not found: " + jobId);
-                } else {
-                    resp.put("ok", true);
-                    resp.put("jobId", job.id);
-                    resp.put("scenario", job.scenario);
-                    resp.put("exitFlow", job.exitFlow);
-                    resp.put("state", job.state);
-                    resp.put("progress", job.progress);
-                    resp.put("total", job.total);
-                    if (job.error != null) {
-                        resp.put("error", job.error);
-                    }
-                    resp.set("rows", job.rows);
-                    resp.set("summary", job.summary);
+                    sendJson(ex, resp);
+                    return;
                 }
+                // 注意 Boolean.parseBoolean("1") 为 false：前端与脚本习惯写 resume=1，两种都要认
+                String resumeFlag = String.valueOf(queryParam(q, "resume"));
+                boolean resume = "1".equals(resumeFlag) || Boolean.parseBoolean(resumeFlag);
+                if (resume) {
+                    if (!"interrupted".equals(job.state) && !"cancelled".equals(job.state)
+                            && !"failed".equals(job.state)) {
+                        resp.put("ok", false).put("error", "job not resumable: state=" + job.state);
+                        sendJson(ex, resp);
+                        return;
+                    }
+                    Path src = scenariosDir.resolve(job.scenario);
+                    if (!Files.exists(src)) {
+                        resp.put("ok", false).put("error", "scenario not found: " + job.scenario);
+                        sendJson(ex, resp);
+                        return;
+                    }
+                    job.cancelRequested = false;
+                    job.runEpoch++;
+                    job.error = null;
+                    job.state = "running";
+                    persistJob(job);
+                    final Path fSrc = src;
+                    matrixPool.submit(() -> runMatrix(job, fSrc));
+                    resp.put("ok", true).put("resumed", true).put("jobId", job.id).put("total", job.total);
+                    sendJson(ex, resp);
+                    return;
+                }
+                resp.put("ok", true);
+                resp.put("jobId", job.id);
+                resp.put("scenario", job.scenario);
+                resp.put("exitFlow", job.exitFlow);
+                resp.put("state", job.state);
+                resp.put("progress", job.progress);
+                resp.put("total", job.total);
+                if (job.error != null) {
+                    resp.put("error", job.error);
+                }
+                resp.set("rows", job.rows);
+                resp.set("summary", job.summary);
                 sendJson(ex, resp);
                 return;
             }
@@ -1113,6 +1181,7 @@ public final class SimHttpServer {
             CompareJob job = new CompareJob(id, src.getFileName().toString(), exitFlow, seeds,
                     mapper.createArrayNode(), mapper.createObjectNode());
             jobs.put(id, job);
+            persistJob(job);
             final Path fSrc = src;
             matrixPool.submit(() -> runMatrix(job, fSrc));
             resp.put("ok", true).put("jobId", id).put("total", job.total);
@@ -1120,31 +1189,170 @@ public final class SimHttpServer {
         }
     }
 
-    /** 顺序跑完 job 的全部组合，边跑边填 rows/summary，最后置 state。 */
+    /**
+     * {@code POST|GET /cancelMatrix?jobId=...}：请求取消。
+     *
+     * <p>worker 在每个「模块 × 种子」组合开始前检查标志，因此排队中的任务立即停在 0 进度，
+     * 正在跑的组合会跑完当前这一局（单局 1~2 s）再停；已结束的任务返回 {@code ok:false} 并带当前 state。
+     */
+    final class CancelMatrixHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String jobId = queryParam(q, "jobId");
+            ObjectNode resp = mapper.createObjectNode();
+            CompareJob job = (jobId == null || jobId.isEmpty()) ? null : jobs.get(jobId);
+            if (job == null) {
+                resp.put("ok", false).put("error", "job not found: " + jobId);
+                sendJson(ex, resp);
+                return;
+            }
+            if ("done".equals(job.state) || "failed".equals(job.state) || "cancelled".equals(job.state)) {
+                resp.put("ok", false).put("error", "job already finished").put("state", job.state)
+                        .put("jobId", job.id);
+                sendJson(ex, resp);
+                return;
+            }
+            job.cancelRequested = true;
+            job.runEpoch++;
+            job.state = "cancelled";
+            persistJob(job);
+            resp.put("ok", true).put("jobId", job.id).put("state", job.state)
+                    .put("progress", job.progress).put("total", job.total);
+            sendJson(ex, resp);
+        }
+    }
+
+    /** 把任务状态与逐行结果落盘；失败不影响跑数（持久化是旁路）。 */
+    private void persistJob(CompareJob job) {
+        try {
+            Path dir = outRoot.resolve("_matrix").resolve(job.id);
+            Files.createDirectories(dir);
+            ObjectNode o = mapper.createObjectNode();
+            o.put("jobId", job.id);
+            o.put("scenario", job.scenario);
+            o.put("exitFlow", job.exitFlow);
+            ArrayNode ss = o.putArray("seeds");
+            for (Long s : job.seeds) {
+                ss.add(s);
+            }
+            o.put("state", job.state);
+            o.put("progress", job.progress);
+            o.put("total", job.total);
+            o.put("createdAt", job.createdAt);
+            job.updatedAt = System.currentTimeMillis();
+            o.put("updatedAt", job.updatedAt);
+            if (job.error != null) {
+                o.put("error", job.error);
+            }
+            synchronized (job) {
+                o.set("rows", job.rows.deepCopy());
+                o.set("summary", job.summary.deepCopy());
+            }
+            mapper.writerWithDefaultPrettyPrinter().writeValue(dir.resolve("job.json").toFile(), o);
+        } catch (Exception ignored) {
+            // 落盘失败只影响重启恢复能力，不中断仿真
+        }
+    }
+
+    /**
+     * 启动时扫描 {@code <outRoot>/_matrix/*}{@code /job.json} 恢复任务表。
+     *
+     * <p>原 state 为 {@code running} 的任务标记为 {@code interrupted}：进程已经没了，续跑得由人显式发起。
+     */
+    private void restoreJobs() {
+        Path dir = outRoot.resolve("_matrix");
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        int restored = 0;
+        try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+            for (Path d : (Iterable<Path>) s.sorted()::iterator) {
+                Path jf = d.resolve("job.json");
+                if (!Files.isRegularFile(jf)) {
+                    continue;
+                }
+                try {
+                    com.fasterxml.jackson.databind.JsonNode o =
+                            mapper.readTree(Files.readString(jf, StandardCharsets.UTF_8));
+                    List<Long> seeds = new ArrayList<Long>();
+                    for (com.fasterxml.jackson.databind.JsonNode n : o.path("seeds")) {
+                        seeds.add(n.asLong());
+                    }
+                    if (seeds.isEmpty()) {
+                        continue;
+                    }
+                    ArrayNode rows = o.has("rows") && o.get("rows").isArray()
+                            ? (ArrayNode) o.get("rows").deepCopy() : mapper.createArrayNode();
+                    ObjectNode summary = o.has("summary") && o.get("summary").isObject()
+                            ? (ObjectNode) o.get("summary").deepCopy() : mapper.createObjectNode();
+                    String id = o.path("jobId").asText(d.getFileName().toString());
+                    CompareJob job = new CompareJob(id, o.path("scenario").asText(), o.path("exitFlow").asBoolean(true),
+                            seeds, rows, summary);
+                    job.state = o.path("state").asText("interrupted");
+                    job.progress = o.path("progress").asInt(rows.size());
+                    if (o.hasNonNull("error")) {
+                        job.error = o.path("error").asText();
+                    }
+                    jobs.put(job.id, job);
+                    if ("running".equals(job.state)) {
+                        job.state = "interrupted";
+                        persistJob(job);
+                    }
+                    restored++;
+                } catch (Exception ignored) {
+                    // 单份损坏不影响其它任务
+                }
+            }
+        } catch (IOException ignored) {
+            return;
+        }
+        if (restored > 0) {
+            System.out.println("[matrix] 已恢复 " + restored + " 个历史任务（running → interrupted，可显式 resume）");
+        }
+    }
+
+    /**
+     * 顺序跑完 job 的剩余组合（跳过 rows 里已完成的），边跑边填 rows/summary，最后置 state。
+     *
+     * <p>每个组合开始前检查 {@link CompareJob#cancelRequested}，命中即停；每行跑完落盘一次。
+     */
     private void runMatrix(CompareJob job, Path src) {
+        final int myEpoch = ++job.runEpoch;
         String prevFlow = System.getProperty("mason.exitflow.enabled");
         try {
             System.setProperty("mason.exitflow.enabled", Boolean.toString(job.exitFlow));
             Path runRoot = outRoot.resolve("_matrix").resolve(job.id);
             Files.createDirectories(runRoot);
+            java.util.Set<String> done = job.doneKeys();
             for (String module : new String[]{"default", "coordinated"}) {
                 for (Long seed : job.seeds) {
-                    if ("failed".equals(job.state)) {
+                    if (job.runEpoch != myEpoch) {
+                        return;      // 已被取消/续跑接管，静默退出
+                    }
+                    if (job.cancelRequested) {
+                        job.state = "cancelled";
                         return;
+                    }
+                    if (done.contains(module + "|" + seed)) {
+                        continue;
                     }
                     ObjectNode row = runModuleVariant(src, module, String.valueOf(seed), runRoot);
                     synchronized (job) {
                         job.rows.add(row);
                         job.progress = job.rows.size();
                     }
+                    persistJob(job);
                 }
             }
             buildMatrixSummary(job);
-            job.state = "done";
+            // 取消恰好落在最后一局之后：进度已满就按完成算，别报 cancelled 误导
+            job.state = (job.cancelRequested && job.progress < job.total) ? "cancelled" : "done";
         } catch (Exception e) {
             job.error = String.valueOf(e.getMessage());
             job.state = "failed";
         } finally {
+            persistJob(job);
             if (prevFlow == null) {
                 System.clearProperty("mason.exitflow.enabled");
             } else {
@@ -1328,7 +1536,51 @@ public final class SimHttpServer {
     }
 
     /**
-     * 把场景复制成一份变体配置：只在 {@code agents.moduleId/moduleVersion} 上做替换，     * 其余字段逐字保留，用于「同一场景、不同模块」的对照实验。
+     * 「应用参数并重载」用的协同模块参数：{@code coordDiscover|coordShare|coordTrust}。
+     *
+     * <p>写成系统属性，由 {@code CoordinatedAgentModule#init} 在加载期读取——所以改完必须重新 load
+     * 才生效，这正好符合「应用并重载」这个动作语义。非法值直接返回错误串，不写半套参数。
+     *
+     * @return null 表示参数合法（或未提供）；非 null 为给前端的错误说明
+     */
+    private String applyCoordinatedParams(String q) {
+        String d = queryParam(q, "coordDiscover");
+        String s = queryParam(q, "coordShare");
+        String t = queryParam(q, "coordTrust");
+        if ((d == null || d.isEmpty()) && (s == null || s.isEmpty()) && (t == null || t.isEmpty())) {
+            return null;
+        }
+        try {
+            if (d != null && !d.isEmpty()) {
+                int v = Integer.parseInt(d.trim());
+                if (v < 1 || v > 64) {
+                    return "coordDiscover 超出范围 1..64";
+                }
+                System.setProperty("mason.coordinated.discoverCells", String.valueOf(v));
+            }
+            if (s != null && !s.isEmpty()) {
+                int v = Integer.parseInt(s.trim());
+                if (v < 0 || v > 32) {
+                    return "coordShare 超出范围 0..32";
+                }
+                System.setProperty("mason.coordinated.shareRadius", String.valueOf(v));
+            }
+            if (t != null && !t.isEmpty()) {
+                double v = Double.parseDouble(t.trim());
+                if (!(v >= 0.0 && v <= 2.0)) {
+                    return "coordTrust 超出范围 0..2";
+                }
+                System.setProperty("mason.coordinated.trustMargin", String.valueOf(v));
+            }
+        } catch (NumberFormatException e) {
+            return "协同参数必须是数字";
+        }
+        return null;
+    }
+
+    /**
+     * 把场景复制成一份变体配置：只在 {@code agents.moduleId/moduleVersion} 上做替换，
+     * 其余字段逐字保留，用于「同一场景、不同模块」的对照实验。
      *
      * @param scenario 源场景
      * @param moduleId 目标模块 id；空表示不改
@@ -1363,6 +1615,11 @@ public final class SimHttpServer {
             if (controller.ctx != null) {
                 current.put("agents", controller.ctx.agentModule.id());
                 current.put("agentsVersion", controller.ctx.agentModule.version());
+                // V1.1：模块自述（协同模块给三个可调参数 + 知识传播统计；其它模块为空表）
+                java.util.Map<String, Object> info = controller.ctx.agentModule.moduleInfo();
+                if (info != null && !info.isEmpty()) {
+                    current.set("moduleInfo", mapper.valueToTree(info));
+                }
                 current.put("fire", controller.ctx.fire.id());
                 current.put("fireVersion", controller.ctx.fire.version());
                 current.put("smoke", controller.ctx.smoke.id());
