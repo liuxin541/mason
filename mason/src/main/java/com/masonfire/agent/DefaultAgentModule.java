@@ -195,6 +195,7 @@ public class DefaultAgentModule implements AgentModule {
         rescue.step(ctx, step, time, fieldSet);
 
         assignExits();
+        afterExitAssignment(step);
 
         mover.resolve(smoke, smokeAvoidThreshold, step, dt);
 
@@ -251,7 +252,13 @@ public class DefaultAgentModule implements AgentModule {
             int herdExit = herding.decide(i);
             records.chosenExit[i] = (short) herdExit;
 
-            int chosen = exitChooser.choose(fieldSet, cell);
+            int chosen;
+            int pref = preferredExitFor(i, cell);
+            if (pref >= 0) {
+                chosen = exitChooser.choose(fieldSet, cell, pref, preferenceMargin());
+            } else {
+                chosen = exitChooser.choose(fieldSet, cell);
+            }
             if (chosen >= 0) {
                 records.chosenExit[i] = (short) chosen;
                 int d = fieldSet.field(chosen).directionAt(cell);
@@ -261,11 +268,57 @@ public class DefaultAgentModule implements AgentModule {
         }
     }
 
+    /**
+     * 出口偏好扩展点：默认无偏好（返回 -1），此时出口选择与历史行为逐位一致。
+     *
+     * <p>子类可覆盖以注入集体信息（如社会传播得到的已知出口）；偏好出口只有在评分不高于
+     * 「最优评分 + {@link #preferenceMargin()}」时才被采纳，否则自动退回 F/S/C 最优，
+     * 避免盲目从众把智能体引向更危险的出口。
+     *
+     * @param agent 智能体序号
+     * @param cell  当前所在 cell 索引
+     * @return 偏好出口序号；负值表示无偏好
+     */
+    protected int preferredExitFor(int agent, int cell) {
+        return -1;
+    }
+
+    /** 偏好出口的容忍阈值（评分单位，0 表示只有不劣于最优才采纳）；默认 0。 */
+    protected double preferenceMargin() {
+        return 0.0;
+    }
+
     /** §9 reroute_count：首次赋值不计，之后每次出口变化计 1 次。 */
     private void countReroute(int agent, short before) {
         if (before >= 0 && before != records.chosenExit[agent]) {
             records.rerouteCount[agent]++;
         }
+    }
+
+    /**
+     * 子类扩展点：本步出口分配完成后调用（默认空实现）。
+     *
+     * <p>协同 / 引导类模块可在此基于 {@link #records()}、{@link #flowFields()} 与
+     * {@link #gridView()} 覆写出口选择；default 模块不覆写，行为与 V1.0 完全一致
+     * （不产生任何额外状态、不影响输出，因此 digest 不变）。
+     */
+    protected void afterExitAssignment(int step) {
+        // 默认模块无协同行为
+    }
+
+    /** 子类可见的流场集（协同类模块做一致评分比较用）。 */
+    protected FlowFieldSet flowFields() {
+        return fieldSet;
+    }
+
+    /** 子类可见的网格。 */
+    protected Grid2D gridView() {
+        return grid;
+    }
+
+    /** 子类可见的出口评分器（协同类模块做「偏好 + 容忍阈值」重选）。 */
+    protected ExitChooser chooser() {
+        return exitChooser;
     }
 
     @Override

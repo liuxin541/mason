@@ -38,6 +38,21 @@ public final class ExitChooser {
     }
 
     public int choose(FlowFieldSet set, int cellIdx) {
+        return choose(set, cellIdx, -1, 0.0);
+    }
+
+    /**
+     * 带「偏好出口」的选择，供协同类模块注入集体信息（社会传播得到的出口）。
+     *
+     * <p>语义：先按 F/S/C 求出最优出口与最优评分；若 {@code preferredExit} 可用（可达且剂量有限）
+     * 且其评分不高于「最优评分 + {@code margin}」，则采纳偏好出口；否则退回最优出口。
+     * 评分公式、ε 判等与 tie-break 规则与 {@link #choose(FlowFieldSet, int)} 完全一致，
+     * 因此 {@code preferredExit < 0} 时两者行为相同。
+     *
+     * @param preferredExit 偏好出口序号；负值或越界表示无偏好
+     * @param margin        容忍阈值（评分单位，0 表示只有不劣于最优才采纳）
+     */
+    public int choose(FlowFieldSet set, int cellIdx, int preferredExit, double margin) {
         int e = set.exitCount();
         if (e == 0) return -1;
 
@@ -51,6 +66,7 @@ public final class ExitChooser {
 
         int bestIdx = -1;
         double bestCost = Double.POSITIVE_INFINITY;
+        double prefCost = Double.NaN;
 
         for (int i = 0; i < e; i++) {
             FlowField ff = set.field(i);
@@ -63,6 +79,9 @@ public final class ExitChooser {
             double s = Math.min(1.0, (rawDose * dtCell) / Math.max(1e-9, incapacitationDose));
             double c = (crowd != null) ? crowd.pathCrowdAt(i, cellIdx) : 0.0;
             double cost = alpha * f + beta * s + gamma * c;
+            if (i == preferredExit) {
+                prefCost = cost;
+            }
 
             if (bestIdx < 0 || cost < bestCost - epsilon) {
                 bestCost = cost;
@@ -71,6 +90,10 @@ public final class ExitChooser {
                 bestCost = cost;
                 bestIdx = i;
             }
+        }
+
+        if (preferredExit >= 0 && !Double.isNaN(prefCost) && prefCost <= bestCost + margin) {
+            return preferredExit;
         }
         return bestIdx;
     }
