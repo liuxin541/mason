@@ -2,6 +2,9 @@ package com.masonfire.config;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.masonfire.bim.BimException;
+import com.masonfire.bim.GeometryImporter;
+import com.masonfire.bim.PlanExtractor;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion;
@@ -12,6 +15,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -107,11 +111,16 @@ public final class ConfigLoader {
         } catch (IOException e) {
             throw new ConfigException("CFG-002", "$.config", "config file unreadable: " + e.getMessage());
         }
-        return load(bytes, configPath.toString());
+        return load(bytes, configPath.toString(), configPath.toAbsolutePath().getParent());
     }
 
-    /** 供测试与嵌入式调用：直接传 JSON 字节。 */
+    /** 供测试与嵌入式调用：直接传 JSON 字节（baseDir 为空时按当前工作目录解析 BIM 路径）。 */
     public ScenarioConfig load(byte[] bytes, String sourceName) throws ConfigException {
+        return load(bytes, sourceName, null);
+    }
+
+    /** 带 BIM 路径基准目录的加载入口（测试 / 嵌入式调用；baseDir 为空时回退当前工作目录）。 */
+    public ScenarioConfig load(byte[] bytes, String sourceName, Path baseDir) throws ConfigException {
         final JsonNode root;
         try {
             root = mapper.readTree(bytes);
@@ -160,12 +169,144 @@ public final class ConfigLoader {
         }
         cfg.normalize();
         cfg.configHash = ConfigHasher.hashNode(root);
-        cfg.inputHash = ConfigHasher.sha256(ConfigHasher.canonicalize(root) + "|geometry-v1-inline");
         cfg.sourceName = sourceName;
+
+        if ("ifc-subset-v1".equals(cfg.building.bimFormat)) {
+            loadBimBranch(cfg, baseDir);
+        } else {
+            cfg.inputHash = ConfigHasher.sha256(ConfigHasher.canonicalize(root) + "|geometry-v1-inline");
+        }
 
         // 5) 跨字段语义校验（Schema 表达不了的部分）
         validateSemantics(cfg);
         return cfg;
+    }
+
+    /**
+     * 阶段 B / B3：ifc-subset-v1 分支。
+     *
+     * <p>顺序：必填 bimPath（CFG-001）→ 路径解析（SEC-001）→ 文件字节 SHA-256（AC-01-04）
+     * → 语义映射（BIM-001/002）→ 目标楼层 2D 提取（BIM-003）→ 推导网格尺寸回写
+     * → 导出出口候选并入 cfg.exits（配置显式项优先）。
+     * 推导出的 nx/ny 会让后续既有的 cell 越界校验照常生效。
+     */
+    private void loadBimBranch(ScenarioConfig cfg, Path baseDir) throws ConfigException {
+        String raw = cfg.building.bimPath;
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new ConfigException("CFG-001", "$.building.bimPath",
+                    "bimPath is required when bimFormat=ifc-subset-v1");
+        }
+        Path file = resolveBimPath(raw.trim(), baseDir);
+        cfg.bimFile = file;
+        try {
+            byte[] bytes = Files.readAllBytes(file);
+            cfg.inputHash = GeometryImporter.sha256(bytes);
+            cfg.geometry = GeometryImporter.importIfc(file);
+        } catch (BimException e) {
+            throw new ConfigException(e.code(), "$.building.bimPath",
+                    mask(file) + ": " + e.getMessage());
+        } catch (IOException e) {
+            throw new ConfigException("CFG-002", "$.building.bimPath",
+                    "BIM file unreadable: " + mask(file) + ": " + e.getMessage());
+        }
+
+        String storeySel = cfg.building.storey == null ? null : String.valueOf(cfg.building.storey);
+        if (cfg.geometry.storey(storeySel) == null) {
+            throw new ConfigException("CFG-001", "$.building.storey",
+                    "unknown storey '" + storeySel + "'; available: " + cfg.geometry.storeys());
+        }
+        int[] gm = cfg.building.gridMax == null ? new int[]{500, 500} : cfg.building.gridMax;
+        double ox = cfg.building.origin == null || cfg.building.origin.length < 2
+                ? 0.0 : cfg.building.origin[0];
+        double oy = cfg.building.origin == null || cfg.building.origin.length < 2
+                ? 0.0 : cfg.building.origin[1];
+        PlanExtractor.Options opt = new PlanExtractor.Options(
+                storeySel, cfg.grid.cellSizeM, gm[0], gm[1], ox, oy,
+                cfg.simulation.maxExits);
+        try {
+            cfg.bimPlan = PlanExtractor.extract(cfg.geometry, opt);
+        } catch (BimException e) {
+            throw new ConfigException(e.code(), "$.building.bimPath",
+                    mask(file) + ": " + e.getMessage());
+        }
+        for (String w : cfg.bimPlan.warnings) {
+            warnings.add("BIM: " + w);
+        }
+        cfg.grid.nx = cfg.bimPlan.grid.nx();
+        cfg.grid.ny = cfg.bimPlan.grid.ny();
+
+        // 配置显式给出的 exitId 优先；其余用几何导出补足，且不超过 simulation.maxExits。
+        java.util.Set<String> configured = new java.util.HashSet<String>();
+        for (ScenarioConfig.Exit e : cfg.exits) {
+            if (e.exitId != null) {
+                configured.add(e.exitId);
+            }
+        }
+        int room = cfg.simulation.maxExits - cfg.exits.size();
+        for (java.util.Map.Entry<String, List<int[]>> en : cfg.bimPlan.exitCells.entrySet()) {
+            if (room <= 0) {
+                warnings.add("BIM: derived exit candidates truncated by simulation.maxExits="
+                        + cfg.simulation.maxExits);
+                break;
+            }
+            if (configured.contains(en.getKey())) {
+                continue;
+            }
+            ScenarioConfig.Exit e = new ScenarioConfig.Exit();
+            e.exitId = en.getKey();
+            e.width = 1.0;
+            e.enabled = true;
+            e.cells = new java.util.ArrayList<int[]>(en.getValue());
+            cfg.exits.add(e);
+            room--;
+        }
+    }
+
+    /**
+     * BIM 相对路径解析：拒绝绝对路径 / {@code ..}（SEC-001），
+     * 依次在场景文件目录及其祖先、当前工作目录及其祖先中查找。
+     */
+    private static Path resolveBimPath(String raw, Path baseDir) throws ConfigException {
+        String p = raw.replace('\\', '/');
+        if (p.startsWith("/") || p.matches("^[A-Za-z]:/.*") || p.contains("..")) {
+            throw new ConfigException("SEC-001", "$.building.bimPath",
+                    "absolute or traversing BIM path is rejected: " + mask(Paths.get(raw)));
+        }
+        List<Path> bases = new ArrayList<Path>();
+        addAncestors(baseDir, bases);
+        addAncestors(Paths.get(".").toAbsolutePath().normalize(), bases);
+        java.util.LinkedHashSet<Path> seen = new java.util.LinkedHashSet<Path>();
+        for (Path base : bases) {
+            Path candidate = base.resolve(p).normalize().toAbsolutePath();
+            if (!seen.add(candidate)) {
+                continue;
+            }
+            if (Files.isRegularFile(candidate) && Files.isReadable(candidate)) {
+                return candidate;
+            }
+        }
+        throw new ConfigException("CFG-002", "$.building.bimPath",
+                "BIM file not found in workspace: " + mask(Paths.get(raw)));
+    }
+
+    private static void addAncestors(Path start, List<Path> out) {
+        Path cur = start;
+        for (int i = 0; i <= 4 && cur != null; i++) {
+            out.add(cur);
+            cur = cur.getParent();
+        }
+    }
+
+    /** §7.6 日志脱敏：只保留最后一级目录 + 文件名。 */
+    private static String mask(Path p) {
+        if (p == null) {
+            return "(none)";
+        }
+        Path name = p.getFileName();
+        Path parent = p.getParent();
+        String dir = parent == null || parent.getFileName() == null
+                ? "" : parent.getFileName().toString() + "/";
+        return dir + (name == null ? p.toString() : name.toString());
     }
 
     private void checkSchemaVersion(String version) throws ConfigException {
@@ -204,9 +345,11 @@ public final class ConfigLoader {
             throw new ConfigException("CFG-001", "$.building.bimFormat", "unsupported bimFormat");
         }
 
-        // M1 的 json-geometry-v1 内联矩形网格必须显式给出 nx/ny
+        // json-geometry-v1 内联矩形网格必须显式给出 nx/ny；ifc-subset-v1 已由 BIM 推导回填。
+        boolean isBim = "ifc-subset-v1".equals(cfg.building.bimFormat);
         if (cfg.grid.nx == null || cfg.grid.ny == null) {
-            throw new ConfigException("CFG-001", "$.grid.nx", "M1 json-geometry-v1 requires grid.nx / grid.ny");
+            throw new ConfigException("CFG-001", "$.grid.nx",
+                    isBim ? "BIM 2D extraction did not produce a grid" : "grid.nx / grid.ny are required");
         }
         if (cfg.grid.nx < 1 || cfg.grid.nx > 500 || cfg.grid.ny < 1 || cfg.grid.ny > 500) {
             throw cfg008("$.grid", "grid.nx/ny must be within 1..500");
@@ -222,8 +365,17 @@ public final class ConfigLoader {
             throw cfg008("$.fire.fireBlockThreshold", "fireBlockThreshold must be in (0,1]");
         }
 
-        if (!"simplified-v1".equals(cfg.smoke.model) && !"none".equals(cfg.smoke.model)) {
-            throw new ConfigException("CFG-001", "$.smoke.model", "unsupported smoke model: " + cfg.smoke.model);
+        // 构件化（V1.1）：火焰/烟气 model 由注册表判定，不再硬编码白名单。
+        // 本层属 Schema/参数校验，未知 id 沿用 CFG-001；运行期装配（FireModelRegistry.load）抛 MOD-001。
+        String fireModelId = (cfg.fire.modelId == null || cfg.fire.modelId.isEmpty())
+                ? com.masonfire.fire.FireModelRegistry.DEFAULT_ID : cfg.fire.modelId;
+        if (!com.masonfire.fire.FireModelRegistry.isKnown(fireModelId)) {
+            throw new ConfigException("CFG-001", "$.fire.modelId", "unsupported fire model: " + fireModelId);
+        }
+        String smokeModelId = (cfg.smoke.model == null || cfg.smoke.model.isEmpty())
+                ? com.masonfire.fire.SmokeModelRegistry.DEFAULT_ID : cfg.smoke.model;
+        if (!com.masonfire.fire.SmokeModelRegistry.isKnown(smokeModelId)) {
+            throw new ConfigException("CFG-001", "$.smoke.model", "unsupported smoke model: " + smokeModelId);
         }
         if (cfg.smoke.diffusionCoeff <= 0 || cfg.smoke.decayRate < 0
                 || cfg.smoke.smokeYield < 0 || cfg.smoke.maxConcentration <= 0) {
@@ -234,7 +386,7 @@ public final class ConfigLoader {
         }
         // FR-04 稳定性：dt <= 1/(4D + lambda)
         double dtBound = 1.0 / (4.0 * cfg.smoke.diffusionCoeff + cfg.smoke.decayRate);
-        if (!"none".equals(cfg.smoke.model) && cfg.simulation.timeStep > dtBound + 1e-12) {
+        if (!"none".equals(smokeModelId) && cfg.simulation.timeStep > dtBound + 1e-12) {
             throw cfg008("$.simulation.timeStep",
                     "dt=" + cfg.simulation.timeStep + " exceeds stability bound 1/(4D+lambda)=" + dtBound);
         }
@@ -258,8 +410,11 @@ public final class ConfigLoader {
                 throw new ConfigException("CFG-001", "$.exits[].exitId", "exitId must be non-empty and unique");
             }
             if (e.cells == null || e.cells.isEmpty()) {
-                throw new ConfigException("CFG-001", "$.exits[].cells",
-                        "M1 json-geometry-v1 requires explicit exit cells");
+                if (!isBim) {
+                    throw new ConfigException("CFG-001", "$.exits[].cells",
+                            "json-geometry-v1 requires explicit exit cells");
+                }
+                continue; // BIM 分支：由 PlanExtractor 导出的出口候选补齐
             }
             for (int[] c : e.cells) {
                 if (c == null || c.length != 2 || c[0] < 0 || c[1] < 0

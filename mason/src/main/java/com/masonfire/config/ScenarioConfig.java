@@ -42,12 +42,21 @@ public class ScenarioConfig {
     /** FR-06 规则 4：规范化配置的 SHA-256，写入 manifest.configHash。 */
     @JsonIgnore
     public String configHash;
-    /** FR-01 规则 3：输入几何哈希；M1 几何内联于配置，见 ConfigLoader 注释。 */
+    /** FR-01 规则 3：输入几何哈希；BIM 分支为文件字节 SHA-256，内联分支为规范化配置串哈希。 */
     @JsonIgnore
     public String inputHash;
     /** 配置文件名（日志脱敏后仅保留最后两级）。 */
     @JsonIgnore
     public String sourceName;
+    /** 阶段 B：ifc-subset-v1 解析后的 BIM 几何（运行期缓存，避免重复解析 6.4MB 样例）。 */
+    @JsonIgnore
+    public com.masonfire.bim.BuildingGeometry geometry;
+    /** 阶段 B：ifc-subset-v1 目标楼层 2D 提取结果（运行期缓存）。 */
+    @JsonIgnore
+    public com.masonfire.bim.PlanExtractor.Result bimPlan;
+    /** 阶段 B：解析出的 BIM 文件绝对路径（日志只输出末级目录 + 文件名）。 */
+    @JsonIgnore
+    public java.nio.file.Path bimFile;
 
     /** 补齐缺省的顶层对象；不改写用户显式给出的值。 */
     public void normalize() {
@@ -90,6 +99,10 @@ public class ScenarioConfig {
         public String bimFormat;
         public double[] origin;
         public int[] gridMax = {500, 500};
+        /** bimFormat=ifc-subset-v1 时必填；相对路径，禁止 '..' 与绝对路径（SEC-001）。 */
+        public String bimPath;
+        /** 目标楼层名称或 0-based 序号；Jackson 对 string/int 都绑定为 Object。 */
+        public Object storey;
     }
 
     public static class Grid {
@@ -105,12 +118,19 @@ public class ScenarioConfig {
     }
 
     public static class Fire {
+        /** 火焰构件 id（构件化 V1.1）；空 = 默认 {@code simplified-fire-v1}。 */
+        public String modelId;
+        /** 构件版本约束；空 = 不校验。 */
+        public String modelVersion;
         public double fireBlockThreshold = 0.5;
         public double spreadRate = 0.0;
     }
 
     public static class Smoke {
+        /** 烟气构件 id（构件化 V1.1）：{@code simplified-v1} / {@code none}。 */
         public String model = "simplified-v1";
+        /** 构件版本约束；空 = 不校验。 */
+        public String modelVersion;
         public double diffusionCoeff = 0.2;
         public double decayRate = 0.001;
         public double smokeYield = 0.1;
