@@ -122,6 +122,11 @@ public class DefaultAgentModule implements AgentModule {
                 cfg.behavior.stuckTimeout,
                 cfg.behavior.lateralAvoidEnabled);
 
+        // V1.1 候选能力：出口通行模型（默认关闭，关闭时 V1.0 行为逐位不变）
+        if (ExitFlowModel.enabledBySystem()) {
+            this.mover.setExitFlowModel(new ExitFlowModel(buildExitWidths(fullCfg, grid), ExitFlowModel.specificFlowFromSystem()));
+        }
+
         // FR-15：救援队（maxTeams=0 时为禁用占位，不产生任何状态）
         ScenarioConfig.Rescue rescueCfg = fullCfg.rescue != null ? fullCfg.rescue : new ScenarioConfig.Rescue();
         this.rescue = new RescueDirector(grid, rescueCfg, records);
@@ -133,8 +138,42 @@ public class DefaultAgentModule implements AgentModule {
         crowd.rebuildPaths(fieldSet);
     }
 
-    /** 出口宽度 → per-cell 容量（每 0.5m 宽容 1 人，下限全局值）。动态出口追加后可重建。 */
-    private int[] buildPerCellCap(ScenarioConfig cfg, int gridSize) {
+    /**
+     * 按出口序号汇总出口宽度（米），供 {@link ExitFlowModel} 计算服务率。
+     *
+     * <p>出口序号来自 {@code Grid2D.exitIndexAt}，与 {@code FlowFieldSet} 的出口下标一致；
+     * 宽度按 exitId 从场景定义取。
+     */
+    private double[] buildExitWidths(ScenarioConfig cfg, Grid2D g) {
+        java.util.Map<String, Double> byId = new java.util.HashMap<String, Double>();
+        if (cfg.exits != null) {
+            for (ScenarioConfig.Exit ex : cfg.exits) {
+                byId.put(ex.exitId, ex.width);
+            }
+        }
+        int maxIdx = -1;
+        for (int c = 0; c < g.size(); c++) {
+            int idx = g.exitIndexAt(c);
+            if (idx > maxIdx) {
+                maxIdx = idx;
+            }
+        }
+        double[] widths = new double[Math.max(1, maxIdx + 1)];
+        for (int c = 0; c < g.size(); c++) {
+            int idx = g.exitIndexAt(c);
+            if (idx < 0 || idx >= widths.length) {
+                continue;
+            }
+            String id = g.exitIdAt(c);
+            Double w = (id != null) ? byId.get(id) : null;
+            if (w != null && w > 0) {
+                widths[idx] = w;
+            }
+        }
+        return widths;
+    }
+
+    /** 出口宽度 → per-cell 容量（每 0.5m 宽容 1 人，下限全局值）。动态出口追加后可重建。 */    private int[] buildPerCellCap(ScenarioConfig cfg, int gridSize) {
         int[] cap = new int[gridSize];
         if (cfg.exits == null) {
             return cap;
@@ -171,6 +210,11 @@ public class DefaultAgentModule implements AgentModule {
             consumedExitVersion = ctx.exitSetVersion;
             this.perCellCap = buildPerCellCap(fullCfg, grid.size());
             mover.updatePerCellCapacity(perCellCap);
+            if (ExitFlowModel.enabledBySystem()) {
+                // 出口集合变了：重建通行模型（宽度表随之刷新，token 归零）
+                mover.setExitFlowModel(new ExitFlowModel(
+                        buildExitWidths(fullCfg, grid), ExitFlowModel.specificFlowFromSystem()));
+            }
             recomputeFieldSet(smoke, step);
         }
 

@@ -12,6 +12,8 @@ param(
     [string]$Scenario = "scenarios/m1/m1-coordinated.json",
     [string]$OutRoot = "",
     [int]$Seed = -1,
+    [switch]$ExitFlow,
+    [double]$SpecificFlow = 1.3,
     [switch]$SkipBuild
 )
 
@@ -46,6 +48,14 @@ $runs = @(
     @{ Name = "coordinated"; ModuleId = "coordinated"; ModuleVersion = "0.4.0" }
 )
 
+# 出口通行模型（V1.1 候选能力）：-ExitFlow 打开，-SpecificFlow 指定比流量 人/(m·s)
+$jvmOpts = @()
+if ($ExitFlow) {
+    $jvmOpts += "-Dmason.exitflow.enabled=true"
+    $jvmOpts += "-Dmason.exitflow.specificFlow=$SpecificFlow"
+    Write-Host "[cmp] 出口通行模型开启: specificFlow=$SpecificFlow 人/(m*s)"
+}
+
 $results = @()
 foreach ($r in $runs) {
     $cfg = $raw -replace '"moduleId"\s*:\s*"[^"]*"', ('"moduleId": "' + $r.ModuleId + '"')
@@ -55,7 +65,7 @@ foreach ($r in $runs) {
 
     $tag = "cmp-" + $r.Name
     Write-Host "[cmp] run $($r.Name) ..."
-    & java -cp $cp com.masonfire.cli.Main --config $cfgPath --out $OutRoot --tag $tag | Out-Null
+    & java @jvmOpts -cp $cp com.masonfire.cli.Main --config $cfgPath --out $OutRoot --tag $tag | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "run failed: $($r.Name) exit=$LASTEXITCODE" }
 
     $outDir = Get-ChildItem -LiteralPath $OutRoot -Directory -Filter ("*-" + $tag) |

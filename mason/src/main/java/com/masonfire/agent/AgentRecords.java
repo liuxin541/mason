@@ -111,4 +111,18 @@ public final class AgentRecords {
         cellIndex[i] = to;
         occupy(to);
     }
+
+    /**
+     * 进入出口后的「离开式移动」：释放原 cell，把位置记为出口 cell，但**不占用**它。
+     *
+     * <p>V1.0 用 {@link #moveAgent} 进入出口，终态 agent 于是永久占着出口 cell 的容量，
+     * 出口在放行「容量」个人后彻底堵死（见 {@link ExitFlowModel} 的说明）。
+     * 出口通行模型开启时改用本方法，出口吞吐由 {@link ExitFlowModel} 的服务率决定。
+     */
+    public void moveAgentLeaving(int i, int from, int to) {
+        if (from >= 0) {
+            release(from);
+        }
+        cellIndex[i] = to;
+    }
 }

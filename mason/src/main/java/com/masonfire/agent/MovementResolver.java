@@ -29,6 +29,13 @@ public final class MovementResolver {
     private final int stuckTimeout;
     private final boolean lateralAvoidEnabled;
     private final LateralAvoider lateral;
+    /** 出口通行模型；null = V1.0 行为（出口 cell 按容量占用，终态后永久占用）。 */
+    private ExitFlowModel exitFlow;
+
+    /** 打开出口通行模型（{@code -Dmason.exitflow.enabled=true} 时由模块注入）。 */
+    public void setExitFlowModel(ExitFlowModel model) {
+        this.exitFlow = model;
+    }
 
     public MovementResolver(Grid2D grid,
                             AgentRecords records,
@@ -116,15 +123,29 @@ public final class MovementResolver {
                         && grid.isPassable(grid.index(nextX, nextY))
                         && records.occupancy(grid.index(nextX, nextY)) < capAt(grid.index(nextX, nextY))
                         && (currentSmoke == null || currentSmoke[grid.index(nextX, nextY)] <= this.smokeAvoidThreshold);
+                // 出口通行模型：先过几何/容量/烟气关，最后才消费 token（不可行进时不消耗服务能力）
+                if (mainOk && exitFlow != null && grid.cellTypeAt(grid.index(nextX, nextY)) == Grid2D.EXIT) {
+                    mainOk = exitFlow.tryPass(grid.exitIndexAt(grid.index(nextX, nextY)), dt);
+                }
 
                 if (mainOk) {
                     int nextIdx = grid.index(nextX, nextY);
+                    boolean isExit = grid.cellTypeAt(nextIdx) == Grid2D.EXIT;
+                    if (isExit && exitFlow != null) {
+                        // 通过即离开：不占用出口 cell，吞吐交给 ExitFlowModel 的服务率
+                        records.moveAgentLeaving(i, cellIdx, nextIdx);
+                        records.moveAccumulatorMilli[i] -= 1000;
+                        records.setState(i, AgentState.EVACUATED);
+                        records.evacuationStep[i] = step;
+                        cellIdx = nextIdx;
+                        break;
+                    }
                     records.moveAgent(i, cellIdx, nextIdx);
                     records.moveAccumulatorMilli[i] -= 1000;
                     cellIdx = nextIdx;
                     movedThisStep++;
                     newFacing = (byte) facing;
-                    if (grid.cellTypeAt(nextIdx) == Grid2D.EXIT) {
+                    if (isExit) {
                         records.setState(i, AgentState.EVACUATED);
                         records.evacuationStep[i] = step;
                         break;
@@ -140,12 +161,26 @@ public final class MovementResolver {
                         int ax = grid.ix(cellIdx) + DirectionDx(alt);
                         int ay = grid.iy(cellIdx) + DirectionDy(alt);
                         int nextIdx = grid.index(ax, ay);
+                        boolean altExit = grid.cellTypeAt(nextIdx) == Grid2D.EXIT;
+                        if (altExit && exitFlow != null) {
+                            // 侧向进入出口同样受通行模型约束
+                            if (!exitFlow.tryPass(grid.exitIndexAt(nextIdx), dt)) {
+                                blocked = true;
+                                break;
+                            }
+                            records.moveAgentLeaving(i, cellIdx, nextIdx);
+                            records.moveAccumulatorMilli[i] -= 1000;
+                            records.setState(i, AgentState.EVACUATED);
+                            records.evacuationStep[i] = step;
+                            cellIdx = nextIdx;
+                            break;
+                        }
                         records.moveAgent(i, cellIdx, nextIdx);
                         records.moveAccumulatorMilli[i] -= 1000;
                         cellIdx = nextIdx;
                         movedThisStep++;
                         newFacing = alt;
-                        if (grid.cellTypeAt(nextIdx) == Grid2D.EXIT) {
+                        if (altExit) {
                             records.setState(i, AgentState.EVACUATED);
                             records.evacuationStep[i] = step;
                             break;
