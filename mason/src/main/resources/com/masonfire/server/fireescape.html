@@ -836,6 +836,14 @@
                 <span id="cmpStatus" style="font-size:12px; color:#8bd;"></span>
             </div>
             <div id="cmpResult" style="margin-top:8px; font-size:12px; color:#ddd;"></div>
+            <div style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="font-size:12px; color:#aaa;">种子</span>
+                <input id="cmpSeeds" type="text" value="1,7,20261209"
+                       style="width:160px; background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;">
+                <button id="cmpMatrixBtn">跑多种子矩阵</button>
+                <span id="cmpMatrixStatus" style="font-size:12px; color:#8bd;"></span>
+            </div>
+            <div id="cmpMatrixResult" style="margin-top:8px; font-size:12px; color:#ddd;"></div>
         </div>
         <div class="map-editor">
             <h3>绘制新地图</h3>
@@ -5732,6 +5740,72 @@
         box.innerHTML = html;
     }
 
+    function renderMatrix(resp) {
+        const box = document.getElementById('cmpMatrixResult');
+        if (!resp || !resp.ok) {
+            box.innerHTML = `<span style="color:#f66;">矩阵失败：${(resp && resp.error) || '未知错误'}</span>`;
+            return;
+        }
+        const sum = resp.summary || {};
+        let html = `<div style="margin-bottom:4px;color:#8bd;">${resp.scenario} ｜ 出口通行模型：${resp.exitFlow ? '开' : '关'} ｜ 进度 ${resp.progress}/${resp.total}</div>`;
+        if (Object.keys(sum).length) {
+            html += '<table style="border-collapse:collapse;font-size:12px;margin-bottom:8px;"><tr>'
+                 + ['模块', '运行次数', '平均撤离', '平均完成时间(s)', '完成次数', '平均改选']
+                     .map(h => `<th style="border:1px solid #444;padding:2px 6px;color:#9cf;">${h}</th>`).join('')
+                 + '</tr>';
+            ['default', 'coordinated'].forEach(k => {
+                const a = sum[k];
+                if (!a) return;
+                const t = a.evacTimeAvg > 0 ? a.evacTimeAvg.toFixed(1) : '—';
+                html += '<tr>'
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${k}</td>`
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${a.runs}</td>`
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${a.evacuatedAvg}</td>`
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${t}</td>`
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${a.completedRuns}</td>`
+                     + `<td style="border:1px solid #444;padding:2px 6px;">${a.rerouteAvg}</td>`
+                     + '</tr>';
+            });
+            html += '</table>';
+        }
+        box.innerHTML = html;
+    }
+
+    let matrixTimer = null;
+    function pollMatrix(jobId) {
+        const st = document.getElementById('cmpMatrixStatus');
+        if (matrixTimer) { clearInterval(matrixTimer); matrixTimer = null; }
+        matrixTimer = setInterval(() => {
+            fetch(`/compareMatrix?jobId=${encodeURIComponent(jobId)}`).then(r => r.json()).then(resp => {
+                if (!resp.ok) {
+                    st.textContent = '失败'; clearInterval(matrixTimer); matrixTimer = null; renderMatrix(resp); return;
+                }
+                st.textContent = `${resp.state} ${resp.progress}/${resp.total}`;
+                renderMatrix(resp);
+                if (resp.state === 'done' || resp.state === 'failed') {
+                    clearInterval(matrixTimer); matrixTimer = null;
+                }
+            }).catch(e => { st.textContent = '轮询失败'; clearInterval(matrixTimer); matrixTimer = null; });
+        }, 1200);
+    }
+
+    function runMatrix() {
+        const sel = document.getElementById('cmpScenarioSel');
+        const chk = document.getElementById('exitFlowChk');
+        const seeds = (document.getElementById('cmpSeeds').value || '').trim();
+        const st = document.getElementById('cmpMatrixStatus');
+        if (!sel || !sel.value) { st.textContent = '请先选择场景'; return; }
+        st.textContent = '提交中…';
+        const url = `/compareMatrix?name=${encodeURIComponent(sel.value)}&seeds=${encodeURIComponent(seeds)}`
+                  + `&exitFlow=${chk && chk.checked ? 'true' : 'false'}`;
+        fetch(url, { method: 'POST' }).then(r => r.json()).then(resp => {
+            if (!resp.ok) { st.textContent = '提交失败'; renderMatrix(resp); return; }
+            st.textContent = `已提交 ${resp.jobId}`;
+            pollMatrix(resp.jobId);
+        }).catch(e => { st.textContent = '提交失败'; addLog('矩阵提交失败: ' + e, 'error'); });
+    }
+
+
     function runCompare() {
         const sel = document.getElementById('cmpScenarioSel');
         const chk = document.getElementById('exitFlowChk');
@@ -5831,6 +5905,8 @@
     document.getElementById('refreshMapsBtn').onclick = loadMapList;
     const cmpBtn = document.getElementById('cmpRunBtn');
     if (cmpBtn) cmpBtn.onclick = runCompare;
+    const matrixBtn = document.getElementById('cmpMatrixBtn');
+    if (matrixBtn) matrixBtn.onclick = runMatrix;
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];

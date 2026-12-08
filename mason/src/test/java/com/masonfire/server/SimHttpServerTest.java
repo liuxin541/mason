@@ -333,6 +333,31 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-14: /compareMatrix 异步任务提交、轮询到 done 并给出聚合")
+    void compareMatrixJobCompletes() throws Exception {
+        JsonNode sub = M.readTree(text("/compareMatrix?name=m1-no-fire.json&seeds=1,7&exitFlow=false"));
+        assertTrue(sub.path("ok").asBoolean(), "提交应成功: " + sub);
+        String jobId = sub.path("jobId").asText();
+        assertTrue(jobId.startsWith("job-"), "应返回 jobId: " + jobId);
+        assertEquals(4, sub.path("total").asInt(), "2 模块 × 2 种子 = 4");
+
+        JsonNode done = null;
+        for (int i = 0; i < 60; i++) {
+            JsonNode s = json("/compareMatrix?jobId=" + jobId);
+            if ("done".equals(s.path("state").asText()) || "failed".equals(s.path("state").asText())) {
+                done = s;
+                break;
+            }
+            Thread.sleep(500);
+        }
+        assertNotNull(done, "任务应在超时前结束");
+        assertEquals("done", done.path("state").asText(), "任务应成功: " + done);
+        assertEquals(4, done.path("rows").size());
+        assertEquals(4, done.path("progress").asInt());
+        assertTrue(done.path("summary").has("coordinated"), "应给出按模块聚合: " + done.path("summary"));
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {
