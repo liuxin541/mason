@@ -326,9 +326,50 @@ class SimHttpServerTest {
         assertEquals(2, s2.path("stride").asInt());
         assertEquals(((w + 1) / 2) * ((h + 1) / 2), s2.path("smoke").size());
 
+        // 阶段 1：精确路径的全 0 语义桩已移除，静态目录直出 Python 管线的真文件
         JsonNode sem = json("/ifc_output/semantic_info.json");
-        assertEquals(0, sem.path("floorSlabs").get(0).asInt());
-        assertEquals(6, sem.path("buildingBboxWorld").size());
+        assertTrue(sem.has("voxel_size") && sem.path("voxel_size").asDouble() > 0.0,
+                "应直出真 voxel_size，而不是全 0 桩");
+        assertEquals(3, sem.path("origin_offset").size());
+
+        // 唯一环境契约：前端只读 /environment，/state 的坐标字段与它同源
+        JsonNode env = json("/environment");
+        assertEquals("environment-v1", env.path("schema").asText());
+        assertTrue(env.path("grid").path("cellSizeM").asDouble() > 0.0);
+        assertEquals(3, env.path("world").path("originOffset").size());
+        assertTrue(env.path("render").has("modelAvailable"));
+        assertEquals(env.path("grid").path("cellSizeM").asDouble(),
+                state().path("voxelSize").asDouble(), 1e-9,
+                "/state.voxelSize 必须由 /environment 派生，不得另写一套数字");
+        assertEquals(env.path("world").path("originOffset").get(0).asDouble(),
+                state().path("originOffset").get(0).asDouble(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("阶段 1: /environment 是唯一环境契约，语义文件不再被全 0 桩覆盖")
+    void environmentIsSingleSource() throws Exception {
+        JsonNode env = json("/environment");
+        assertEquals("environment-v1", env.path("schema").asText());
+        assertTrue(env.path("source").asText().length() > 0);
+        assertEquals("/state", env.path("links").path("state").asText());
+        assertEquals("/ifc_output/building.glb", env.path("render").path("modelUrl").asText());
+        assertTrue(env.path("grid").has("nx") && env.path("grid").has("ny")
+                && env.path("grid").has("nz") && env.path("grid").has("storeys")
+                && env.path("grid").has("exits"));
+        assertTrue(env.path("geometry").has("available") && env.path("warnings").isArray());
+
+        // 契约的 originOffset 必须来自真 semantic_info.json，而不是硬编码全 0
+        JsonNode sem = json("/ifc_output/semantic_info.json");
+        assertEquals(sem.path("origin_offset").get(0).asDouble(),
+                env.path("world").path("originOffset").get(0).asDouble(), 1e-9,
+                "真 glb 必须配真坐标");
+        assertEquals(sem.path("voxel_size").asDouble(),
+                env.path("render").path("modelVoxelSize").asDouble(), 1e-9);
+
+        // 跨域：前端可从另一端口读取契约
+        HttpResponse<byte[]> preflight = request("OPTIONS", "/environment", null, false);
+        assertEquals(204, preflight.statusCode());
+        assertEquals("*", preflight.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
     }
 
     // ===== ④ 显式落盘（save） =====
@@ -367,5 +408,128 @@ class SimHttpServerTest {
         assertEquals(200, command("speed_999"));
         assertEquals(0, state().path("step").asInt());
         assertNotNull(srv.controller);
+    }
+
+    // ===== 构件化 V1.1：/components 与 /reconfigure =====
+
+    private JsonNode postJson(String path, String jsonBody) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode(), "POST " + path);
+        return M.readTree(new String(r.body(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("构件清单：/components 列出智能体/火焰/烟气/设施并标注当前项")
+    void componentsListsCurrentAndOptions() throws Exception {
+        JsonNode d = json("/components");
+        assertTrue(d.path("ok").asBoolean());
+        JsonNode cur = d.path("current");
+        assertEquals("simplified-fire-v1", cur.path("fire").asText());
+        assertEquals("simplified-v1", cur.path("smoke").asText());
+        assertEquals("1.0", cur.path("fireVersion").asText());
+
+        JsonNode smokes = d.path("options").path("smoke");
+        boolean hasNone = false;
+        for (JsonNode n : smokes) {
+            if ("none".equals(n.path("id").asText())) {
+                hasNone = true;
+                assertEquals("fire", n.path("requires").get(0).asText(), "烟气依赖火场能力");
+            }
+        }
+        assertTrue(hasNone, "应列出 none 构件");
+        assertTrue(d.path("options").path("facilities").size() >= 4, "设施类型清单应完整");
+        assertFalse(d.path("facilitiesEditable").asBoolean(), "设施由场景 JSON 定义，面板只读");
+
+        // 阶段 2/3：环境构件与渲染器清单也由 /components 统一给出
+        assertEquals(3, d.path("options").path("environment").size());
+        assertEquals(3, d.path("options").path("environmentRenderers").size());
+        assertTrue(d.path("current").path("environment").asText().length() > 0);
+        assertTrue(d.path("selection").asText().contains("env="),
+                "环境选择写进 components: 签名段，不改冻结 Schema");
+        assertTrue(d.path("environmentReadOnly").asBoolean());
+    }
+
+    @Test
+    @DisplayName("阶段 1 补齐: /environment 带构件标识、统一尺度、拓扑与 solids")
+    void environmentCarriesComponentContract() throws Exception {
+        JsonNode env = json("/environment");
+        assertTrue(env.path("component").path("id").asText().length() > 0);
+        assertEquals("sim-grid-authoritative",
+                env.path("world").path("scale").path("policy").asText());
+        assertTrue(env.path("world").path("scale").path("voxelsPerSimCell").asDouble() > 0.0);
+        assertTrue(env.path("grid").path("passableCount").asInt() > 0);
+        assertEquals(64, env.path("grid").path("passabilityHash").asText().length());
+        assertTrue(env.path("grid").has("obstacles") && env.path("geometry").has("solids"));
+        assertEquals(env.path("grid").path("cellSizeM").asDouble(),
+                env.path("world").path("scale").path("cellSizeM").asDouble(), 1e-9,
+                "契约内部只允许一个 cellSizeM 口径");
+        assertEquals(1, env.path("grid").path("storeys").size(),
+                "grid.storeys 是仿真可见楼层，2D 单层引擎恒为 [0]，不能混入 IFC 几何楼层名");
+        assertEquals(0, env.path("grid").path("storeys").get(0).asInt());
+    }
+
+    @Test
+    @DisplayName("阶段 2: 环境构件走 /reconfigure 事务，失败回滚且不清零仿真")
+    void environmentComponentSwitchIsTransactional() throws Exception {
+        String oldId = json("/environment").path("component").path("id").asText();
+        int stepBefore = state().path("step").asInt();
+
+        JsonNode ok = postJson("/reconfigure", "{\"env\":\"procedural-grid-v1\"}");
+        assertTrue(ok.path("ok").asBoolean(), ok.toString());
+        assertEquals("procedural-grid-v1", ok.path("current").path("environment").asText());
+        JsonNode after = json("/environment");
+        assertEquals("procedural-grid-v1", after.path("component").path("id").asText());
+        assertEquals("procedural-grid", after.path("source").asText());
+        assertTrue(after.path("geometry").path("solids").size() > 0,
+                "程序化构件必须给前端可拼的 solids");
+        assertEquals(stepBefore, state().path("step").asInt(),
+                "环境是只读视图，切换不得重建仿真、不得清零状态");
+
+        JsonNode bad = postJson("/reconfigure", "{\"env\":\"no-such-env\"}");
+        assertFalse(bad.path("ok").asBoolean());
+        assertEquals("MOD-001", bad.path("code").asText());
+        assertEquals("procedural-grid-v1",
+                json("/environment").path("component").path("id").asText(),
+                "非法构件必须回滚到旧契约");
+
+        JsonNode back = postJson("/reconfigure", "{\"env\":\"" + oldId + "\"}");
+        assertTrue(back.path("ok").asBoolean(), back.toString());
+        assertEquals(oldId, json("/environment").path("component").path("id").asText());
+    }
+
+    @Test
+    @DisplayName("构件切换：smoke=none 重建成功且可切回")
+    void reconfigureSwitchesSmoke() throws Exception {
+        JsonNode off = postJson("/reconfigure", "{\"smoke\":\"none\"}");
+        assertTrue(off.path("ok").asBoolean(), off.toString());
+        assertEquals("none", off.path("current").path("smoke").asText());
+        assertEquals("none", json("/components").path("current").path("smoke").asText());
+
+        JsonNode back = postJson("/reconfigure", "{\"smoke\":\"simplified-v1\"}");
+        assertTrue(back.path("ok").asBoolean(), back.toString());
+        assertEquals("simplified-v1", back.path("current").path("smoke").asText());
+    }
+
+    @Test
+    @DisplayName("构件切换失败：未知构件返回 MOD-001 且不替换正在跑的引擎")
+    void reconfigureRejectsUnknownComponent() throws Exception {
+        command("start");
+        int stepBefore = state().path("step").asInt();
+
+        JsonNode bad = postJson("/reconfigure", "{\"fire\":\"no-such-fire\"}");
+        assertFalse(bad.path("ok").asBoolean());
+        assertEquals("MOD-001", bad.path("code").asText());
+
+        // 旧引擎仍在跑：状态接口可用且派生量未被破坏
+        JsonNode s = state();
+        assertTrue(s.path("total").asInt() > 0);
+        assertTrue(s.path("step").asInt() >= stepBefore, "失败的重配不应重置或中断当前仿真");
+        assertEquals("simplified-fire-v1", json("/components").path("current").path("fire").asText());
+        command("pause");
     }
 }

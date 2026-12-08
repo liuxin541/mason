@@ -1,5 +1,15 @@
 package sim.app.fireescape;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.masonfire.config.ConfigException;
+import com.masonfire.config.ScenarioConfig;
+import com.masonfire.env.EnvironmentContract;
+import com.masonfire.env.EnvironmentInput;
+import com.masonfire.env.EnvironmentRegistry;
+import com.masonfire.env.EnvironmentSpec;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpExchange;
@@ -26,6 +36,12 @@ public class FireEscapeHttpServer {
     private static FireEscape model;
     private static HttpServer server;
     private static String htmlContent;
+    private static final ObjectMapper JSON = new ObjectMapper();
+    /** 阶段 1：环境契约缓存；/environment 与 /state 的坐标字段都从这里派生。 */
+    private static EnvironmentSpec environment;
+    /** 阶段 2：旧引擎也支持环境构件切换（只读视图，不改 MASON SimState）。 */
+    private static String envProvider;
+    private static String envCachedProvider;
     private static ScheduledExecutorService stepScheduler;
     private static volatile boolean autoStepRunning = false;
     private static int stepIntervalMs = 500;  // 1x速度=1倍实时(每步0.5s, 每秒2步)
@@ -47,20 +63,43 @@ public class FireEscapeHttpServer {
         loadHtmlContent();
         initModel();
         server = HttpServer.create(new InetSocketAddress(serverPort), 0);
-        server.createContext("/", new IndexHandler());
-        server.createContext("/ifc_output", new StaticFileHandler("ifc_output"));
-        server.createContext("/state", new StateHandler());
-        server.createContext("/smokeVolume", new SmokeVolumeHandler());
-        server.createContext("/command", new CommandHandler());
-        server.createContext("/listMaps", new ListMapsHandler());
-        server.createContext("/loadMap", new LoadMapHandler());
-        server.createContext("/saveMap", new SaveMapHandler());
-        server.createContext("/uploadMapImage", new UploadMapImageHandler());
-        server.createContext("/setBoundary", new SetBoundaryHandler());
-        server.createContext("/setFireSources", new SetFireSourcesHandler());
+        server.createContext("/", cors(new IndexHandler()));
+        server.createContext("/ifc_output", cors(new StaticFileHandler("ifc_output")));
+        // 阶段 1：唯一环境契约（前端不再直接 fetch semantic_info.json）
+        server.createContext("/environment", cors(new EnvironmentHandler()));
+        // 阶段 2：旧引擎提供最小构件清单/重建端点，只支持环境构件（fire/smoke/agents 是一体化 SimState）。
+        server.createContext("/components", cors(new EnvComponentsHandler()));
+        server.createContext("/reconfigure", cors(new EnvReconfigureHandler()));
+        server.createContext("/state", cors(new StateHandler()));
+        server.createContext("/smokeVolume", cors(new SmokeVolumeHandler()));
+        server.createContext("/command", cors(new CommandHandler()));
+        server.createContext("/listMaps", cors(new ListMapsHandler()));
+        server.createContext("/loadMap", cors(new LoadMapHandler()));
+        server.createContext("/saveMap", cors(new SaveMapHandler()));
+        server.createContext("/uploadMapImage", cors(new UploadMapImageHandler()));
+        server.createContext("/setBoundary", cors(new SetBoundaryHandler()));
+        server.createContext("/setFireSources", cors(new SetFireSourcesHandler()));
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Web 界面已启动: http://localhost:" + serverPort);
+    }
+
+    /** 跨域包装：允许前端从另一端口（新引擎 8089）访问本服务，实现引擎热切换。 */
+    static HttpHandler cors(final HttpHandler h) {
+        return new HttpHandler() {
+            @Override
+            public void handle(HttpExchange ex) throws IOException {
+                ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+                ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+                if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(204, -1);
+                    ex.close();
+                    return;
+                }
+                h.handle(ex);
+            }
+        };
     }
 
     // ---- 原版速度控制 ----
@@ -441,6 +480,237 @@ public class FireEscapeHttpServer {
             }
             exchange.sendResponseHeaders(200, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) { os.write(bytes); }
+        }
+    }
+
+    /**
+     * GET /environment —— environment-v1 唯一环境契约（与新引擎同结构、同序列化实现）。
+     * 阶段 2：支持 {@code ?provider=<id>} 指定环境构件；未指定时按输入自动选（体素优先）。
+     */
+    static class EnvironmentHandler implements HttpHandler {
+        @Override public void handle(HttpExchange exchange) throws IOException {
+            String provider = queryParam(exchange.getRequestURI().getRawQuery(), "provider");
+            if (provider != null && EnvironmentRegistry.isKnown(provider)) {
+                envProvider = provider;
+            }
+            byte[] bytes = EnvironmentContract.toJson(JSON, envSpec())
+                    .toString().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json;charset=UTF-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) { os.write(bytes); }
+        }
+    }
+
+    /** 阶段 2：旧引擎的最小构件清单，只暴露环境构件与三种渲染器。 */
+    static class EnvComponentsHandler implements HttpHandler {
+        @Override public void handle(HttpExchange exchange) throws IOException {
+            ObjectNode root = JSON.createObjectNode();
+            root.put("ok", true);
+            String id = currentEnvId();
+            ObjectNode current = root.putObject("current");
+            current.put("environment", id);
+            current.put("environmentVersion", EnvironmentRegistry.versionOf(id) == null
+                    ? "" : EnvironmentRegistry.versionOf(id));
+            root.put("selection", "components:env=" + id);
+            ObjectNode options = root.putObject("options");
+            ArrayNode envs = options.putArray("environment");
+            for (String eid : EnvironmentRegistry.ids()) {
+                ObjectNode n = envs.addObject();
+                n.put("id", eid);
+                n.put("version", EnvironmentRegistry.versionOf(eid) == null
+                        ? "" : EnvironmentRegistry.versionOf(eid));
+                n.put("description", EnvironmentRegistry.descriptionOf(eid));
+                n.putArray("requires");
+            }
+            ArrayNode rends = options.putArray("environmentRenderers");
+            addRendererOpt(rends, "bim-glb", "BIM glTF 真实模型", "读取 building.glb，视觉保真最高");
+            addRendererOpt(rends, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry");
+            addRendererOpt(rends, "grid2d", "俯视调试网格", "只画 obstacles / exits");
+            root.put("componentsLimited", true);
+            root.put("restartRequired", false);
+            root.put("environmentReadOnly", true);
+            root.put("note", "旧引擎 MASON 是一体化 SimState：仅支持环境构件（只读视图），fire/smoke/agents 不可切换");
+            sendJsonBytes(exchange, root);
+        }
+    }
+
+    /** 阶段 2：旧引擎只处理 {@code {"env":"<id>"}}；事务性替换环境契约，仿真状态保留。 */
+    static class EnvReconfigureHandler implements HttpHandler {
+        @Override public void handle(HttpExchange exchange) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            if (!"POST".equals(exchange.getRequestMethod())) {
+                resp.put("ok", false).put("error", "POST required");
+                sendJsonBytes(exchange, resp);
+                return;
+            }
+            String env = null;
+            try {
+                JsonNode body = JSON.readTree(readBody(exchange));
+                if (body != null && body.get("env") != null && !body.get("env").isNull()) {
+                    env = body.get("env").asText();
+                }
+            } catch (Exception e) {
+                resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
+                sendJsonBytes(exchange, resp);
+                return;
+            }
+            if (env == null || env.isEmpty()) {
+                resp.put("ok", false).put("error", "旧引擎只支持环境构件，请提供 env 字段");
+                sendJsonBytes(exchange, resp);
+                return;
+            }
+            if (!EnvironmentRegistry.isKnown(env)) {
+                resp.put("ok", false).put("code", "MOD-001")
+                        .put("error", "environment provider not found: " + env);
+                sendJsonBytes(exchange, resp);
+                return;
+            }
+            String prev = envProvider;
+            envProvider = env;
+            try {
+                EnvironmentSpec spec = buildEnvironment(env);
+                environment = spec;
+                envCachedProvider = env;
+                resp.put("ok", true);
+                ObjectNode cur = resp.putObject("current");
+                cur.put("environment", env);
+                cur.put("environmentVersion", EnvironmentRegistry.versionOf(env) == null
+                        ? "" : EnvironmentRegistry.versionOf(env));
+                resp.put("environmentSource", spec.source);
+                resp.put("passabilityHash", spec.passabilityHash);
+                resp.put("note", "环境构件已切换（只读视图，仿真状态保留）");
+            } catch (RuntimeException e) {
+                envProvider = prev;
+                resp.put("ok", false).put("code", "ENV-001").put("error", String.valueOf(e.getMessage()));
+            }
+            sendJsonBytes(exchange, resp);
+        }
+    }
+
+    private static void addRendererOpt(ArrayNode arr, String id, String label, String note) {
+        ObjectNode n = arr.addObject();
+        n.put("id", id);
+        n.put("label", label);
+        n.put("description", note);
+    }
+
+    private static String currentEnvId() {
+        if (environment != null && environment.componentId != null
+                && !environment.componentId.isEmpty()) return environment.componentId;
+        return envProvider != null ? envProvider : EnvironmentRegistry.LEGACY_DEFAULT_ID;
+    }
+
+    private static void sendJsonBytes(HttpExchange ex, ObjectNode node) throws IOException {
+        byte[] bytes = node.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json;charset=UTF-8");
+        ex.sendResponseHeaders(200, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+    }
+
+    private static byte[] readBody(HttpExchange ex) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        try (InputStream in = ex.getRequestBody()) {
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    private static String queryParam(String raw, String key) {
+        if (raw == null || raw.isEmpty()) return null;
+        for (String part : raw.split("&")) {
+            int p = part.indexOf('=');
+            if (p > 0 && part.substring(0, p).equals(key)) {
+                try {
+                    return URLDecoder.decode(part.substring(p + 1), StandardCharsets.UTF_8.name());
+                } catch (Exception e) {
+                    return part.substring(p + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 地图切换（simple / building）或构件变更都会让契约重建。 */
+    private static EnvironmentSpec envSpec() {
+        String wanted = envProvider;
+        if (model == null) {
+            return buildEnvironment(wanted);
+        }
+        if (environment == null
+                || !java.util.Objects.equals(envCachedProvider, wanted)
+                || environment.nx != model.gridWidth
+                || environment.ny != model.gridHeight
+                || environment.nz != model.gridDepth
+                || Math.abs(environment.cellSizeM - model.deltaX) > 1e-9) {
+            environment = buildEnvironment(wanted);
+            envCachedProvider = wanted;
+        }
+        return environment;
+    }
+
+    /** 把老引擎的 3D 体素模型映射成环境构件的最小输入（不改动 SimState）。 */
+    private static ScenarioConfig legacyConfig() {
+        ScenarioConfig c = new ScenarioConfig();
+        c.building = new ScenarioConfig.Building();
+        c.grid = new ScenarioConfig.Grid();
+        if (model != null) {
+            c.grid.nx = model.gridWidth;
+            c.grid.ny = model.gridHeight;
+            c.grid.cellSizeM = model.deltaX > 0.0 ? model.deltaX : 0.5;
+            if (model.exits != null) {
+                int i = 0;
+                for (int[] e : model.exits) {
+                    ScenarioConfig.Exit x = new ScenarioConfig.Exit();
+                    x.exitId = "legacy-exit-" + (i++);
+                    x.enabled = true;
+                    x.cells = new ArrayList<int[]>();
+                    x.cells.add(new int[]{e[0], e[1]});
+                    c.exits.add(x);
+                }
+            }
+            c.inputHash = voxelHash();
+        }
+        c.normalize();
+        return c;
+    }
+
+    /** 阶段 2：环境契约改由注册表生成，三个 provider 在旧引擎同样可用。 */
+    private static EnvironmentSpec buildEnvironment(String wanted) {
+        EnvironmentInput in = new EnvironmentInput(legacyConfig(), null, null,
+                EnvironmentSpec.defaultBimDir());
+        String id = wanted != null ? wanted : EnvironmentRegistry.LEGACY_DEFAULT_ID;
+        if (!EnvironmentRegistry.isKnown(id)) id = EnvironmentRegistry.LEGACY_DEFAULT_ID;
+        EnvironmentSpec s;
+        try {
+            s = EnvironmentRegistry.describe(id, in);
+        } catch (ConfigException e) {
+            s = EnvironmentSpec.create("bim-voxel", in.bimDir);
+            s.warnings.add("环境构件装配失败：" + e.render() + "；已降级为空契约");
+        }
+        s.componentId = id;
+        s.componentVersion = EnvironmentRegistry.versionOf(id) == null
+                ? "" : EnvironmentRegistry.versionOf(id);
+        if (model != null) s.nz = model.gridDepth;
+        s.checkScale();
+        return s;
+    }
+
+    private static String voxelHash() {
+        try {
+            Path p = Paths.get("ifc_output", "voxel_grid.voxel");
+            if (!Files.isRegularFile(p)) return "";
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(Files.readAllBytes(p));
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte b : d) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -921,12 +1191,13 @@ public class FireEscapeHttpServer {
         }
         sb.append("],");
 
-        // ★ 坐标系统参数（让前端无需单独 fetch semantic_info.json）
-        sb.append("\"voxelSize\":").append(model.deltaX).append(",");
+        // ★ 坐标系统参数：统一由 /environment 契约派生，服务端不再另写一套数字
+        EnvironmentSpec env = envSpec();
+        sb.append("\"voxelSize\":").append(env.cellSizeM).append(",");
         sb.append("\"originOffset\":[")
-                .append(model.semanticInfo.originOffset[0]).append(",")
-                .append(model.semanticInfo.originOffset[1]).append(",")
-                .append(model.semanticInfo.originOffset[2]).append("],");
+                .append(env.originOffset[0]).append(",")
+                .append(env.originOffset[1]).append(",")
+                .append(env.originOffset[2]).append("],");
 
         if (model.showPersons) {
             sb.append("\"persons\":[");

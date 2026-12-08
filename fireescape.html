@@ -629,8 +629,51 @@
     </script>
 </head>
 <body>
+<!-- ================= 引擎设置弹窗 ================= -->
+<div id="engineModal" style="display:none;position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.5);">
+  <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(600px,94vw);max-height:88vh;overflow:auto;background:#fff;border-radius:12px;box-shadow:0 24px 64px rgba(0,0,0,.3);font-family:system-ui,'Microsoft YaHei',sans-serif;color:#1f2937;">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;border-bottom:1px solid #e5e7eb;">
+      <div style="font-size:15px;font-weight:700;">⚙️ 引擎设置</div>
+      <button id="engCloseX" style="border:0;background:transparent;font-size:22px;line-height:1;color:#9ca3af;cursor:pointer;">&times;</button>
+    </div>
+    <div style="padding:12px 20px 0;font-size:12px;color:#6b7280;line-height:1.6;">
+      选择驱动仿真的后端引擎。切换会重建 3D 场景并让目标引擎开始运行；不同引擎的数据规模与能力不同。
+    </div>
+    <div id="engList" style="padding:10px 20px 0;"></div>
+    <div style="margin:14px 20px 0;padding-top:12px;border-top:1px solid #e5e7eb;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="font-size:13px;font-weight:500;color:#111827;">构件</div>
+        <div style="font-size:11px;color:#94a3b8;">跟随当前生效引擎</div>
+      </div>
+      <div id="engComponents" style="margin-top:8px;font-size:12px;color:#6b7280;">载入中…</div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+        <button id="engCompApply" style="padding:6px 14px;border:0;border-radius:6px;background:#0f766e;color:#fff;cursor:pointer;font-size:12px;font-weight:500;">应用构件设置</button>
+        <span id="engCompMsg" style="font-size:12px;color:#6b7280;"></span>
+      </div>
+    </div>
+    <div style="padding:10px 20px 0;">
+      <button id="engAddToggle" style="padding:6px 12px;border:1px dashed #94a3b8;background:#fff;color:#475569;border-radius:6px;cursor:pointer;font-size:12px;">＋ 添加自定义引擎</button>
+    </div>
+    <div id="engAddBox" style="display:none;margin:10px 20px 0;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc;">
+      <input id="engNameInput" placeholder="名称（可留空，自动命名）" style="width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;margin-bottom:8px;">
+      <input id="engUrlInput" placeholder="引擎地址，如 http://localhost:8090" style="width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;">
+      <div style="display:flex;align-items:center;gap:10px;margin-top:9px;">
+        <button id="engTestAddBtn" style="padding:6px 14px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer;font-size:12px;font-weight:600;">测试并添加</button>
+        <span id="engAddMsg" style="font-size:12px;color:#6b7280;"></span>
+      </div>
+      <div style="font-size:11px;color:#94a3b8;margin-top:7px;line-height:1.6;">
+        目标服务需提供 <code>/state</code> 接口，并允许跨域（响应头含 <code>Access-Control-Allow-Origin</code>）。
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;padding:16px 20px 18px;">
+      <button id="engCancelBtn" style="padding:7px 16px;border:1px solid #d1d5db;background:#fff;border-radius:6px;cursor:pointer;font-size:13px;">关闭</button>
+      <button id="engApplyBtn" style="padding:7px 16px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer;font-size:13px;font-weight:600;">切换到此引擎</button>
+    </div>
+  </div>
+</div>
 <div class="container">
     <div class="top-bar">
+        <button id="engineBtn" style="margin-right:10px;padding:6px 14px;border-radius:6px;border:1px solid #4a90d9;background:#eaf3ff;color:#1a5fb4;cursor:pointer;font-size:13px;font-weight:600;" title="引擎设置：查看/切换后端引擎，或添加自定义引擎">⚙️ 引擎：MASON（旧）</button>
         <select id="modelSelect">
             <option value="simple" selected>🏠 简单矩形房间</option>
             <option value="building">🏢 BIM 大楼模型</option>
@@ -819,6 +862,34 @@
     import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 
     // ================================================================
+    // 1.5 引擎热切换：API 基址
+    //     ''                    = 同源（老引擎 MASON，8088）
+    //     'http://localhost:8089' = 新引擎 SimEngine
+    //     劫持 fetch 把所有相对请求自动改写，现有调用无需逐条修改。
+    // ================================================================
+    let API_BASE = '';
+    const __origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+        if (API_BASE) {
+            if (typeof input === 'string') {
+                if (input.charAt(0) === '/') {
+                    input = API_BASE + input;
+                } else if (input.indexOf('./ifc_output') === 0) {
+                    input = API_BASE + input.slice(1);      // './ifc_output/x' → '<base>/ifc_output/x'
+                } else if (input.indexOf('ifc_output/') === 0) {
+                    input = API_BASE + '/' + input;
+                }
+            } else if (input && typeof input === 'object' && input.url) {
+                const u = input.url;
+                if (u.indexOf(location.origin) === 0) {
+                    input = new Request(API_BASE + u.slice(location.origin.length), input);
+                }
+            }
+        }
+        return __origFetch(input, init);
+    };
+
+    // ================================================================
     // 2. 核心变量
     // ================================================================
     const canvas = document.getElementById('simCanvas');
@@ -830,11 +901,18 @@
     let lastStep = -1, currentData = null;
     const T_AMB = 293.15;
     const T_MAX_HOT = 1273.15;
-    // 默认值，若 semantic_info.json 加载成功会被覆盖
-    let voxelSize = 0.5;
+    // 环境契约（environment-v1）：唯一的坐标 / 尺度 / 模型来源。
+    // 默认值仅在契约不可用时兜底；正常启动由 /environment 覆盖。
+    let ENV = null;
+    // 阶段 1：0.25 / 0.5 的换算口径只从 /environment 的 world.scale 读取，前端不再硬编码。
+    let ENV_SCALE = null;
+    let voxelSize = 0.5;          // 仅契约不可用时的兜底值
     let originOffset = [0.0, 0.0, 0.0];
-    // 前端渲染步长：x/y/z 统一使用 voxelSize，与 Java deltaX/deltaZ 和 Python voxel_size 一致
+    // 前端渲染步长：x/y/z 统一使用 env.grid.cellSizeM
     let dx = voxelSize, dz = voxelSize;
+    // 阶段 3：可插拔环境渲染器（选择持久化在浏览器，切换引擎后仍生效）
+    const ENV_RENDERER_KEY = 'mason.envRenderer';
+    let ENV_RENDERER = localStorage.getItem(ENV_RENDERER_KEY) || 'bim-glb';
     // ★ GPU 粒子系统（火焰/烟雾）与动态点光源
     const clock = new THREE.Clock();
     // ★ 帧率检测状态（供体积烟雾质量自适应与闪烁冻结）
@@ -1985,8 +2063,9 @@
     // ★ 让平面图画布物理像素与容器 CSS 尺寸一致，并在首次/换图/容器尺寸变化时 auto-fit
     function ensurePlanViewReady(d) {
         if (!minimapCanvas || !d || !d.width) return;
-        // 若 voxelSize/dx 来自后端，覆盖默认值
-        if (d.voxelSize && d.voxelSize > 0) {
+        // 阶段 1：尺度只由 /environment 契约决定；/state.voxelSize 仅作为契约未加载前的兜底，
+        // 避免两个端点各自覆盖同一全局量导致切引擎时坐标残留。
+        if (!ENV && d.voxelSize && d.voxelSize > 0) {
             voxelSize = d.voxelSize;
             dx = voxelSize; dz = voxelSize;
         }
@@ -3016,33 +3095,58 @@
     }
 
     function loadBuildingModel() {
-        // 先加载 semantic_info.json 获取坐标对齐参数
-        fetch('./ifc_output/semantic_info.json')
-            .then(r => r.ok ? r.json() : Promise.reject('no semantic'))
-            .then(info => {
-                if (info.voxel_size !== undefined) {
-                    voxelSize = info.voxel_size;
-                    dx = voxelSize;
-                    dz = voxelSize;
-                }
-                if (info.origin_offset) {
-                    originOffset = info.origin_offset;
-                    addLog(`坐标对齐: origin_offset=[${originOffset.map(v => v.toFixed(2)).join(', ')}], voxel_size=${voxelSize}`, 'info');
-                }
-                loadGLTF();
+        // 阶段 1「三真相源收口」+ 阶段 3「渲染可插拔」：
+        // 环境信息只从 /environment 读取（唯一契约），再按当前选中的渲染器绘制。
+        // 不再直接 fetch ./ifc_output/semantic_info.json，也不再从 /state 猜尺度。
+        fetch('/environment', { cache: 'no-store' })
+            .then(r => r.ok ? r.json() : Promise.reject('HTTP ' + r.status))
+            .then(env => {
+                if (!env || env.schema !== 'environment-v1') throw new Error('契约版本不匹配');
+                ENV = env;
+                applyEnvironment(env);
+                renderEnvironment(env);
             })
-            .catch(() => {
-                addLog('[WARN] 未找到 semantic_info.json，使用默认坐标（可能与体素网格不对齐）', 'error');
-                loadGLTF();
+            .catch(err => {
+                ENV = null;
+                ENV_SCALE = null;
+                addLog('[WARN] /environment 不可用（' + err + '），回退默认坐标，楼体可能与仿真网格不对齐', 'error');
+                renderEnvironment(null);
             });
+    }
+
+    // 把契约里唯一的权威值写入渲染全局量。任何其它端点都不得再覆盖这些值。
+    function applyEnvironment(env) {
+        const sc = env.world && env.world.scale;
+        ENV_SCALE = sc || null;
+        // cellSizeM 是仿真唯一权威尺度；BIM 体素尺寸只用于模型资产，换算全部走 ENV_SCALE。
+        const cs = Number(sc && sc.cellSizeM ? sc.cellSizeM : (env.grid && env.grid.cellSizeM));
+        if (cs > 0) {
+            voxelSize = cs;
+            dx = voxelSize; dz = voxelSize;
+        }
+        const oo = env.world && env.world.originOffset;
+        if (Array.isArray(oo) && oo.length >= 3) originOffset = oo.map(Number);
+        (env.warnings || []).forEach(w => addLog('[环境] ' + w, 'info'));
+        addLog(`环境契约: component=${(env.component || {}).id || '?'}, source=${env.source}, `
+            + `cellSizeM=${voxelSize}, voxelsPerSimCell=${sc ? Number(sc.voxelsPerSimCell).toFixed(3) : 'n/a'}, `
+            + `solids=${(env.geometry || {}).solidCount || 0}, `
+            + `originOffset=[${originOffset.map(v => v.toFixed(2)).join(', ')}]`, 'info');
     }
 
     function loadGLTF() {
         // glTF 由 IfcConvert -y 转为 Y-up (Three.js 约定：Y 垂直)。
         // origin_offset 来自 IFC 世界坐标 (Z-up)：[ox, oy, oz]，oz 为垂直方向。
         // 因此平移量需做 Y-Z 互换：Three.js (x, y垂直, z水平) = (-ox, -oz, -oy)
+        // 模型地址由契约给出；GLTFLoader 走 XHR，不受 window.fetch 的 API_BASE 劫持影响，
+        // 因此切引擎时需显式拼成目标引擎的绝对地址。
+        const render = (ENV && ENV.render) || {};
+        if (render.modelAvailable === false) {
+            addLog('[环境] 当前引擎未提供 building.glb，回退方块渲染', 'error');
+            return;
+        }
+        const rel = render.modelUrl || './ifc_output/building.glb';
+        const glbPath = (API_BASE && rel.charAt(0) === '/') ? API_BASE + rel : rel;
         const loader = new GLTFLoader();
-        const glbPath = './ifc_output/building.glb';
 
         loader.load(glbPath, function (gltf) {
             buildingGroup = gltf.scene;
@@ -3067,6 +3171,185 @@
             addLog('[WARN] 未找到真实建筑模型，回退到方块渲染模式', 'error');
             console.error(error);
         });
+    }
+
+    // ================================================================
+    // 阶段 3：可插拔环境渲染器（三选一，均由 /environment 同一份契约驱动）
+    //   bim-glb     —— 保留原 GLTFLoader 路径，视觉保真最高
+    //   procedural  —— 用契约 geometry.solids 拼 BufferGeometry，无 BIM 资产也能画
+    //   grid2d      —— 只画 obstacles / exits 的俯视调试网格，便于对齐排错
+    // 契约的 polygonXY 已是「仿真局部米坐标」，渲染器不做任何平移/缩放。
+    // ================================================================
+    const EnvRenderers = {
+        'bim-glb': {
+            label: 'BIM glTF 真实模型',
+            render: function (env) {
+                const r = (env && env.render) || {};
+                if (r.modelAvailable === false) {
+                    addLog('[环境] 当前引擎未提供 building.glb，自动回退程序化几何', 'error');
+                    EnvRenderers.procedural.render(env);
+                    return;
+                }
+                loadGLTF();
+            }
+        },
+        'procedural': {
+            label: 'Java 程序化几何',
+            render: function (env) {
+                const solids = (env && env.geometry && env.geometry.solids) || [];
+                if (!solids.length) {
+                    addLog('[环境] 契约未提供 solids，无法渲染程序化楼体', 'error');
+                    return;
+                }
+                const byKind = {};
+                for (let i = 0; i < solids.length; i++) {
+                    const kind = solids[i].kind || 'wall';
+                    const buf = byKind[kind] || (byKind[kind] = []);
+                    envSolidTriangles(solids[i], buf);
+                }
+                const group = new THREE.Group();
+                let meshCount = 0;
+                Object.keys(byKind).forEach(function (kind) {
+                    const arr = byKind[kind];
+                    if (!arr.length) return;
+                    const geo = new THREE.BufferGeometry();
+                    geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+                    geo.computeVertexNormals();
+                    const mesh = new THREE.Mesh(geo, envSolidMaterial(kind));
+                    mesh.renderOrder = 1;
+                    group.add(mesh);
+                    meshCount++;
+                });
+                buildingGroup = group;
+                scene.add(group);
+                const truncated = (env.geometry || {}).solidsTruncated ? '（已截断）' : '';
+                addLog(`[环境] 程序化楼体：${solids.length} 个 solids${truncated}，${meshCount} 个材质批次`, 'info');
+            }
+        },
+        'grid2d': {
+            label: '俯视调试网格',
+            render: function (env) {
+                const g = env && env.grid;
+                if (!g || !g.nx || !g.ny) {
+                    addLog('[环境] 契约缺少 grid 尺寸，无法绘制俯视网格', 'error');
+                    return;
+                }
+                const cs = Number(g.cellSizeM) || 0.5;
+                const group = new THREE.Group();
+                const floor = new THREE.Mesh(
+                    new THREE.PlaneGeometry(g.nx * cs, g.ny * cs),
+                    new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide,
+                        transparent: true, opacity: 0.9, depthWrite: false }));
+                floor.rotation.x = -Math.PI / 2;
+                floor.position.set(g.nx * cs / 2, -0.06, g.ny * cs / 2);
+                group.add(floor);
+                const obs = (g.obstacles || []).filter(o => Array.isArray(o) && o.length >= 2);
+                if (obs.length) {
+                    const inst = new THREE.InstancedMesh(
+                        new THREE.BoxGeometry(cs * 0.9, Math.max(0.05, cs * 0.3), cs * 0.9),
+                        new THREE.MeshBasicMaterial({ color: 0x334155 }), obs.length);
+                    const m = new THREE.Matrix4();
+                    obs.forEach(function (o, i) {
+                        m.makeTranslation((o[0] + 0.5) * cs, cs * 0.15, (o[1] + 0.5) * cs);
+                        inst.setMatrixAt(i, m);
+                    });
+                    inst.instanceMatrix.needsUpdate = true;
+                    group.add(inst);
+                }
+                const ex = (g.exits || []).filter(e => e && typeof e.x === 'number');
+                if (ex.length) {
+                    const inst = new THREE.InstancedMesh(
+                        new THREE.BoxGeometry(cs * 0.9, Math.max(0.06, cs * 0.36), cs * 0.9),
+                        new THREE.MeshBasicMaterial({ color: 0x16a34a }), ex.length);
+                    const m = new THREE.Matrix4();
+                    ex.forEach(function (e, i) {
+                        m.makeTranslation((e.x + 0.5) * cs, cs * 0.18, (e.y + 0.5) * cs);
+                        inst.setMatrixAt(i, m);
+                    });
+                    inst.instanceMatrix.needsUpdate = true;
+                    group.add(inst);
+                }
+                buildingGroup = group;
+                scene.add(group);
+                const scale = env.world && env.world.scale;
+                addLog(`[环境] 俯视网格 ${g.nx}×${g.ny} @${cs}m，障碍 ${g.obstacleCount || obs.length}`
+                    + `，出口 ${ex.length}，voxelsPerSimCell=${scale ? Number(scale.voxelsPerSimCell).toFixed(3) : 'n/a'}`, 'info');
+            }
+        }
+    };
+
+    /** 一个 solid 的三角面（顶面/底面扇形 + 侧壁），坐标 (x, Y垂直, y)。 */
+    function envSolidTriangles(so, out) {
+        const p = so.polygonXY || [];
+        const n = Math.floor(p.length / 2);
+        if (n < 3) return;
+        const y0 = Number(so.baseZ) || 0;
+        const y1 = y0 + (Number(so.heightM) || 2.8);
+        const tri = function (ax, ay, az, bx, by, bz, cx, cy, cz) {
+            out.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        };
+        for (let i = 1; i < n - 1; i++) {
+            tri(p[0], y1, p[1], p[2 * i], y1, p[2 * i + 1], p[2 * i + 2], y1, p[2 * i + 3]);
+            tri(p[0], y0, p[1], p[2 * i + 2], y0, p[2 * i + 3], p[2 * i], y0, p[2 * i + 1]);
+        }
+        for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            const x0 = p[2 * i], z0 = p[2 * i + 1], x1 = p[2 * j], z1 = p[2 * j + 1];
+            tri(x0, y0, z0, x1, y0, z1, x1, y1, z1);
+            tri(x0, y0, z0, x1, y1, z1, x0, y1, z0);
+        }
+    }
+
+    function envSolidMaterial(kind) {
+        const palette = {
+            wall:  [0x64748b, 0.38], slab:  [0x94a3b8, 0.26],
+            exit:  [0x16a34a, 0.80], column:[0x475569, 0.60],
+            door:  [0x0ea5e9, 0.70], window:[0x38bdf8, 0.35]
+        };
+        const c = palette[kind] || [0xa8a29e, 0.40];
+        return new THREE.MeshStandardMaterial({
+            color: c[0], transparent: true, opacity: c[1],
+            side: THREE.DoubleSide, depthWrite: false, roughness: 0.85, metalness: 0.0
+        });
+    }
+
+    function envDisposeGroup(group) {
+        if (!group) return;
+        group.traverse(function (o) {
+            if (o.geometry) o.geometry.dispose();
+            if (o.material) {
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+                    if (m.map) m.map.dispose();
+                    m.dispose();
+                });
+            }
+        });
+    }
+
+    function envClearGroup() {
+        if (buildingGroup) {
+            scene.remove(buildingGroup);
+            envDisposeGroup(buildingGroup);
+            buildingGroup = null;
+        }
+    }
+
+    /** 按当前选中的渲染器重建环境视图；切换引擎/构件/渲染器都走这一条路径。 */
+    function renderEnvironment(env) {
+        envClearGroup();
+        const id = EnvRenderers[ENV_RENDERER] ? ENV_RENDERER : 'bim-glb';
+        try {
+            EnvRenderers[id].render(env);
+        } catch (e) {
+            addLog('[环境] 渲染器 ' + id + ' 失败：' + (e && e.message ? e.message : e), 'error');
+        }
+    }
+
+    function setEnvRenderer(id) {
+        if (!EnvRenderers[id]) return;
+        ENV_RENDERER = id;
+        try { localStorage.setItem(ENV_RENDERER_KEY, id); } catch (e) { /* 隐私模式忽略 */ }
+        if (scene) renderEnvironment(ENV);
     }
 
     function animate() {
@@ -4746,6 +5029,482 @@
     // ================================================================
     // 7. 绑定 UI 控制按钮
     // ================================================================
+    // ★ 引擎设置：注册表 + 在线探测 + 自定义引擎 + 热切换
+    //     base === '' 表示同源（即提供本页面的服务，默认老引擎 MASON:8088）
+    //     API_BASE 由 fetch 劫持统一改写，故切换引擎无需改动任何业务请求。
+    const ENG_LS_CUSTOM = 'mason.engines.custom.v1';
+    const ENG_LS_ACTIVE = 'mason.engines.active.v1';
+    const ENG_BUILTIN = [
+        {
+            id: 'legacy', name: 'MASON（旧）', base: '',
+            note: 'FireEscapeHttpServer + MASON 20',
+            tags: ['3D 多楼层', '可编辑边界/火源']
+        },
+        {
+            id: 'new', name: 'SimEngine（新）', base: 'http://localhost:8089',
+            note: 'SimHttpServer + 自研 SimEngine',
+            tags: ['2D 单层', '只读']
+        }
+    ];
+    let engCustom = [];          // 自定义引擎（localStorage 持久化）
+    let engActiveId = 'legacy';  // 当前生效
+    let engPickId = 'legacy';    // 弹窗内待确认
+    let engStatus = {};          // id -> { state:'testing'|'ok'|'fail', text }
+
+    function engAll() { return ENG_BUILTIN.concat(engCustom); }
+    function engById(id) { return engAll().filter(function (e) { return e.id === id; })[0] || null; }
+    function engAbsBase(e) { return e.base ? String(e.base).replace(/\/+$/, '') : location.origin; }
+    function engEsc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function engLoad() {
+        try {
+            const c = JSON.parse(localStorage.getItem(ENG_LS_CUSTOM) || '[]');
+            if (Array.isArray(c)) {
+                engCustom = c.filter(function (x) { return x && x.id && typeof x.base === 'string'; });
+            }
+            const a = localStorage.getItem(ENG_LS_ACTIVE);
+            if (a && engById(a)) engActiveId = a;
+        } catch (e) { engCustom = []; }
+    }
+    function engSave() {
+        try {
+            localStorage.setItem(ENG_LS_CUSTOM, JSON.stringify(engCustom));
+            localStorage.setItem(ENG_LS_ACTIVE, engActiveId);
+        } catch (e) { /* 隐私模式/配额异常时静默 */ }
+    }
+
+    // 在线探测：必须用 __origFetch 绕过 API_BASE 改写，否则永远探到"当前"引擎
+    async function engProbe(e, timeoutMs) {
+        const abs = engAbsBase(e);
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs || 3000);
+        try {
+            const opt = { cache: 'no-store' };
+            if (ctrl) opt.signal = ctrl.signal;
+            const r = await __origFetch(abs + '/state', opt);
+            if (!r.ok) return { ok: false, text: 'HTTP ' + r.status };
+            const d = await r.json();
+            const persons = Array.isArray(d.persons) ? d.persons.length : (d.total || 0);
+            const depth = d.depth || 1;
+            return {
+                ok: true, persons: persons, depth: depth,
+                text: (d.width || '?') + '×' + (d.height || '?')
+                    + (depth > 1 ? '×' + depth + ' 层' : ' 单层')
+                    + ' · ' + persons + ' 人 · step ' + (d.step == null ? 0 : d.step)
+            };
+        } catch (err) {
+            if (err && err.name === 'AbortError') return { ok: false, text: '超时（3s 无响应）' };
+            return { ok: false, text: '连不上（服务未启动 / 地址错 / 未允许跨域）' };
+        } finally { clearTimeout(timer); }
+    }
+
+    function engUpdateBtn() {
+        const btn = document.getElementById('engineBtn');
+        if (!btn) return;
+        const e = engById(engActiveId);
+        const label = e ? e.name : '未设置';
+        btn.textContent = '⚙️ 引擎：' + label;
+        btn.title = '引擎设置（当前：' + label + (e ? ' @ ' + engAbsBase(e) : '') + '）';
+    }
+
+    function engRender() {
+        const wrap = document.getElementById('engList');
+        if (!wrap) return;
+        const rows = engAll().map(function (e) {
+            const picked = e.id === engPickId;
+            const st = engStatus[e.id];
+            let dot = '#94a3b8', stText = '未检测';
+            if (st) {
+                if (st.state === 'testing') { dot = '#f59e0b'; stText = '检测中…'; }
+                else if (st.state === 'ok') { dot = '#16a34a'; stText = st.text; }
+                else { dot = '#dc2626'; stText = st.text; }
+            }
+            const isActive = e.id === engActiveId;
+            const tags = (e.tags || []).map(function (t) {
+                return '<span style="display:inline-block;font-size:10px;padding:1px 6px;border-radius:99px;background:#eef2ff;color:#4f46e5;margin-right:4px;">' + engEsc(t) + '</span>';
+            }).join('');
+            const activeTag = isActive
+                ? '<span style="display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;background:#dcfce7;color:#15803d;margin-left:6px;">当前</span>'
+                : '';
+            const delBtn = e.id.indexOf('custom-') === 0
+                ? '<button data-act="del" data-id="' + engEsc(e.id) + '" style="padding:3px 9px;border:1px solid #fecaca;background:#fff;color:#dc2626;border-radius:5px;cursor:pointer;font-size:11px;">删除</button>'
+                : '';
+            return ''
+                + '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;margin-bottom:8px;border:1px solid ' + (picked ? '#2563eb' : '#e5e7eb') + ';border-radius:8px;background:' + (picked ? '#eff6ff' : '#fff') + ';cursor:pointer;">'
+                +   '<input type="radio" name="engPick" value="' + engEsc(e.id) + '"' + (picked ? ' checked' : '') + ' style="margin-top:4px;cursor:pointer;">'
+                +   '<div style="flex:1;min-width:0;">'
+                +     '<div style="font-size:13px;font-weight:600;color:#111827;">' + engEsc(e.name) + activeTag + '</div>'
+                +     '<div style="font-size:11px;color:#94a3b8;margin-top:2px;word-break:break-all;">' + engEsc(engAbsBase(e)) + ' · ' + engEsc(e.note) + '</div>'
+                +     (tags ? '<div style="margin-top:4px;">' + tags + '</div>' : '')
+                +     '<div style="font-size:11px;margin-top:4px;color:' + (st && st.state === 'fail' ? '#dc2626' : '#64748b') + ';">'
+                +       '<span style="color:' + dot + ';">●</span> ' + engEsc(stText)
+                +     '</div>'
+                +   '</div>'
+                +   '<div style="display:flex;flex-direction:column;gap:6px;">'
+                +     '<button data-act="test" data-id="' + engEsc(e.id) + '" style="padding:3px 9px;border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:5px;cursor:pointer;font-size:11px;">测试</button>'
+                +     delBtn
+                +   '</div>'
+                + '</label>';
+        });
+        wrap.innerHTML = rows.join('');
+    }
+
+    function engOpen() {
+        engPickId = engActiveId;
+        const box = document.getElementById('engAddBox');
+        if (box) box.style.display = 'none';
+        const msg = document.getElementById('engAddMsg');
+        if (msg) msg.textContent = '';
+        document.getElementById('engineModal').style.display = 'block';
+
+        // 全部先置为"检测中"，再并行探测
+        engStatus = {};
+        engAll().forEach(function (e) { engStatus[e.id] = { state: 'testing', text: '' }; });
+        engRender();
+        engAll().forEach(function (e) {
+            engProbe(e).then(function (r) {
+                engStatus[e.id] = { state: r.ok ? 'ok' : 'fail', text: r.text };
+                engRender();
+            });
+        });
+        // 构件区跟随"当前生效引擎"（构件作用于正在跑的引擎上下文）
+        engLoadComponents(engById(engActiveId));
+    }
+    function engClose() {
+        document.getElementById('engineModal').style.display = 'none';
+    }
+
+    // 清空渲染缓存与旧场景对象：切换引擎或重建构件后，强制按新 /state 全量重建
+    function engResetCaches() {
+        currentData = null;
+        lastStep = -1;
+        lastGridKey = null;
+        lastWallGridKey = null;
+        lastRoomGridKey = '';
+        cameraFramed = false;
+        __lastDetectStep = -1;
+        detectedFloors = [];
+
+        if (personGroup) { scene.remove(personGroup); personGroup = null; }
+        envClearGroup();
+        if (voxelMesh) {
+            scene.remove(voxelMesh);
+            voxelMesh.geometry.dispose();
+            voxelMesh.material.dispose();
+            voxelMesh = null;
+        }
+    }
+
+    // 真正切换：改 API_BASE + 清理渲染缓存 + 重建楼体 + 让目标引擎开始跑
+    function engApply(id) {
+        const e = engById(id);
+        if (!e) return;
+        API_BASE = e.base ? String(e.base).replace(/\/+$/, '') : '';
+        engActiveId = e.id;
+        engSave();
+
+        engResetCaches();
+
+        loadBuildingModel();   // 楼体从新的 API_BASE 重新拉取
+        sendCommand('start');  // 让目标引擎跑起来
+        engUpdateBtn();
+        addLog('⚙️ 已切换到引擎：' + e.name + '（' + engAbsBase(e) + '）', 'info');
+    }
+
+    // ---------- 构件：清单 / 装配（V1.1） ----------
+    //   只有实现了 /components 的引擎才能装配构件；旧引擎 MASON 是一体化 SimState，明确不支持。
+    let engCompState = null;
+
+    function engCompSelect(id, label, options, current) {
+        const opts = options.map(function (o) {
+            const ver = o.version ? ' @' + o.version : '';
+            const req = (o.requires && o.requires.length) ? '（依赖 ' + o.requires.join(',') + '）' : '';
+            const sel = (o.id === current) ? ' selected' : '';
+            const text = (o.label || (o.id + ver + req)) + (o.description ? ' · ' + o.description : '');
+            return '<option value="' + engEsc(o.id) + '"' + sel + '>'
+                + engEsc(text) + '</option>';
+        }).join('');
+        return '<label style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">'
+            + '<span style="width:56px;flex:none;color:#374151;">' + label + '</span>'
+            + '<select id="' + id + '" style="flex:1;min-width:0;padding:4px 6px;border:1px solid #cbd5e1;'
+            + 'border-radius:5px;font-size:12px;background:#fff;">' + opts + '</select>'
+            + '</label>';
+    }
+
+    function engRenderComponents() {
+        const box = document.getElementById('engComponents');
+        const applyBtn = document.getElementById('engCompApply');
+        if (!box) return;
+        if (!engCompState) {
+            box.innerHTML = '<span style="color:#94a3b8;">载入中…</span>';
+            return;
+        }
+        if (!engCompState.ok) {
+            if (applyBtn) applyBtn.disabled = true;
+            box.innerHTML = '<div style="color:#92400e;background:#fffbeb;border:1px solid #fde68a;'
+                + 'border-radius:6px;padding:8px 10px;line-height:1.6;">'
+                + engEsc(engCompState.error || '该引擎不支持构件清单') + '</div>';
+            return;
+        }
+        const cur = engCompState.current || {};
+        const opts = engCompState.options || {};
+        let html = '';
+        if (opts.agents && opts.agents.length) html += engCompSelect('engCompAgents', '智能体', opts.agents, cur.agents);
+        if (opts.fire && opts.fire.length) html += engCompSelect('engCompFire', '火焰', opts.fire, cur.fire);
+        if (opts.smoke && opts.smoke.length) html += engCompSelect('engCompSmoke', '烟气', opts.smoke, cur.smoke);
+
+        // 阶段 2/3：环境构件与 fire/smoke/agents 并列；渲染器是纯前端视图，选择保存在浏览器。
+        if (opts.environment && opts.environment.length) {
+            html += '<div style="margin-top:10px;padding-top:9px;border-top:1px dashed #e2e8f0;">'
+                + '<div style="color:#0f766e;font-weight:600;margin-bottom:6px;">环境构件'
+                + '<span style="color:#94a3b8;font-size:11px;font-weight:400;"> · 只读视图，切换不清零仿真</span></div>'
+                + engCompSelect('engCompEnv', '环境', opts.environment, cur.environment)
+                + engCompSelect('engCompEnvRenderer', '渲染器',
+                    opts.environmentRenderers || [], ENV_RENDERER)
+                + '<div id="engEnvInfo" style="margin:2px 0 0 64px;font-size:11px;color:#64748b;line-height:1.6;">'
+                + '当前环境 ' + engEsc(cur.environment || '自动')
+                + ' · 渲染器 ' + engEsc(ENV_RENDERER)
+                + '<br><span style="color:#94a3b8;">' + engEsc(engCompState.selection || '') + '</span></div>'
+                + '</div>';
+        }
+
+        // 设施：只读展示。一个设施需要位置/量级/触发时刻，勾一个类型造不出来，真正的实例来自场景 JSON。
+        if (opts.facilities) {
+            const facCur = cur.facilities || [];
+            let facHtml = '';
+            if (facCur.length) {
+                facHtml = facCur.map(function (f) {
+                    return '<label style="display:inline-flex;align-items:center;gap:4px;margin:0 10px 4px 0;color:#94a3b8;">'
+                        + '<input type="checkbox" checked disabled style="accent-color:#94a3b8;">'
+                        + engEsc(f.type) + ' · ' + engEsc(f.facilityId) + '</label>';
+                }).join('');
+            } else {
+                facHtml = '<span style="color:#94a3b8;">本场景未配置设施</span>';
+            }
+            html += '<div style="margin-top:8px;">'
+                + '<div style="color:#374151;margin-bottom:4px;">设施 '
+                + '<span style="color:#94a3b8;font-size:11px;">（只读：由场景 JSON 定义）</span></div>'
+                + '<div style="line-height:1.9;">' + facHtml + '</div>'
+                + '</div>';
+        }
+        html += '<div style="margin-top:8px;font-size:11px;color:#94a3b8;line-height:1.6;">'
+            + '烟火/智能体切换会重建仿真、状态清零；环境构件只换视图，事务失败（MOD-001/ENV-001）会保留原配置。</div>';
+        box.innerHTML = html;
+        if (applyBtn) applyBtn.disabled = false;
+    }
+
+    async function engLoadComponents(engine) {
+        engCompState = null;
+        engRenderComponents();
+        const applyBtn = document.getElementById('engCompApply');
+        if (applyBtn) applyBtn.disabled = true;
+        if (!engine) {
+            engCompState = { ok: false, error: '未选择引擎' };
+            engRenderComponents();
+            return;
+        }
+        const abs = engAbsBase(engine);
+        let r;
+        try {
+            r = await __origFetch(abs + '/components', { cache: 'no-store' });
+        } catch (e) {
+            engCompState = { ok: false, error: '连不上引擎：' + abs + '（服务未启动 / 地址错 / 未允许跨域）' };
+            engRenderComponents();
+            return;
+        }
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        // 老引擎没有 /components，其根路径兜底会返回 HTML（200）；按内容类型判定而不是只看状态码
+        if (r.status !== 200 || ct.indexOf('json') < 0) {
+            engCompState = { ok: false, error: notSupportedMsg(abs) };
+            engRenderComponents();
+            return;
+        }
+        try {
+            engCompState = await r.json();
+        } catch (e) {
+            engCompState = { ok: false, error: notSupportedMsg(abs) };
+        }
+        engRenderComponents();
+    }
+
+    function notSupportedMsg(abs) {
+        return '该引擎没有 /components 接口：' + abs
+            + '（旧引擎 MASON 是一体化 SimState，不支持构件装配；切到新引擎后可用）';
+    }
+
+    async function engApplyComponents() {
+        const msg = document.getElementById('engCompMsg');
+        const engine = engById(engActiveId);
+        if (!engine || !engCompState || !engCompState.ok) return;
+        const val = function (id) { const el = document.getElementById(id); return el ? el.value : null; };
+        const payload = {};
+        if (val('engCompAgents')) payload.agents = val('engCompAgents');
+        if (val('engCompFire')) payload.fire = val('engCompFire');
+        if (val('engCompSmoke')) payload.smoke = val('engCompSmoke');
+        if (val('engCompEnv')) payload.env = val('engCompEnv');
+        const rendererId = val('engCompEnvRenderer');
+        if (rendererId && rendererId !== ENV_RENDERER) setEnvRenderer(rendererId);
+
+        // 只换渲染器：纯前端视图，无需打扰后端，也不需要重建仿真。
+        if (Object.keys(payload).length === 0) {
+            msg.style.color = '#16a34a';
+            msg.textContent = '渲染器已切换为 ' + rendererId + '（仿真状态不变）';
+            engResetCaches();
+            loadBuildingModel();
+            addLog('🎨 环境渲染器切换为 ' + rendererId, 'info');
+            return;
+        }
+        msg.style.color = '#6b7280';
+        msg.textContent = '正在应用构件设置…';
+        try {
+            const r = await __origFetch(engAbsBase(engine) + '/reconfigure', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const d = await r.json();
+            if (!d.ok) {
+                msg.style.color = '#dc2626';
+                msg.textContent = (d.code ? '[' + d.code + '] ' : '') + (d.error || '应用失败');
+                return;
+            }
+            const cur = d.current || {};
+            msg.style.color = '#16a34a';
+            msg.textContent = cur.environment && !cur.fire
+                ? '环境已切换 · ' + cur.environment + '（只读视图，仿真状态保留）'
+                : '已重建 · 火 ' + cur.fire + ' / 烟 ' + cur.smoke + ' / 智能体 ' + cur.agents
+                  + (cur.environment ? ' / 环境 ' + cur.environment : '');
+            engResetCaches();
+            loadBuildingModel();
+            addLog('🧩 构件已应用：' + JSON.stringify(cur), 'info');
+            engLoadComponents(engine);
+        } catch (e) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '请求失败：' + (e && e.message ? e.message : e);
+        }
+    }
+
+    // 添加自定义引擎：先探测，通了才入库，避免存一堆死地址
+    async function engAddCustom() {
+        const nameEl = document.getElementById('engNameInput');
+        const urlEl = document.getElementById('engUrlInput');
+        const msg = document.getElementById('engAddMsg');
+        let url = (urlEl.value || '').trim();
+        if (!url) { msg.style.color = '#dc2626'; msg.textContent = '请填写引擎地址'; return; }
+        if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+        url = url.replace(/\/+$/, '');
+        try { new URL(url); } catch (e) {
+            msg.style.color = '#dc2626'; msg.textContent = '地址格式不合法'; return;
+        }
+        const dup = engAll().filter(function (e) { return engAbsBase(e) === url; })[0];
+        if (dup) { msg.style.color = '#dc2626'; msg.textContent = '该地址已存在：' + dup.name; return; }
+
+        msg.style.color = '#6b7280'; msg.textContent = '正在测试连接…';
+        const probe = await engProbe({ base: url });
+        if (!probe.ok) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '连接失败：' + probe.text;
+            return;
+        }
+        const name = (nameEl.value || '').trim() || ('自定义引擎 ' + (engCustom.length + 1));
+        const id = 'custom-' + Date.now().toString(36);
+        engCustom.push({
+            id: id, name: name, base: url,
+            note: '自定义引擎',
+            tags: [probe.depth > 1 ? '3D 多层' : '单层', probe.persons + ' 人']
+        });
+        engSave();
+        engStatus[id] = { state: 'ok', text: probe.text };
+        engPickId = id;
+        nameEl.value = ''; urlEl.value = '';
+        document.getElementById('engAddBox').style.display = 'none';
+        msg.textContent = '';
+        engRender();
+        addLog('➕ 已添加自定义引擎：' + name + '（' + url + '）', 'info');
+    }
+
+    document.getElementById('engineBtn').onclick = engOpen;
+    document.getElementById('engCloseX').onclick = engClose;
+    document.getElementById('engCancelBtn').onclick = engClose;
+    document.getElementById('engineModal').addEventListener('click', function (ev) {
+        if (ev.target && ev.target.id === 'engineModal') engClose();   // 点遮罩关闭
+    });
+    document.getElementById('engAddToggle').onclick = function () {
+        const box = document.getElementById('engAddBox');
+        box.style.display = box.style.display === 'none' ? 'block' : 'none';
+        if (box.style.display === 'block') document.getElementById('engUrlInput').focus();
+    };
+    document.getElementById('engTestAddBtn').onclick = engAddCustom;
+    document.getElementById('engCompApply').onclick = engApplyComponents;
+    document.getElementById('engApplyBtn').onclick = function () {
+        const e = engById(engPickId);
+        if (!e) return;
+        if (e.id === engActiveId) {
+            engClose();
+            addLog('⚙️ 已是当前引擎：' + e.name, 'info');
+            return;
+        }
+        engApply(engPickId);
+        engClose();
+    };
+    // 列表交互：选中 / 测试 / 删除（事件委托）
+    document.getElementById('engList').addEventListener('change', function (ev) {
+        const t = ev.target;
+        if (t && t.name === 'engPick') { engPickId = t.value; engRender(); }
+    });
+    document.getElementById('engList').addEventListener('click', async function (ev) {
+        const t = ev.target;
+        if (!t || !t.dataset || !t.dataset.act) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const id = t.dataset.id;
+        if (t.dataset.act === 'test') {
+            const e = engById(id);
+            if (!e) return;
+            engStatus[id] = { state: 'testing', text: '' };
+            engRender();
+            const r = await engProbe(e);
+            engStatus[id] = { state: r.ok ? 'ok' : 'fail', text: r.text };
+            engRender();
+        } else if (t.dataset.act === 'del') {
+            engCustom = engCustom.filter(function (x) { return x.id !== id; });
+            delete engStatus[id];
+            if (engActiveId === id) engActiveId = 'legacy';
+            if (engPickId === id) engPickId = engActiveId;
+            engSave();
+            engUpdateBtn();
+            engRender();
+            addLog('🗑️ 已删除自定义引擎（若为当前引擎已回退到 MASON）', 'info');
+        }
+    });
+    // 弹窗输入：回车提交
+    document.getElementById('engUrlInput').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') engAddCustom();
+    });
+
+    // 页面加载：恢复上次选中的引擎（只认持久化里存在的 id）
+    function engRestore() {
+        engLoad();
+        const e = engById(engActiveId);
+        if (e && e.base) API_BASE = String(e.base).replace(/\/+$/, '');
+        engUpdateBtn();
+        // 静默校验：保存的自定义引擎若已下线，回退到默认引擎，避免整页空转
+        if (e && e.base) {
+            setTimeout(function () {
+                engProbe(e).then(function (r) {
+                    if (!r.ok) {
+                        addLog('⚠️ 上次使用的引擎 ' + e.name + ' 已不可用（' + r.text + '），已回退到 MASON（旧）', 'error');
+                        if (engActiveId !== 'legacy') engApply('legacy');
+                    }
+                });
+            }, 1500);
+        }
+    }
+
     document.getElementById('startBtn').onclick = () => sendCommand('start');
     document.getElementById('pauseBtn').onclick = () => sendCommand('pause');
     document.getElementById('resumeBtn').onclick = () => sendCommand('resume');
@@ -5014,6 +5773,8 @@
         fetchState();
         setTimeout(pollState, 1000);
     }
+    // ★ 恢复上次选中的引擎（必须在首次 pollState / loadBuildingModel 之前）
+    engRestore();
     pollState();
 
     // ★ 体积烟雾: 独立低频轮询 /smokeVolume (服务器按时间缓存, 开销小)
@@ -5051,10 +5812,9 @@
     lastGridKey = null;
     // 同步UI: 下拉框选中简单房间, 标签更新
     const ms = document.getElementById('modelSelect');
-    if (ms) ms.value = 'simple';
+    if (ms) { ms.value = 'building'; ms.dispatchEvent(new Event('change')); }
     const cm = document.getElementById('currentModel');
-    if (cm) cm.textContent = '简单矩形房间';
-    fetch('/command', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'cmd=map_simple' });
+    if (cm) cm.textContent = 'BIM大楼模型';
     // ★ URL参数支持: ?model=building 直接进入BIM模式 (供headless截图/快捷访问)
     try {
         const _urlModel = new URLSearchParams(window.location.search).get('model');

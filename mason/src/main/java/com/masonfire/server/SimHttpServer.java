@@ -3,11 +3,24 @@ package com.masonfire.server;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.masonfire.agent.AgentModuleRegistry;
 import com.masonfire.agent.AgentOutput;
+import com.masonfire.bim.BuildingGeometry;
+import com.masonfire.bim.Solid3D;
+import com.masonfire.bim.Storey;
+import com.masonfire.config.ConfigException;
+import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ConfigLoader;
 import com.masonfire.config.ScenarioConfig;
+import com.masonfire.env.EnvironmentContract;
+import com.masonfire.env.EnvironmentInput;
+import com.masonfire.env.EnvironmentRegistry;
+import com.masonfire.env.EnvironmentSpec;
 import com.masonfire.core.SimContext;
 import com.masonfire.core.SimEngine;
+import com.masonfire.facility.FacilityType;
+import com.masonfire.fire.FireModelRegistry;
+import com.masonfire.fire.SmokeModelRegistry;
 import com.masonfire.grid.Grid2D;
 
 import java.io.ByteArrayOutputStream;
@@ -107,27 +120,116 @@ public final class SimHttpServer {
         }
     }
 
+    /** 跨域包装：允许前端从另一端口（老 8088 / 新 8089）访问本服务，实现引擎热切换。 */
+    static HttpHandler cors(final HttpHandler h) {
+        return new HttpHandler() {
+            @Override
+            public void handle(HttpExchange ex) throws IOException {
+                ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+                ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+                if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(204, -1);
+                    ex.close();
+                    return;
+                }
+                h.handle(ex);
+            }
+        };
+    }
+
+    /** /ifc_output/* 静态资源（building.glb、voxel_grid.voxel 等），供前端 Three.js 加载楼体。 */
+    static final class StaticDirHandler implements HttpHandler {
+        private final String ctx;
+        private final File baseDir;
+
+        StaticDirHandler(String ctx, String dir) {
+            this.ctx = ctx;
+            this.baseDir = new File(dir);
+        }
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String path = ex.getRequestURI().getPath();
+            if (path.startsWith(ctx)) {
+                path = path.substring(ctx.length());
+            }
+            if (path.startsWith("/")) {
+                path = path.substring(1);
+            }
+            if (path.isEmpty()) {
+                ex.sendResponseHeaders(404, -1);
+                ex.close();
+                return;
+            }
+            File requested = new File(baseDir, path).getCanonicalFile();
+            if (!requested.getPath().startsWith(baseDir.getCanonicalPath())) {
+                ex.sendResponseHeaders(403, -1);
+                ex.close();
+                return;
+            }
+            if (!requested.exists() || requested.isDirectory()) {
+                ex.sendResponseHeaders(404, -1);
+                ex.close();
+                return;
+            }
+            byte[] data = Files.readAllBytes(requested.toPath());
+            ex.getResponseHeaders().set("Content-Type", guessContentType(requested.getName()));
+            ex.getResponseHeaders().set("Content-Length", String.valueOf(data.length));
+            ex.sendResponseHeaders(200, data.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(data);
+            }
+        }
+    }
+
+    private static String guessContentType(String name) {
+        String lower = name.toLowerCase();
+        if (lower.endsWith(".glb") || lower.endsWith(".gltf")) return "model/gltf-binary";
+        if (lower.endsWith(".json")) return "application/json;charset=UTF-8";
+        if (lower.endsWith(".voxel")) return "application/octet-stream";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".html")) return "text/html;charset=UTF-8";
+        if (lower.endsWith(".js")) return "application/javascript;charset=UTF-8";
+        return "application/octet-stream";
+    }
+
     void start() throws Exception {
         if (defaultConfig != null) {
             controller.load(defaultConfig, outRoot, false);
         }
         server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/", new IndexHandler());
-        server.createContext("/state", new StateHandler());
-        server.createContext("/command", new CommandHandler());
-        server.createContext("/scenarios", new ScenariosHandler());
-        server.createContext("/loadScenario", new LoadScenarioHandler());
-        server.createContext("/loadMap", new LoadMapHandler());
-        server.createContext("/smokeVolume", new SmokeVolumeHandler());
-        server.createContext("/listMaps", new ListMapsHandler());
-        server.createContext("/ifc_output/semantic_info.json", new SemanticInfoHandler());
+        server.createContext("/", cors(new IndexHandler()));
+        server.createContext("/state", cors(new StateHandler()));
+        server.createContext("/command", cors(new CommandHandler()));
+        server.createContext("/scenarios", cors(new ScenariosHandler()));
+        server.createContext("/loadScenario", cors(new LoadScenarioHandler()));
+        server.createContext("/loadMap", cors(new LoadMapHandler()));
+        server.createContext("/smokeVolume", cors(new SmokeVolumeHandler()));
+        server.createContext("/listMaps", cors(new ListMapsHandler()));
+        server.createContext("/bimGeometry", cors(new BimGeometryHandler()));
+        // 阶段 1 环境契约：前端唯一的坐标/尺度/模型来源（不再直接读 semantic_info.json）
+        server.createContext("/environment", cors(new EnvironmentHandler()));
+        // 构件化 V1.1：构件清单与按选择重建引擎（引擎设置面板的「构件」区消费）
+        server.createContext("/components", cors(new ComponentsHandler()));
+        server.createContext("/reconfigure", cors(new ReconfigureHandler()));
+        // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
+        //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
+        //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
+        server.createContext("/ifc_output", cors(new StaticDirHandler("/ifc_output", "ifc_output")));
+        // ★ 阶段 1：此前这里用精确路径注册了 SemanticInfoHandler，返回全 0 的
+        //   originOffset/bbox（且字段名是驼峰，前端读的是 snake_case），按最长前缀匹配
+        //   覆盖了静态目录里那份真 semantic_info.json，导致「真 glb 配假坐标」。
+        //   现在语义文件由静态目录直出，权威值统一由 /environment 发布。
         // 旧前端的在线画图/存图端点：新引擎是场景 JSON 驱动的确定性仿真，不支持在线改图。
         // 返回 200 + ok:false 而非 404，避免旧前端 JS 抛异常影响主界面。
         ReadOnlyHandler readOnly = new ReadOnlyHandler();
-        server.createContext("/setBoundary", readOnly);
-        server.createContext("/setFireSources", readOnly);
-        server.createContext("/saveMap", readOnly);
-        server.createContext("/uploadMapImage", readOnly);
+        server.createContext("/setBoundary", cors(readOnly));
+        server.createContext("/setFireSources", cors(readOnly));
+        server.createContext("/saveMap", cors(readOnly));
+        server.createContext("/uploadMapImage", cors(readOnly));
         server.setExecutor(Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "masonfire-http");
             t.setDaemon(true);   // 嵌入式/测试场景可随主线程退出
@@ -166,27 +268,169 @@ public final class SimHttpServer {
         int speed = 4;                 // 每 60ms tick 步进数（约 66 步/秒，便于观察）
         boolean showPersons = true;
         boolean noFire = false;
+        /** 阶段 1：环境契约缓存；/environment 与 /state 的坐标字段都从这里派生。 */
+        EnvironmentSpec environment;
         /** finalizeRun 会关闭 agent 模块，故收尾前缓存终态画面，保证前端仍能显示最终人员分布。 */
         ObjectNode finalSnapshot;
         private ScheduledExecutorService exec;
 
+        /** 构件选择（null = 跟随场景文件）；reset/重载时据此重新套用，避免选中项被文件覆盖。 */
+        String selAgents;
+        String selFire;
+        String selSmoke;
+        /** 阶段 2：环境构件 id（components.env）；null = 按输入自动选择。 */
+        String selEnv;
+        /** 场景原始 configHash（未叠加 components: 签名），保证签名可重算、不累积。 */
+        String baseConfigHash;
+
         void load(Path configPath, Path outRoot, boolean stripFire) throws Exception {
-            stopAuto();
-            if (ctx != null) {
-                try { ctx.close(); } catch (Exception ignored) { /* 关闭异常不阻断 */ }
-            }
-            this.configPath = configPath;
             ConfigLoader loader = new ConfigLoader();
             ScenarioConfig loaded = loader.load(configPath);
             if (stripFire) {
                 loaded.fireSources.clear();
             }
+            applyComponentSelection(loaded);
+            this.configPath = configPath;
+            loadConfig(loaded, outRoot);
+        }
+
+        /**
+         * 把面板选择的构件写回配置，并重算 configHash（保持 run 目录可区分）。
+         *
+         * <p>环境构件不新增 Schema 字段：选择只进 {@code components:} 签名段，
+         * 与 fire/smoke/agents 并列；场景 JSON 与 {@code scenario-config.schema.json} 一字不改。
+         */
+        void applyComponentSelection(ScenarioConfig c) {
+            if (c == null) return;
+            if (c.configHash != null) {
+                this.baseConfigHash = c.configHash;
+            }
+            if (selAgents == null && selFire == null && selSmoke == null && selEnv == null) {
+                return;
+            }
+            if (selAgents != null) {
+                if (c.agents == null) { c.agents = new ScenarioConfig.Agents(); }
+                c.agents.moduleId = selAgents;
+            }
+            if (selFire != null) {
+                if (c.fire == null) { c.fire = new ScenarioConfig.Fire(); }
+                c.fire.modelId = selFire;
+            }
+            if (selSmoke != null) {
+                if (c.smoke == null) { c.smoke = new ScenarioConfig.Smoke(); }
+                c.smoke.model = selSmoke;
+            }
+            String base = baseConfigHash == null ? (c.configHash == null ? "" : c.configHash) : baseConfigHash;
+            c.configHash = ConfigHasher.sha256(base + "|" + componentSignature());
+        }
+
+        /** components: 选择签名（环境构件与其它三类并列），供 configHash 与 /components 复用。 */
+        String componentSignature() {
+            return "components:agents=" + (selAgents == null ? "-" : selAgents)
+                    + ";fire=" + (selFire == null ? "-" : selFire)
+                    + ";smoke=" + (selSmoke == null ? "-" : selSmoke)
+                    + ";env=" + (selEnv == null ? "-" : selEnv);
+        }
+
+        /** 当前生效的环境构件 id（未显式选择时按输入自动判定）。 */
+        String activeEnvId() {
+            return selEnv == null ? EnvironmentRegistry.defaultIdFor(environmentInput()) : selEnv;
+        }
+
+        /** 构造环境构件输入：只读 cfg / grid / geometry / ifc_output，绝不改仿真状态。 */
+        EnvironmentInput environmentInput() {
+            return new EnvironmentInput(cfg, ctx == null ? null : ctx.grid,
+                    ctx == null ? null : ctx.geometry, EnvironmentSpec.defaultBimDir());
+        }
+
+        /**
+         * 阶段 2：只换环境构件的事务性重建。
+         *
+         * <p>环境是纯只读视图，换它<b>不清零仿真</b>；但与其它构件一样走事务：
+         * 新契约完整构造成功才替换旧契约，任何 MOD-001 / ENV-001 都保留原环境继续跑。
+         */
+        EnvironmentSpec reconfigureEnvironment(String envId) throws ConfigException {
+            if (!EnvironmentRegistry.isKnown(envId)) {
+                throw new ConfigException("MOD-001", "components.env",
+                        "environment provider not found: " + envId);
+            }
+            EnvironmentSpec fresh = EnvironmentRegistry.describe(envId, environmentInput());
+            this.selEnv = envId;
+            this.environment = fresh;
+            if (cfg != null && baseConfigHash != null) {
+                cfg.configHash = ConfigHasher.sha256(baseConfigHash + "|" + componentSignature());
+            }
+            return fresh;
+        }
+
+        /**
+         * 用已解析的配置重建引擎（构件切换走这条路径，不再回读场景文件）。
+         *
+         * <p>事务性：先建新 context/engine，成功后才替换并关闭旧 context。这样构件 id 非法
+         * （MOD-001/MOD-002/MOD-003）时旧引擎仍在跑，前端不会因为一次误操作变成空壳。
+         *
+         * <p>重建使仿真状态归零——构件切换无法避免：{@code SimContext.fire}/{@code smoke}
+         * 是 final 字段，模型不能中途替换。
+         */
+        void loadConfig(ScenarioConfig loaded, Path outRoot) throws Exception {
+            SimContext newCtx = new SimContext(loaded, outRoot, "server");
+            SimEngine newEngine = new SimEngine(newCtx);
+            newEngine.init();
+            EnvironmentSpec newEnv = buildEnvironment(loaded, newCtx);
+            stopAuto();
+            SimContext old = this.ctx;
             this.cfg = loaded;
-            this.ctx = new SimContext(loaded, outRoot, "server");
-            this.engine = new SimEngine(ctx);
-            this.engine.init();
+            this.ctx = newCtx;
+            this.engine = newEngine;
+            this.environment = newEnv;
             this.finalized = false;
             this.finalSnapshot = null;
+            if (old != null) {
+                try { old.close(); } catch (Exception ignored) { /* 关闭异常不阻断 */ }
+            }
+        }
+
+        /**
+         * 阶段 1：把散落三处的环境信息汇总成一份契约。
+         * 仿真网格取 {@link Grid2D}，模型世界坐标取唯一的 {@code semantic_info.json}，
+         * 3D 增强层取 {@link BuildingGeometry}；三者不再各自对外发布坐标口径。
+         */
+        EnvironmentSpec buildEnvironment(ScenarioConfig c, SimContext cctx) {
+            EnvironmentInput in = new EnvironmentInput(c,
+                    cctx == null ? null : cctx.grid,
+                    cctx == null ? null : cctx.geometry,
+                    EnvironmentSpec.defaultBimDir());
+            String id = selEnv == null ? EnvironmentRegistry.defaultIdFor(in) : selEnv;
+            try {
+                EnvironmentSpec s = EnvironmentRegistry.describe(id, in);
+                s.componentId = id;
+                s.componentVersion = nonNull(EnvironmentRegistry.versionOf(id));
+                return s;
+            } catch (ConfigException e) {
+                // 环境构件是只读视图：装配失败不得阻断仿真启动，降级空契约 + 显式告警。
+                EnvironmentSpec s = EnvironmentSpec.create("environment-unavailable", in.bimDir);
+                s.componentId = id;
+                s.warnings.add("环境构件装配失败：" + e.render() + "；已降级为空契约");
+                s.checkScale();
+                return s;
+            }
+        }
+
+        /** /environment 与 /state 共用的契约实例；未加载场景时给一个只读空契约。 */
+        EnvironmentSpec environmentSpec() {
+            if (environment == null) {
+                environment = buildEnvironment(null, null);
+            }
+            return environment;
+        }
+
+        /** /state 的坐标字段也由环境契约派生，避免服务端再出现第二套数字。 */
+        void putEnvAlignment(ObjectNode root) {
+            EnvironmentSpec s = environmentSpec();
+            root.put("voxelSize", s.cellSizeM);
+            ArrayNode oo = mapper.createArrayNode();
+            oo.add(s.originOffset[0]).add(s.originOffset[1]).add(s.originOffset[2]);
+            root.set("originOffset", oo);
         }
 
         void reload(boolean stripFire) throws Exception {
@@ -284,7 +528,7 @@ public final class SimHttpServer {
                 root.putArray("fire"); root.putArray("smoke"); root.putArray("obstacle");
                 root.putArray("inside"); root.putArray("fireSources"); root.putArray("exits");
                 root.putArray("floorSlabs"); root.putArray("persons");
-                root.put("voxelSize", 0.5).putArray("originOffset");
+                putEnvAlignment(root);
                 root.put("running", false).put("finalized", false);
                 return root;
             }
@@ -401,10 +645,7 @@ public final class SimHttpServer {
             ArrayNode slabs = mapper.createArrayNode();
             slabs.add(0);
             root.set("floorSlabs", slabs);
-            root.put("voxelSize", cfg.grid.cellSizeM);
-            ArrayNode oo = mapper.createArrayNode();
-            oo.add(0).add(0).add(0);
-            root.set("originOffset", oo);
+            putEnvAlignment(root);
 
             ArrayNode pers = mapper.createArrayNode();
             for (int[] p : persons) {
@@ -713,7 +954,7 @@ public final class SimHttpServer {
             String name = null;
             if (q != null && q.contains("name=")) {
                 name = URLDecoder.decode(q.substring(q.indexOf("name=") + 5).split("&")[0],
-                        StandardCharsets.UTF_8);
+                        StandardCharsets.UTF_8.name());
             }
             Path p = (name == null || name.isEmpty()) ? null : scenariosDir.resolve(name);
             if (p == null || !Files.exists(p)) {
@@ -734,6 +975,249 @@ public final class SimHttpServer {
     }
 
     /** 在线画图/存图端点降级：返回 200 + ok:false，避免旧前端因 404 抛异常。 */
+    /**
+     * GET /components：列出可装配构件（智能体 / 火焰 / 烟气 / 设施），标注当前生效项与依赖。
+     *
+     * <p>版本与依赖取自注册表元信息，不实例化模型（避免为了"展示"就分配全场数组）。
+     * 设施只读：一个设施需要位置、量级等 spec，不是"勾一个类型"就能造出来的，真正生效的
+     * 设施由场景 JSON 的 {@code facilities[]} 定义。
+     */
+    final class ComponentsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode root = mapper.createObjectNode();
+            root.put("ok", true);
+            ObjectNode current = root.putObject("current");
+            if (controller.ctx != null) {
+                current.put("agents", controller.ctx.agentModule.id());
+                current.put("agentsVersion", controller.ctx.agentModule.version());
+                current.put("fire", controller.ctx.fire.id());
+                current.put("fireVersion", controller.ctx.fire.version());
+                current.put("smoke", controller.ctx.smoke.id());
+                current.put("smokeVersion", controller.ctx.smoke.version());
+            }
+            String envId = controller.activeEnvId();
+            current.put("environment", envId);
+            current.put("environmentVersion", nonNull(EnvironmentRegistry.versionOf(envId)));
+            String sig = controller.componentSignature();
+            // 面板展示用「实际生效构件」；configHash 用的原始签名单独保留，便于排查。
+            root.put("selection", sig.replace(";env=-", ";env=" + envId));
+            root.put("configSignature", sig);
+            if (controller.cfg != null) {
+                ArrayNode curFac = current.putArray("facilities");
+                for (ScenarioConfig.Facility f : controller.cfg.facilities) {
+                    ObjectNode n = curFac.addObject();
+                    n.put("facilityId", f.facilityId);
+                    n.put("type", f.type);
+                }
+            }
+
+            ObjectNode options = root.putObject("options");
+            ArrayNode agents = options.putArray("agents");
+            for (String id : AgentModuleRegistry.ids()) {
+                ObjectNode n = agents.addObject();
+                n.put("id", id);
+                String v = AgentModuleRegistry.versionOf(id);
+                n.put("version", v == null ? "" : v);
+            }
+            ArrayNode fires = options.putArray("fire");
+            for (String id : FireModelRegistry.ids()) {
+                ObjectNode n = fires.addObject();
+                n.put("id", id);
+                n.put("version", nonNull(FireModelRegistry.versionOf(id)));
+                ArrayNode req = n.putArray("requires");
+                for (String r : FireModelRegistry.requiresOf(id)) {
+                    req.add(r);
+                }
+            }
+            ArrayNode smokes = options.putArray("smoke");
+            for (String id : SmokeModelRegistry.ids()) {
+                ObjectNode n = smokes.addObject();
+                n.put("id", id);
+                n.put("version", nonNull(SmokeModelRegistry.versionOf(id)));
+                ArrayNode req = n.putArray("requires");
+                for (String r : SmokeModelRegistry.requiresOf(id)) {
+                    req.add(r);
+                }
+            }
+            // 阶段 2：环境构件与 fire/smoke/agents 并列；渲染器清单也由服务端统一给出，
+            // 前端不在代码里硬编码三个 id。
+            ArrayNode envs = options.putArray("environment");
+            for (String id : EnvironmentRegistry.ids()) {
+                ObjectNode n = envs.addObject();
+                n.put("id", id);
+                n.put("version", nonNull(EnvironmentRegistry.versionOf(id)));
+                n.put("description", EnvironmentRegistry.descriptionOf(id));
+                ArrayNode req = n.putArray("requires");
+                for (String r : EnvironmentRegistry.requiresOf(id)) {
+                    req.add(r);
+                }
+            }
+            ArrayNode envRenderers = options.putArray("environmentRenderers");
+            addRenderer(envRenderers, "bim-glb", "BIM glTF 真实模型", "读取 building.glb，视觉保真最高");
+            addRenderer(envRenderers, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry，可复现");
+            addRenderer(envRenderers, "grid2d", "俯视调试网格", "只画 obstacles / exits，便于对齐排错");
+
+            ArrayNode facs = options.putArray("facilities");
+            for (FacilityType t : FacilityType.values()) {
+                ObjectNode n = facs.addObject();
+                n.put("id", t.configName());
+                n.put("effectType", t.effectType());
+                n.put("unit", t.expectedUnit() == null ? "" : t.expectedUnit());
+            }
+            root.put("facilitiesEditable", false);
+            root.put("restartRequired", true);
+            root.put("environmentReadOnly", true);
+            root.put("note", "切换烟火/智能体构件会重建仿真、状态清零；环境构件是只读视图，切换保留仿真状态");
+            sendJson(ex, root);
+        }
+
+        private void addRenderer(ArrayNode arr, String id, String label, String note) {
+            ObjectNode n = arr.addObject();
+            n.put("id", id);
+            n.put("label", label);
+            n.put("description", note);
+        }
+    }
+
+    /**
+     * POST /reconfigure：按面板选择重建引擎。
+     *
+     * <p>body: {@code {"agents":"default","fire":"simplified-fire-v1","smoke":"simplified-v1"}}，
+     * 缺省字段表示沿用当前选择。
+     *
+     * <p>失败（MOD-001 未知构件 / MOD-002 版本不符 / MOD-003 依赖缺失）时**不替换引擎**，
+     * 返回 {@code code} 供前端精确提示，旧仿真继续可用。
+     */
+    final class ReconfigureHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            if (!"POST".equals(ex.getRequestMethod())) {
+                resp.put("ok", false).put("error", "POST required");
+                sendJson(ex, resp);
+                return;
+            }
+            if (controller.configPath == null) {
+                resp.put("ok", false).put("error", "尚未加载场景，无法重建");
+                sendJson(ex, resp);
+                return;
+            }
+            String body = new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+            String agents;
+            String fire;
+            String smoke;
+            String env;
+            try {
+                com.fasterxml.jackson.databind.JsonNode req = body.trim().isEmpty()
+                        ? mapper.createObjectNode() : mapper.readTree(body);
+                agents = textOf(req, "agents");
+                fire = textOf(req, "fire");
+                smoke = textOf(req, "smoke");
+                env = textOf(req, "env");
+            } catch (Exception e) {
+                resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
+                sendJson(ex, resp);
+                return;
+            }
+            if (agents != null && AgentModuleRegistry.versionOf(agents) == null) {
+                resp.put("ok", false).put("code", "MOD-001").put("error", "agent module not found: " + agents);
+                sendJson(ex, resp);
+                return;
+            }
+            if (fire != null && !FireModelRegistry.isKnown(fire)) {
+                resp.put("ok", false).put("code", "MOD-001").put("error", "fire model not found: " + fire);
+                sendJson(ex, resp);
+                return;
+            }
+            if (smoke != null && !SmokeModelRegistry.isKnown(smoke)) {
+                resp.put("ok", false).put("code", "MOD-001").put("error", "smoke model not found: " + smoke);
+                sendJson(ex, resp);
+                return;
+            }
+            if (env != null && !EnvironmentRegistry.isKnown(env)) {
+                resp.put("ok", false).put("code", "MOD-001").put("error", "environment provider not found: " + env);
+                sendJson(ex, resp);
+                return;
+            }
+
+            String prevAgents = controller.selAgents;
+            String prevFire = controller.selFire;
+            String prevSmoke = controller.selSmoke;
+            String prevEnv = controller.selEnv;
+            if (agents != null) { controller.selAgents = agents; }
+            if (fire != null) { controller.selFire = fire; }
+            if (smoke != null) { controller.selSmoke = smoke; }
+            if (env != null) { controller.selEnv = env; }
+
+            // 阶段 2：环境构件是只读视图，单独切换时走轻量事务（不清零仿真、不重启自动步进）。
+            boolean envOnly = env != null && agents == null && fire == null && smoke == null;
+            if (envOnly) {
+                try {
+                    EnvironmentSpec spec = controller.reconfigureEnvironment(env);
+                    resp.put("ok", true);
+                    ObjectNode ec = resp.putObject("current");
+                    ec.put("environment", env);
+                    ec.put("environmentVersion", nonNull(EnvironmentRegistry.versionOf(env)));
+                    resp.put("environmentSource", spec.source);
+                    resp.put("passabilityHash", spec.passabilityHash);
+                    resp.put("note", "环境构件已切换（只读视图，仿真状态保留）");
+                } catch (ConfigException ce) {
+                    controller.selEnv = prevEnv;
+                    resp.put("ok", false).put("code", ce.code()).put("error", ce.render());
+                }
+                sendJson(ex, resp);
+                return;
+            }
+            try {
+                ScenarioConfig fresh = new ConfigLoader().load(controller.configPath);
+                controller.applyComponentSelection(fresh);
+                controller.loadConfig(fresh, outRoot);
+                controller.startAuto();
+                resp.put("ok", true);
+                ObjectNode cur = resp.putObject("current");
+                cur.put("agents", controller.ctx.agentModule.id());
+                cur.put("agentsVersion", controller.ctx.agentModule.version());
+                cur.put("fire", controller.ctx.fire.id());
+                cur.put("fireVersion", controller.ctx.fire.version());
+                cur.put("smoke", controller.ctx.smoke.id());
+                cur.put("smokeVersion", controller.ctx.smoke.version());
+                cur.put("environment", controller.activeEnvId());
+                cur.put("environmentVersion", nonNull(EnvironmentRegistry.versionOf(controller.activeEnvId())));
+                resp.put("note", "已按新构件重建仿真（状态清零）");
+            } catch (ConfigException ce) {
+                controller.selAgents = prevAgents;
+                controller.selFire = prevFire;
+                controller.selSmoke = prevSmoke;
+                controller.selEnv = prevEnv;
+                resp.put("ok", false).put("code", ce.code()).put("error", ce.render());
+            } catch (Exception e) {
+                controller.selAgents = prevAgents;
+                controller.selFire = prevFire;
+                controller.selSmoke = prevSmoke;
+                controller.selEnv = prevEnv;
+                resp.put("ok", false).put("error", String.valueOf(e.getMessage()));
+            }
+            sendJson(ex, resp);
+        }
+
+        private String textOf(com.fasterxml.jackson.databind.JsonNode node, String field) {
+            if (node == null) {
+                return null;
+            }
+            com.fasterxml.jackson.databind.JsonNode v = node.get(field);
+            if (v == null || v.isNull()) {
+                return null;
+            }
+            String s = v.asText();
+            return s.isEmpty() ? null : s;
+        }
+    }
+
+    private static String nonNull(String s) {
+        return s == null ? "" : s;
+    }
+
     static final class ReadOnlyHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange ex) throws IOException {
@@ -745,20 +1229,88 @@ public final class SimHttpServer {
         }
     }
 
-    static final class SemanticInfoHandler implements HttpHandler {
+    /**
+     * 阶段 B / B4：3D 几何增强层端点。
+     *
+     * <p>只把 {@link BuildingGeometry#solids()} 暴露给建模视图；{@code /state} 与
+     * {@code com.masonfire.output.FrameRenderer} 仍消费单层 2D 网格。几何缺失时返回 {@code available:false}
+     * 与 {@code fallback:"2D"}，服务不报错、仿真照常（FR-05 降级路径）。
+     */
+    final class BimGeometryHandler implements HttpHandler {
+        private static final int MAX_SOLIDS = 2000;
+
         @Override
         public void handle(HttpExchange ex) throws IOException {
             ObjectNode root = mapper.createObjectNode();
-            ArrayNode slabs = mapper.createArrayNode();
-            slabs.add(0);
-            root.set("floorSlabs", slabs);
-            ArrayNode oo = mapper.createArrayNode();
-            oo.add(0).add(0).add(0);
-            root.set("originOffset", oo);
-            ArrayNode bbox = mapper.createArrayNode();
-            bbox.add(0).add(0).add(0).add(0).add(0).add(0);
-            root.set("buildingBboxWorld", bbox);
+            ArrayNode solids = mapper.createArrayNode();
+            ArrayNode storeys = mapper.createArrayNode();
+            ArrayNode warnings = mapper.createArrayNode();
+            BuildingGeometry g = controller.ctx == null ? null : controller.ctx.geometry;
+            boolean available = g != null && g.has3D();
+
+            root.put("available", available);
+            root.put("spatialModel", "grid2d");
+            root.put("note", "3D geometry is visualisation-only; never written back to simulation state");
+
+            if (available) {
+                String storey = controller.cfg != null && controller.cfg.bimPlan != null
+                        ? controller.cfg.bimPlan.storeyName : null;
+                root.put("storey", storey);
+                root.put("unitMetersPerUnit", g.unit().metersPerUnit());
+                root.put("schema", g.schema());
+                root.put("inputHash", g.inputHash());
+                for (Storey s : g.storeys()) {
+                    ObjectNode o = mapper.createObjectNode();
+                    o.put("name", s.name);
+                    o.put("index", s.index);
+                    o.put("elevationM", s.elevationM);
+                    storeys.add(o);
+                }
+                int emitted = 0;
+                for (Solid3D s : g.solids()) {
+                    if (emitted++ >= MAX_SOLIDS) {
+                        warnings.add("3D solids truncated at " + MAX_SOLIDS);
+                        break;
+                    }
+                    ObjectNode o = mapper.createObjectNode();
+                    o.put("kind", s.kind);
+                    o.put("storey", s.storey);
+                    o.put("baseZ", s.baseZ);
+                    o.put("heightM", s.heightM);
+                    ArrayNode poly = mapper.createArrayNode();
+                    for (double v : s.polygonXY) {
+                        poly.add(v);
+                    }
+                    o.set("polygonXY", poly);
+                    solids.add(o);
+                }
+                root.put("solidCount", Math.min(g.solids().size(), MAX_SOLIDS));
+                for (String w : g.warnings()) {
+                    warnings.add(w);
+                }
+                root.putNull("fallback");
+            } else {
+                root.put("solidCount", 0);
+                root.put("fallback", "2D");
+                warnings.add("3D geometry unavailable; falling back to 2D frame renderer");
+            }
+            root.set("storeys", storeys);
+            root.set("solids", solids);
+            root.set("warnings", warnings);
             sendJson(ex, root);
+        }
+    }
+
+    /**
+     * GET /environment —— environment-v1 唯一环境契约。
+     *
+     * <p>前端只从这里拿 {@code grid.cellSizeM} / {@code world.originOffset} /
+     * {@code render.modelUrl}，不再直接 fetch semantic_info.json、不再从 /state 猜尺度。
+     */
+    final class EnvironmentHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            sendJson(ex, EnvironmentContract.toJson(mapper, controller.environmentSpec()));
         }
     }
 }

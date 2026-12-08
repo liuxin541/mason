@@ -1,7 +1,8 @@
 # masonfire — 建筑火灾疏散仿真（MASON 生产包 `com.masonfire`）
 
-MASON 火疏散仿真核心生产包。PRD 基线 **PRD-PROD v2.7（冻结 2026-11-12）**，
-已封版里程碑 **V0.3 干预闭环**；本次入库含 Web 可视化服务（阶段 A）与 BIM SPF 解析骨架（阶段 B/B1）。
+MASON 火疏散仿真核心生产包。PRD 基线 **PRD-PROD v2.8（冻结 2026-11-13）**，
+已封版里程碑 **V0.3 干预闭环**；本次入库含 Web 可视化服务（阶段 A）与 V1.0
+阶段 B 真 BIM 子集导入 + 3D 几何增强层（B0~B5，FR-01）。
 
 > 本文件为 masonfire 模块的项目级 README（构建 / 运行 / 配置）。仓库根 `README.md`
 > 为 vendored MASON 框架文档，与本模块无关。
@@ -53,7 +54,7 @@ classpath `/spec/`）。字段全表见 PRD §7.1。主要段落：
 
 | 段落 | 内容 |
 |---|---|
-| `building` / `grid` | 几何（M1 内联矩形网格）、网格上限 [500,500] |
+| `building` / `grid` | 几何（内联矩形网格或 `ifc-subset-v1` 目标楼层投影）、网格上限 [500,500] |
 | `fireSources` / `fire` / `smoke` | FR-03/04 简化火烟模型参数 |
 | `agents` | 智能体数量、种子、模块（FR-07/FR-07b） |
 | `exits` | 出口 cell 集合、宽度、动态启停（FR-14） |
@@ -65,6 +66,23 @@ classpath `/spec/`）。字段全表见 PRD §7.1。主要段落：
 
 > 配置加载顺序（FR-06）：文件可读 → JSON 解析 → 必填字段 → Schema 校验 → schemaVersion 主版本
 > → Jackson 绑定 → 跨字段语义校验（CFG-001 / CFG-003 / CFG-008 / CFG-011）。
+> `bimFormat=ifc-subset-v1` 时再由 `ConfigLoader` 走 BIM 分支：解析 IFC → 推导目标楼层
+> 网格/出口 → 覆写 `grid.nx/ny` → `inputHash` 取 IFC 文件字节的 SHA-256。
+
+`building` 的 BIM 分支字段（v2.8 新增，既有内联场景无需填写，全部详见
+`docs/spec/ifc-subset-v1.md` 与 PRD §7.1）：
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| `building.bimFormat` | string | `ifc-subset-v1` 走真解析；`json-geometry-v1` 走内联矩形（默认） |
+| `building.bimPath` | string | 条件必填：IFC SPF 相对路径；绝对路径或含 `..` → `SEC-001`，日志仅留末级目录 |
+| `building.storey` | string / int | 目标楼层名或按标高升序的 0-based 序号；缺省首层；z 只用于选层与可视化，不参与网格 |
+| `building.origin` | [x,y,z] | 平面原点；`origin[2]` 只用于可视化/楼层对齐 |
+| `building.gridMax` | [nx,ny] | 推导网格上限，超 500×500 → `CFG-008`；几何超限 → `BIM-003` |
+
+BIM 分支下 `grid.nx/ny` 与 `exits[].cells` 可省略（由几何推导 / 由门导出）；
+`exits[].minItems` 在 v2.8 放宽为 0，配置中显式给出的出口优先于几何候选。
+最小可运行样例见 `scenarios/bim/bim-minimal.json`（`scenarios/bim/minimal.ifc`）。
 
 ## 4. 示例场景
 
@@ -79,12 +97,26 @@ classpath `/spec/`）。字段全表见 PRD §7.1。主要段落：
 | `m1-rescue` | 动态出口 + 救援队（FR-14/15） |
 | `m1-rescue-baseline` | 同几何无设施基线，用于 FR-17 对比 |
 | `sweep-example` | FR-12 参数扫描描述 |
+| `bim/bim-minimal` | FR-01 最小 IFC（1F，墙/门/楼板，mm 单位）真解析 |
+| `bim/bim-office-1f` | FR-01 真实样例 `一号办公楼1.ifc`（6.4 MB / 107,266 实体）目标楼层 1F |
 
-一键复现校验（5 场景 × 3 次，比对 environmentDigest / configHash / spawnSeed）：
+一键复现校验（**7 场景 × 3 次**，比对 environmentDigest / configHash / 逐帧物理状态与 §9 指标；
+前 5 个为 M1 内联场景，后 2 个为阶段 B BIM 场景）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/run-m1.ps1
+# 跳过重复构建：powershell -ExecutionPolicy Bypass -File scripts/run-m1.ps1 -Repeats 3 -SkipBuild
 ```
+
+输出 `[M1+BIM] PASS - 7 scenarios x 3 runs reproducible`。BIM 两个场景的
+`inputHash` 等于对应 IFC 文件字节的 SHA-256（`bim-office-1f` = `e181a7db…`，
+`bim-minimal` = `0e53a598…`），与配置串哈希路径区分。
+
+> 复现脚本比对的是 `environmentDigest` / `configHash` 与逐帧物理状态一致；两个 BIM 场景
+> 与 M1 场景一样配置 `maxSteps=200`，输出 `simulationStatus=timeout` /
+> `terminationReason=max_steps`、指标 `incomplete=true`、`exitCode=0`。
+> 这表示导入→仿真→输出链路成功且可复现，**不表示人员全部疏散完成**（详见
+> `docs/internal/stage-b-acceptance.md` §5 与 `stage-b-defects.md` B-D13）。
 
 ## 4.1 Web 可视化（M1，复用原前端）
 
@@ -122,7 +154,13 @@ java -Dfile.encoding=UTF-8 -cp "$CP" \
 
 HTTP 端点：`/`(HTML)、`/state`(兼容契约 JSON)、`/command`(POST `cmd=...`)、
 `/scenarios`(M1 场景列表)、`/loadScenario?name=...`(切换场景)、`/smokeVolume?stride=N`(体积烟雾)、
-`/ifc_output/semantic_info.json`(兼容桩)。
+`/bimGeometry`(3D 几何增强层，只读)、`/ifc_output/semantic_info.json`(兼容桩)。
+
+`/bimGeometry` 返回 `available` / `spatialModel=grid2d` / `storeys` / `solids`（最多 2000 个）
+/ `solidCount` / `unitMetersPerUnit` / `inputHash` / `warnings`；内联场景或 3D 缺失时返回
+`available:false, fallback:"2D"`，**只是不给可视化数据，不影响 `/state` 与仿真**。
+B4 已验证 `BuildingGeometry.without3D()` 的 `PlanExtractor` 结果逐 cell 与全量几何一致，
+即 3D 不写回流场 / 燃料 / 寻路。
 
 **旧前端地图面板零改动复用**：`/listMaps` 返回 M1 场景文件名列表，`/loadMap?name=...`
 按文件名加载同一场景，因此原界面的「地图列表 / 点击加载」可直接用于切换 M1 场景。
@@ -148,14 +186,74 @@ python scripts/verify_web_pixels.py \
 （`--headless=new --enable-unsafe-swiftshader --use-angle=swiftshader --screenshot=...`），
 复现命令见 `docs/evidence/m1-web/e2e-http.md` §3。
 
-## 4.2 BIM / IFC 解析（阶段 B 起步，B1）
+## 4.2 BIM / IFC 子集导入（阶段 B，B0~B5，FR-01）
 
-`com.masonfire.bim.SpfParser` 是零依赖的 ISO-10303-21 STEP SPF 子集解析器（Java 8），
-输出「实体类型 + 参数树」中间结构 `SpfModel`，**尚未做 IFC 语义映射**（B2 待
-`ifc-subset-v1` 白名单冻结）。支持跨行实体、STEP 字符串转义（含 `\X2\` 中文）、
-`#id` 引用、嵌套列表、枚举/数值/带类型参数；空文件或结构损坏抛 `BIM-001`。
-可传实体白名单以在大文件上只保留需要的参数树，同时仍统计全量类型分布。
+**边界（D-2 回退）**：仿真状态始终是**单层 2D 网格**（`runManifest.spatialModel=grid2d`）；
+3D 只作为几何 / 可视化增强层，不写回流场、燃料与寻路。多层、跨层疏散不进 V1.0。
+实现纯 Java 8、零新增第三方依赖，生产包 `com.masonfire.bim` 不 import legacy
+`sim.app.fireescape.*`。子集口径与维护人（`@liuxin541`）冻结在
+`docs/spec/ifc-subset-v1.md`（`docs/spec/` 第六份文件）。
 
+**导入链路**（`GeometryImporter` 为门面）：
+
+```
+IFC SPF 文件
+  └─ SpfParser           语法层：跨行实体 / STEP 转义(含 \X2\ 中文) / #id / 嵌套列表 / 白名单裁剪
+      └─ IfcSubsetImporter  语义层：单位 → 米系数、放置链世界坐标、楼层 / 墙段 / 门 / 楼板 / solid
+          └─ BuildingGeometry  不可变几何表（含 without3D() 降级视图）
+              ├─ PlanExtractor  目标楼层 → Grid2D + 出口候选 + 燃料覆盖（只读 2D 字段）
+              │    └─ ConfigLoader / SimContext → 仿真（BIM 分支替换 rectangle 构造点）
+              └─ SimHttpServer /bimGeometry → 可视化（storeys / solids / 标高 / z / 挤出高度）
+```
+
+要点：
+
+- **单位**：首个 `.LENGTHUNIT.` 推导米制系数；`IFCSIUNIT(MILLI,METRE)` → `0.001`；
+  缺失或不可推导 → `BIM-002`，不猜测换算。
+- **坐标**：`IFCLOCALPLACEMENT` 沿父链递归 compose `IFCAXIS2PLACEMENT3D`（平移 + 绕 Z 旋转）；
+  `building.origin` 作平面原点，`origin[2]` 只用于可视化。
+- **楼层**：按标高升序排序，`building.storey` 支持名称或 0-based 序号，找不到 → `CFG-001`；
+  缺省首层。z 只用于选层与可视化，不参与网格。
+- **几何主路径**：`IFCPOLYLINE` 中心线 + `IFCEXTRUDEDAREASOLID` / `IFCRECTANGLEPROFILEDEF`
+  取墙厚与挤出高度；Brep 封闭壳尽力提取外环，识别不出跳过并记 warning（不崩溃）。
+- **2D 投影**：墙段 → `IMPASSABLE`，门 → `DOOR` 与出口候选（边界门优先；无边界门时按距质心
+  最远取最多 4 个，按实体 id 确定性排序），静态可通行 cell → fuelLoad=1；
+  推导网格或面数超 `gridMax` → `BIM-003`。
+- **复现**：`inputHash` = IFC 文件字节 SHA-256（AC-01-04）；同一文件重复导入几何一致。
+  `without3D()` 与全量几何的 `PlanExtractor` 结果逐 cell 相同。
+
+错误码（详见 `docs/spec/ifc-subset-v1.md` §错误码与 `docs/internal/stage-b-defects.md`）：
+
+| 码 | 触发 |
+|---|---|
+| `BIM-001` | 空文件 / SPF 结构损坏 / 非 SPF 格式 |
+| `BIM-002` | 单位缺失或不可推导、几何异常、无几何 / `cellSizeM` 非法 |
+| `BIM-003` | BIM 推导网格尺寸或面数超 `gridMax` |
+| `CFG-001` / `CFG-008` | `bimFormat` 非法、缺 `bimPath` / 未知楼层 / `gridMax` 超 500×500 或非法 |
+| `CFG-002` / `CFG-013` | BIM 文件不存在（日志脱敏）/ 出口相邻无可通行 cell |
+| `SEC-001` | `bimPath` 绝对路径或含 `..`（日志脱敏，仅留末级目录） |
+
+真实样例实测（IFC2X3，Revit 2020 导出，`一号办公楼1.ifc`）：5 楼层、
+111 墙段 / 103 门 / 51 楼板 / 296 个 3D solid，1F 边界
+`[-10.12, -8.73, 27.63, 7.72]` m，42 条非致命 warning；`storey=1F` 导出 4 个出口候选。
+
+可直接跑最小与真实样例（从仓库根 `mason/` 执行）：
+
+```bash
+java -cp "mason/target/classes;mason/target/dependency/*" com.masonfire.cli.Main \
+     --config scenarios/bim/bim-office-1f.json --out runs --tag b5
+python scripts/_validate_output.py runs
+```
+
+字段对账（schema 叶子字段 ↔ PRD §7.1，v2.8 为 88/88 零差异）：
+
+```bash
+python scripts/audit_fields.py
+```
+
+阶段 B 验收证据、AC-01-01~06 逐条结果与遗留缺陷登记见
+`docs/internal/stage-b-acceptance.md` 与 `docs/internal/stage-b-defects.md`；
+`mvn -o clean verify` 全量日志存于 `runs/stage-b-verify.log`。
 
 ## 5. 运行产物
 
@@ -185,13 +283,31 @@ python scripts/_validate_output.py runs/gate
 
 ## 6. 文档与规范
 
-- 需求冻结件：`docs/internal/PRD_PROD.md`（**v2.7**，D-6 解冻对齐）；公开版 `docs/PRD.md` 同步
-- 验收记录：`docs/internal/v03-acceptance.md`；阶段计划 `docs/internal/v1-roadmap.md`、`next-steps.md`
-- Spec 集（`docs/spec/`）：`scenario-config.schema.json`、`output-spec.schema.json`、
-  `compare-report.schema.json`、`agent-module.md`、`facility-plugin.md`、`benchmark.md`
-- 源码包：`com.masonfire.{core,grid,fire,config,agent,facility,output,analysis,experiment,cli,reproduce,server,bim}`
-- 联调证据：`docs/evidence/m1-web/`（HTTP `/state` 样例、浏览器截图、AC-05-01 像素报告）
+- 需求冻结件：`docs/internal/PRD_PROD.md`（**v2.8**，D-6 解冻对齐 + B0 字段对齐）；
+  公开版 `docs/PRD.md` 为 PRD-PUBLIC v2.8
+- 验收记录：`docs/internal/v03-acceptance.md`（V0.3）、`stage-b-acceptance.md`（阶段 B B5）
+  、`stage-b-defects.md`（阶段 B 遗留缺陷清单，阶段 C C4 闭环输入）
+- 阶段计划：`docs/internal/v1-roadmap.md`、`next-steps.md`、`stage-b-plan.md`
+- 总方案：`docs/internal/master-plan.md`（现状基线 + 目录清理 + 专用→通用演进总纲）
+- 远期演进：`docs/internal/platform-evolution-plan.md`（专用→通用平台 P0~P3 路线，V1.1+ 方向，非 V1.0 承诺）
+- 目录清理：`docs/internal/cleanup-plan.md`（分类台账、重复版本核对、分步执行与验收；v1.1 标注 `ifc_output/` 为契约输入、不可清）
+- 现状对账：`docs/internal/master-plan-reconciliation.md`（总方案 ↔ 阶段 D 工作树只读对账）
+- P1 边界审计：`docs/internal/p1-boundary-audit.md`（包级依赖矩阵、耦合分级、W-01~W-14 拆解工单）
+- 阶段 D 专件：`docs/internal/stage-d-components.md`（构件化契约）、
+  `stage-d-environment-contract.md`（`environment-v1` 三真相源收口）、
+  `stage-d-environment-components.md`（环境构件化、三渲染器、可通行集合门禁）
+- 回写记录：`docs/internal/doc-rewrite-record.md`（2026-11-14 事实性口径回写清单）
+- Spec 集（`docs/spec/`，**六份**）：`scenario-config.schema.json`、`output-spec.schema.json`、
+  `compare-report.schema.json`、`agent-module.md`、`facility-plugin.md`、`benchmark.md`、
+  `ifc-subset-v1.md`（v2.8 新增第六份，B0 冻结，维护人 `@liuxin541`）
+- 源码包：`com.masonfire.{core,grid,fire,config,agent,facility,output,analysis,experiment,cli,reproduce,server,bim,env}`（`env` 为阶段 D 环境构件包）
+- 联调证据：`docs/evidence/m1-web/`（HTTP `/state` 样例、浏览器截图、AC-05-01 像素报告）、
+  `runs/stage-b-verify.log`（阶段 B 全量门禁）
+- 字段对账：`python scripts/audit_fields.py`（schema 叶子字段 ↔ PRD §7.1）
 
-> D-6 解冻已完成：PRD §7.1 叶子字段补至 **86/86 与 schema 零差异**，并登记偏差 2
-> （`junit-vintage-engine` 桥）与偏差 3（`output.json` 内嵌 trajectory + `trajectory.jsonl` 双形态）；
-> 未伪造独立复核人签署。
+> D-6 解冻（v2.7）把 §7.1 补至 86/86 零差异，并登记偏差 2（`junit-vintage-engine` 桥）
+> 与偏差 3（`output.json` 内嵌 trajectory + `trajectory.jsonl` 双形态）；B0（v2.8）新增
+> `building.bimPath` / `building.storey` 后为 **88/88 零差异**。
+> D-2 已回退并写实：仿真状态仍单层 2D，3D 仅几何 / 可视化增强层。
+> 未伪造独立复核人签署（D-5 仍待指定非 owner 复核人，卡阶段 C7 对外发布）；
+> `docs/internal/` 是否 `git add -f` 入库仍待 owner 裁决。
