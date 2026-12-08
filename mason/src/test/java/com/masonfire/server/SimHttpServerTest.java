@@ -377,6 +377,15 @@ class SimHttpServerTest {
 
         // 换一个服务实例（同一 outRoot）模拟进程重启：任务表应被扫描恢复
         srv.stop();
+
+        // 再手写一份"崩溃时正在跑"的 job.json（state=running，2 行已完成），验证重启改判 interrupted
+        String crashedId = "job-crashed-1";
+        Path crashedDir = tmp.resolve("runs").resolve("_matrix").resolve(crashedId);
+        Files.createDirectories(crashedDir);
+        Files.writeString(crashedDir.resolve("job.json"), "{\"jobId\":\"" + crashedId + "\","
+                + "\"scenario\":\"m1-no-fire.json\",\"exitFlow\":false,\"seeds\":[1,2],"
+                + "\"state\":\"running\",\"progress\":2,\"total\":4,\"rows\":[],\"summary\":{}}",
+                StandardCharsets.UTF_8);
         SimHttpServer restarted = new SimHttpServer();
         restarted.port = 0;
         restarted.scenariosDir = TestFixtures.scenario("m1-smoke-basic.json").getParent();
@@ -393,6 +402,16 @@ class SimHttpServerTest {
             assertTrue(restored.path("ok").asBoolean(), "重启后应能读到历史任务: " + restored);
             assertEquals("done", restored.path("state").asText());
             assertEquals(4, restored.path("rows").size(), "逐行结果也应恢复");
+
+            // 崩溃残留：running 必须改判 interrupted，既不自动续跑、也不谎报完成
+            JsonNode crashed = M.readTree(new String(client.send(HttpRequest.newBuilder(
+                            URI.create(base2 + "/compareMatrix?jobId=" + crashedId))
+                    .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray()).body(), StandardCharsets.UTF_8));
+            assertEquals("interrupted", crashed.path("state").asText(), "running 应改判 interrupted: " + crashed);
+            assertEquals(2, crashed.path("progress").asInt());
+            String onDisk = Files.readString(crashedDir.resolve("job.json"), StandardCharsets.UTF_8);
+            assertTrue(onDisk.contains("interrupted"), "改判结果必须回写磁盘: " + onDisk);
         } finally {
             restarted.stop();
             // 交回给 tearDown 的 srv 一个已停止实例，避免重复 stop 报错
