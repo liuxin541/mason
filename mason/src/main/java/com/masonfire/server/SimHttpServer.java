@@ -262,6 +262,29 @@ public final class SimHttpServer {
 
     /** 停止服务并释放资源；集成测试与嵌入式调用使用。 */
     void stop() {
+        // 先停矩阵任务：只关 server 的话 worker 会继续在后台把 20 局跑完，CPU 白烧、还往 outRoot 写
+        boolean hadRunning = false;
+        for (CompareJob j : jobs.values()) {
+            if ("running".equals(j.state)) {
+                j.cancelRequested = true;
+                j.runEpoch++;          // 与 /cancelMatrix 同语义：旧 worker 在下一个检查点退出
+                j.state = "interrupted";
+                persistJob(j);         // 停机是正常退出，落盘成可续跑状态而非 failed
+                hadRunning = true;
+            }
+        }
+        matrixPool.shutdown();
+        if (hadRunning) {
+            try {
+                // 给当前正在跑的那一局收尾时间，再强停，避免半截 output 目录
+                if (!matrixPool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    matrixPool.shutdownNow();
+                }
+            } catch (InterruptedException ie) {
+                matrixPool.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
         if (server != null) {
             server.stop(0);
             server = null;

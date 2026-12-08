@@ -462,6 +462,75 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-19: 停服时正在跑的矩阵落成 interrupted 且 worker 不再后台续跑，重启可续")
+    void stopInterruptsRunningMatrix() throws Exception {
+        JsonNode sub = M.readTree(text("/compareMatrix?name=m1-coordinated.json&seeds=1,2,3&exitFlow=true"));
+        String jobId = sub.path("jobId").asText();
+        assertEquals(6, sub.path("total").asInt());
+        for (int i = 0; i < 80; i++) {              // 等到"跑了一部分但没跑完"
+            JsonNode s = json("/compareMatrix?jobId=" + jobId);
+            if (s.path("progress").asInt() >= 1 && s.path("progress").asInt() < 6) {
+                break;
+            }
+            if ("done".equals(s.path("state").asText())) {
+                break;                              // 跑太快也不阻塞，下面用落盘状态判断
+            }
+            Thread.sleep(200);
+        }
+
+        srv.stop();                                  // 停机：必须把任务收成可续状态并让 worker 停下
+
+        Path jobJson = tmp.resolve("runs").resolve("_matrix").resolve(jobId).resolve("job.json");
+        JsonNode saved = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        String st = saved.path("state").asText();
+        assertTrue("interrupted".equals(st) || "done".equals(st), "停机后不应停在 running: " + saved);
+        int progress = saved.path("progress").asInt();
+        Thread.sleep(1500);
+        JsonNode later = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        assertEquals(progress, later.path("progress").asInt(), "停机后 worker 不得继续跑（进度不许再涨）");
+        assertEquals(st, later.path("state").asText());
+
+        // 重启同 outRoot：任务可被续跑到 total
+        SimHttpServer restarted = new SimHttpServer();
+        restarted.port = 0;
+        restarted.scenariosDir = TestFixtures.scenario("m1-smoke-basic.json").getParent();
+        restarted.outRoot = tmp.resolve("runs");
+        restarted.defaultConfig = TestFixtures.scenario("m1-smoke-basic.json");
+        restarted.start();
+        srv = restarted;
+        try {
+            if (!"done".equals(st)) {
+                String base2 = "http://127.0.0.1:" + restarted.actualPort();
+                HttpResponse<byte[]> rs = client.send(HttpRequest.newBuilder(
+                                URI.create(base2 + "/compareMatrix?jobId=" + jobId + "&resume=1"))
+                        .timeout(Duration.ofSeconds(20)).GET().build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+                assertTrue(new String(rs.body(), StandardCharsets.UTF_8).contains("\"resumed\":true"),
+                        "停机留下的任务必须可续跑");
+                JsonNode finished = null;
+                for (int i = 0; i < 400; i++) {
+                    HttpResponse<byte[]> st2 = client.send(HttpRequest.newBuilder(
+                                    URI.create(base2 + "/compareMatrix?jobId=" + jobId))
+                            .timeout(Duration.ofSeconds(10)).GET().build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+                    finished = M.readTree(new String(st2.body(), StandardCharsets.UTF_8));
+                    if ("done".equals(finished.path("state").asText())) {
+                        break;
+                    }
+                    Thread.sleep(250);
+                }
+                assertNotNull(finished);
+                assertEquals("done", finished.path("state").asText(), finished.toString());
+                assertEquals(6, finished.path("rows").size(), "续跑补齐且不重复");
+            }
+        } finally {
+            if (srv != null && srv != restarted) {
+                srv = restarted;
+            }
+        }
+    }
+
+    @Test
     @DisplayName("AC-M1-18: 协同参数在加载期生效，/components 暴露参数与知识传播统计")
     void coordinatedParamsApplyOnLoad() throws Exception {
         String d0 = System.getProperty("mason.coordinated.discoverCells");
