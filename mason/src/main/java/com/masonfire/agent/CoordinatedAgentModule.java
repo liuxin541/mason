@@ -36,7 +36,7 @@ import com.masonfire.grid.Grid2D;
 public class CoordinatedAgentModule extends DefaultAgentModule {
 
     public static final String ID = "coordinated";
-    public static final String VERSION = "0.4.0";
+    public static final String VERSION = "0.5.0";
 
     /** 「看得见门」的路径代价上限（cell 数，≈ 3m）。init 期从系统属性读取，便于同进程内逐次加载调参。 */
     private int discoverPathCells = 6;
@@ -54,6 +54,14 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     /** 出口票数暂存（按出口序号）+ 本次被写过的位置，O(票数) 复位。 */
     private int[] votes;
     private int[] votesTouched;
+    /** 累计「因指挥广播改写知识」的人次（同一 agent 改一次算一次），供面板与实验脚本读取。 */
+    private long guidanceAdopted;
+    /** 已注入过的广播版本（同一指令只注入一次，避免每步强制导致振荡）。 */
+    private int seenGuidanceVersion = -1;
+    /** 当前生效的广播出口（-1 无）；用于「被否决后不再重试」的判定。 */
+    private int guidanceExitActive = -1;
+    /** 因信任阈值不足而放弃广播出口的人次。 */
+    private long guidanceRejected;
     private int seenExitVersion = Integer.MIN_VALUE;
 
     @Override
@@ -89,6 +97,10 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
 
     @Override
     public void step(SimContext ctx, double dt) throws SimException {
+        // 指挥广播：指挥员宣布的出口按「高权威度信息」直接写入全员知识。
+        // 只是"知道了"，真要不要走由 preferredExitFor + preferenceMargin(=trustMargin) 把关——
+        // 广播出口明显更差时 agent 仍走自己的 F/S/C 判断，不盲从。
+        applyGuidance(ctx);
         // 出口集合变化（窗户破拆 / 预设关闭）会让出口序号语义漂移：清空知识重新发现
         if (ctx.exitSetVersion != seenExitVersion) {
             seenExitVersion = ctx.exitSetVersion;
@@ -99,6 +111,47 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
             }
         }
         super.step(ctx, dt);   // 默认 8 步流程，末尾回调 afterExitAssignment
+    }
+
+    /**
+     * 把当前广播出口写入所有活动 agent 的知识。
+     *
+     * <p><b>只在"新指令"时注入一次</b>（比对 {@link SimContext#guidanceVersion}）：广播是信息，
+     * 不是每步强制的方向盘。若每步都覆写，agent 会被"指挥偏好"和"现场更优出口"来回拉扯，
+     * 在瓶颈处形成无意义振荡；一次性注入后，是否真的走仍由信任阈值在决策层把关。
+     */
+    private void applyGuidance(SimContext ctx) {
+        int g = ctx.guidanceExit;
+        if (g < 0) {
+            guidanceExitActive = -1;                 // 撤销后不再做否决判定
+            return;
+        }
+        if (knownExit == null) {
+            return;
+        }
+        if (ctx.guidanceVersion == seenGuidanceVersion) {
+            return;                                  // 同一条指令，不重复注入
+        }
+        AgentRecords rec = records();
+        FlowFieldSet set = flowFields();
+        if (rec == null || set == null || g >= set.exitCount()) {
+            return;
+        }
+        seenGuidanceVersion = ctx.guidanceVersion;
+        guidanceExitActive = g;
+        for (int i = 0; i < rec.count; i++) {
+            if (!rec.state(i).isActive()) continue;
+            if (knownExit[i] != g) {
+                knownExit[i] = (short) g;
+                learnStep[i] = ctx.step;
+                guidanceAdopted++;
+            }
+        }
+    }
+
+    @Override
+    public boolean consumesGuidance() {
+        return true;
     }
 
     @Override
@@ -133,6 +186,17 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
             if (!rec.state(i).isActive()) continue;
             int cell = rec.cellIndex[i];
             if (cell < 0) continue;
+
+            // 0) 指挥广播被否决后不再重试：若本步实际选的不是广播出口，
+            //    说明信任阈值判定「广播出口明显更差」，此后按自己的判断走，
+            //    否则每步都会"偏好→否决→再偏好"，在瓶颈处形成振荡（实测 reroute 90+ 次）
+            if (guidanceExitActive >= 0 && knownExit[i] == guidanceExitActive
+                    && rec.chosenExit[i] != guidanceExitActive) {
+                knownExit[i] = -1;
+                learnStep[i] = -1;
+                guidanceRejected++;
+                continue;
+            }
 
             if (knownExit[i] < 0) {
                 // 1) 直接发现：默认评分出口的路径代价足够短
@@ -273,7 +337,15 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         m.put("trustMargin", trustMargin);
         m.put("known", knownCount());
         m.put("avgLearnStep", Math.round(averageLearningStep() * 10.0) / 10.0);
+        m.put("guidanceAdopted", guidanceAdopted);
+        m.put("guidanceRejected", guidanceRejected);
+        m.put("consumesGuidance", true);
         return m;
+    }
+
+    /** 因指挥广播改写知识的人次（同一 agent 每次改写都计一次）。 */
+    public long guidanceAdopted() {
+        return guidanceAdopted;
     }
 
     private static int clamp(int v, int lo, int hi) {

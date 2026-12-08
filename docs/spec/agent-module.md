@@ -7,6 +7,7 @@ Owner：智能体模块负责人
 r2 变更：incapacitated 占位语义、耦合双阈值命名空间、§4.6 出口选择代价归一化口径  
 r3 变更：删除与 PRD 冲突/无机制的 4 个行为参数；避烟判定每步执行；`dt_cell` 条件式；§4.6 缓存粒度改为 `(exitId, cell)` + `doseField` 全场预计算  
 r4 变更（2026-12-09，纯增量，不改既有字段语义）：§1 补两个 `default` 方法 `exitFlowActive()` / `moduleInfo()`；新增 §4.7 协同模块（`coordinated`）运行期参数表与 Web 注入口径
+r5 变更（2026-12-09）：§1 再补 `consumesGuidance()`；新增 §4.8 指挥广播（`/guidance`、`SimContext.guidance*`、`interventions.jsonl` 旁路落盘）与三条实现护栏；`coordinated` 升 0.5.0（场景 `moduleVersion` 同步）
 冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
 
 ## 1. 接口签名
@@ -231,6 +232,38 @@ cost(e) = α·F(e) + β·S(e) + γ·C(e)                                        
 2. 注入前统一 `clamp` 到上表范围，**越界直接拒绝整组参数**（`ok:false` + 指明哪个参数），不写半套配置；
 3. 这三个参数**不写入 `RunManifest`**——它们是实验自变量而非运行语义，须由实验方在报告/论文中连同场景与 `exitFlow` 一起记录；
 4. 面板统计经 `moduleInfo()` 暴露，键为 `discoverCells` / `shareRadius` / `trustMargin` / `known`（当前已知出口人数）/ `avgLearnStep`（平均习得步，一位小数，`-1` 表示尚无人获知）。`known` 与 `avgLearnStep` 每步随状态变化，只用于观察，不参与任何判据。
+
+### 4.8 指挥广播（guidance，仿真期人工干预）
+
+**语义**：指挥员宣布"请前往某出口"。这是**一条信息**，不是改道指令——是否采纳由模块决定，采纳后仍受 §4.7 的信任阈值约束。
+
+**接口**
+
+| 位置 | 内容 |
+|---|---|
+| `SimContext` | `guidanceExit`（出口序号，-1 无）、`guidanceStep`（下发步）、`guidanceVersion`（每次下发/撤销 +1） |
+| HTTP | `GET|POST /guidance?exitId=<出口 id>`，`exitId=clear` 撤销；未知 id 返回 `ok:false` + 可用 id 列表 |
+| `/state` | 新增 `guidance{exitId,exitIndex,step,consumedByModule}`；`exits[]` 每项新增 `exitId` |
+| `/components` | `current.moduleInfo.guidanceAdopted` / `guidanceRejected` |
+| 落盘 | `<runDir>/interventions.jsonl`（JSON Lines，**旁路文件**，不属于 output 契约） |
+
+**模块差异**：`AgentModule.consumesGuidance()` 默认 `false`——**`default` 模块完全不读**，因此不开广播时任何场景数值逐位不变（`AC-M1-20b` 用轨迹 SHA-256 钉死）。`coordinated` 覆写为 `true`。
+
+**三条实现护栏（都是踩过坑才定下来的）**
+
+1. **只在版本变化时注入**：若每步强制覆写，agent 会被"指挥偏好"与"现场更优出口"来回拉扯。改为出一条指令注入一次。
+2. **被否决即放弃**：注入后若 `assignExits` 实际选的不是广播出口（说明按 `trustMargin` 判定它明显更差），清掉该 agent 的这条知识、之后按自己判断走。**不加这条时实测单人重规划 95 次、整场 899 步超时只出 20/30**；加上后 max=2 次、全员撤离。
+3. **不写 `RunManifest`**：广播是实验自变量，由 `interventions.jsonl` 与实验记录承载，不污染运行语义字段。
+
+**实测**（`m1-coordinated-open`，30 agent，3 出口，flow-rate，`trustMargin=0.3`）
+
+| 干预 | 状态 | 步数 | 撤离 |
+|---|---|---|---|
+| 无引导 | complete | 196 | 30/30 |
+| 广播 `exit-east` | complete | **188** | 30/30 |
+| 广播 `exit-west` | complete | **263** | 30/30 |
+
+即：引导的价值取决于**出口选择是否合理**（好出口 −4% 时间，差出口 +34%），不是"有指挥就更快"。这条差异正是 §4.7 信任阈值可以做敏感性分析的地方。
 
 ## 5. 方向编码
 

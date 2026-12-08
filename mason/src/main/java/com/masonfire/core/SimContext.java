@@ -74,6 +74,29 @@ public final class SimContext implements AutoCloseable {
      */
     public int exitSetVersion;
 
+    // ============================================================
+    // 指挥广播（仿真期人工干预，V1.2 实验特性）
+    // ============================================================
+
+    /**
+     * 指挥员当前广播的出口序号（-1 = 无指引）。
+     *
+     * <p>语义是「指挥员宣布：请前往这个出口」——一条高权威度的信息，不是强制改道。
+     * 是否真的切换由各模块自己的信任规则决定：{@code coordinated} 采纳并受 {@code trustMargin}
+     * 约束，{@code default} 完全不读（保证不开广播时数值逐位不变）。
+     */
+    public volatile int guidanceExit = -1;
+
+    /** 广播下发时的步号（-1 = 无指引），用于报告与前端回显。 */
+    public volatile int guidanceStep = -1;
+
+    /**
+     * 广播版本号：每次下发/清除 +1。模块据此判断「新指令」而非每步重复处理，
+     * 也便于以后做多条指令排队。
+     */
+    public volatile int guidanceVersion = 0;
+
+
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
         this(cfg, outRoot, runTag, Paths.get("logs"));
     }

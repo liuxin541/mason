@@ -839,6 +839,18 @@
                            style="width:62px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
             </div>
             <div id="moduleInfo" style="margin-top:6px; font-size:12px; color:#9cf;"></div>
+            <div style="margin-top:10px; padding-top:8px; border-top:1px dashed #333; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="font-size:12px; color:#f3b;">指挥干预</span>
+                <select id="gdExitSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
+                <button id="gdSetBtn">广播引导</button>
+                <button id="gdClearBtn">撤销引导</button>
+                <span id="gdStatus" style="font-size:12px; color:#9cf;">无指引</span>
+            </div>
+            <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
+                指挥广播是「宣布」不是「命令」：只有 <b>coordinated</b> 采纳，且仍受信任阈值约束
+                （广播出口明显更差时 agent 会自己找路）；<b>default</b> 完全无感。
+                每次下发/撤销都会追加一行 <code>interventions.jsonl</code> 供实验记录。
+            </p>
             <p style="font-size:12px; color:#aaa; margin:8px 0 0;">
                 切换后点击左侧场景即按所选模块重新加载：<b>default</b> 为基线行为，
                 <b>coordinated</b> 为协同疏散（发现-传播-承诺），三个参数在<b>加载时</b>生效。
@@ -2055,6 +2067,7 @@
             .then(d => {
                 currentData = d;
                 updateStats(d);
+                if (typeof refreshGuidance === 'function') refreshGuidance(d);
                 detectRooms();
                 update3DWorld(d);
                 // ★ GPU 粒子系统：同步火源物理参数与浓度场 (粒子烟雾已由体积渲染接管)
@@ -5737,6 +5750,45 @@
         }).catch(() => {});
     }
 
+    // 指挥广播：出口下拉（来自 /state.exits 的 exitId）+ 下发/撤销 + 状态回显
+    let gdExitsReady = false;
+    function refreshGuidance(st) {
+        const sel = document.getElementById('gdExitSel');
+        const status = document.getElementById('gdStatus');
+        if (!sel || !status) return;
+        if (!gdExitsReady && st && Array.isArray(st.exits)) {
+            const ids = [];
+            st.exits.forEach(e => { if (e && e.exitId && !ids.includes(e.exitId)) ids.push(e.exitId); });
+            if (ids.length) {
+                sel.innerHTML = '';
+                ids.forEach(id => {
+                    const o = document.createElement('option');
+                    o.value = id; o.textContent = id;
+                    sel.appendChild(o);
+                });
+                gdExitsReady = true;
+            }
+        }
+        const g = (st && st.guidance) || null;
+        if (!g || !g.exitId) {
+            status.textContent = '无指引';
+            status.style.color = '#9cf';
+        } else {
+            status.textContent = `指引：${g.exitId}（第 ${g.step} 步）` + (g.consumedByModule ? '' : ' · 当前模块不消费');
+            status.style.color = g.consumedByModule ? '#8f8' : '#fa6';
+        }
+    }
+
+    function guidanceCommand(exitId) {
+        const q = '/guidance?exitId=' + encodeURIComponent(exitId || 'clear');
+        fetch(q, { method: 'POST' }).then(r => r.json()).then(d => {
+            if (!d.ok) { addLog('指挥广播失败: ' + (d.error || ''), 'error'); return; }
+            addLog(d.exitId ? `指挥广播：请前往 ${d.exitId}` : '已撤销指挥广播',
+                   d.consumedByModule ? 'info' : 'warn');
+            fetchState();
+        }).catch(e => addLog('指挥广播请求失败: ' + e, 'error'));
+    }
+
     function loadCompareScenarios() {
         const sel = document.getElementById('cmpScenarioSel');
         if (!sel) return;
@@ -5997,6 +6049,14 @@
     if (matrixCancelBtn) matrixCancelBtn.onclick = cancelMatrix;
     const matrixResumeBtn = document.getElementById('cmpMatrixResumeBtn');
     if (matrixResumeBtn) matrixResumeBtn.onclick = resumeMatrix;
+    const gdSetBtn = document.getElementById('gdSetBtn');
+    if (gdSetBtn) gdSetBtn.onclick = function() {
+        const sel = document.getElementById('gdExitSel');
+        if (!sel || !sel.value) { addLog('请先选择要引导的出口', 'warn'); return; }
+        guidanceCommand(sel.value);
+    };
+    const gdClearBtn = document.getElementById('gdClearBtn');
+    if (gdClearBtn) gdClearBtn.onclick = function() { guidanceCommand('clear'); };
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];

@@ -228,6 +228,7 @@ public final class SimHttpServer {
         server.createContext("/compare", cors(new CompareHandler()));
         server.createContext("/compareMatrix", cors(new CompareMatrixHandler()));
         server.createContext("/cancelMatrix", cors(new CancelMatrixHandler()));
+        server.createContext("/guidance", cors(new GuidanceHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -550,6 +551,60 @@ public final class SimHttpServer {
             }
         }
 
+        /**
+         * 指挥广播：把 {@code exitId} 设为当前指引（{@code null}/"clear" 表示撤销）。
+         *
+         * <p>只写 {@link SimContext#guidanceExit} 与版本号，**不直接改任何 agent**——
+         * 是否采纳由模块决定（{@code coordinated} 采纳且受信任阈值约束，{@code default} 无感）。
+         * 每次下发/撤销都追加一行到 {@code <runDir>/interventions.jsonl}，作为实验记录与论文证据。
+         *
+         * @return {@code null} 表示成功，否则返回错误码
+         */
+        String applyGuidance(String exitId) {
+            if (ctx == null) {
+                return "SIM-002: 仿真未加载";
+            }
+            boolean clear = exitId == null || exitId.isEmpty() || "clear".equalsIgnoreCase(exitId);
+            int idx = -1;
+            if (!clear) {
+                java.util.List<String> ids = ctx.grid.exitIds();
+                idx = ids.indexOf(exitId);
+                if (idx < 0) {
+                    return "CFG-001: 未知出口 " + exitId + "（可用: " + String.join(",", ids) + "）";
+                }
+            }
+            ctx.guidanceExit = idx;
+            ctx.guidanceStep = ctx.step;
+            ctx.guidanceVersion++;
+            appendIntervention(clear ? "guidance_clear" : "guidance_set", exitId, idx);
+            return null;
+        }
+
+        /** 追加一条干预记录（JSON Lines）；写失败不影响仿真。 */
+        private void appendIntervention(String type, String exitId, int exitIndex) {
+            if (ctx == null || ctx.runDir == null) {
+                return;
+            }
+            try {
+                ObjectNode o = mapper.createObjectNode();
+                o.put("step", ctx.step);
+                o.put("time", Math.round(ctx.time * 1000.0) / 1000.0);
+                o.put("type", type);
+                if (exitId != null && !exitId.isEmpty()) {
+                    o.put("exitId", exitId);
+                }
+                o.put("exitIndex", exitIndex);
+                o.put("module", ctx.agentModule == null ? "" : ctx.agentModule.id());
+                o.put("applied", ctx.agentModule != null && ctx.agentModule.consumesGuidance());
+                Files.writeString(ctx.runDir.resolve("interventions.jsonl"),
+                        mapper.writeValueAsString(o) + System.lineSeparator(),
+                        java.nio.charset.StandardCharsets.UTF_8,
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+                // 干预日志是旁路证据，写不进去也不影响跑数
+            }
+        }
+
         void shutdown() {
             stopAuto();
             if (ctx != null) {
@@ -670,10 +725,16 @@ public final class SimHttpServer {
 
             // 出口
             ArrayNode exits = mapper.createArrayNode();
+            java.util.List<String> exitIds = g.exitIds();
             for (int i = 0; i < g.size(); i++) {
                 if (g.cellTypeAt(i) == Grid2D.EXIT) {
                     ObjectNode o = mapper.createObjectNode();
                     o.put("x", g.ix(i)).put("y", g.iy(i)).put("z", 0);
+                    // 出口 id 同时给出：指挥面板按 id 下发引导，前端不必自己反推
+                    short ei = g.exitIndexAt(i);
+                    if (ei >= 0 && ei < exitIds.size()) {
+                        o.put("exitId", exitIds.get(ei));
+                    }
                     exits.add(o);
                 }
             }
@@ -694,6 +755,20 @@ public final class SimHttpServer {
 
             root.put("running", running);
             root.put("finalized", finalized);
+            // 指挥广播回显（不影响既有字段语义；无广播时 exitId 为 null）
+            ObjectNode gd = root.putObject("guidance");
+            if (ctx != null && ctx.guidanceExit >= 0) {
+                java.util.List<String> ids = ctx.grid.exitIds();
+                gd.put("exitId", ctx.guidanceExit < ids.size() ? ids.get(ctx.guidanceExit) : null);
+                gd.put("exitIndex", ctx.guidanceExit);
+                gd.put("step", ctx.guidanceStep);
+            } else {
+                gd.putNull("exitId");
+                gd.put("exitIndex", -1);
+                gd.put("step", -1);
+            }
+            gd.put("consumedByModule", ctx != null && ctx.agentModule != null
+                    && ctx.agentModule.consumesGuidance());
             return root;
         }
 
@@ -1242,6 +1317,42 @@ public final class SimHttpServer {
             persistJob(job);
             resp.put("ok", true).put("jobId", job.id).put("state", job.state)
                     .put("progress", job.progress).put("total", job.total);
+            sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * 指挥广播端点：{@code GET/POST /guidance?exitId=E1} 下发，{@code ?exitId=clear} 撤销。
+     *
+     * <p>语义是"宣布"而非"命令"：接口只写 {@link SimContext#guidanceExit}，
+     * 是否采纳取决于当前模块（{@code coordinated} 读、{@code default} 不读）。
+     * 每次调用追加一行 {@code interventions.jsonl}，便于把干预写进实验记录。
+     */
+    final class GuidanceHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String exitId = queryParam(q, "exitId");
+            ObjectNode resp = mapper.createObjectNode();
+            String err = controller.applyGuidance(exitId);
+            if (err != null) {
+                resp.put("ok", false).put("error", err);
+                sendJson(ex, resp);
+                return;
+            }
+            SimContext c = controller.ctx;
+            resp.put("ok", true);
+            resp.put("step", c.step);
+            if (c.guidanceExit >= 0) {
+                java.util.List<String> ids = c.grid.exitIds();
+                resp.put("exitId", c.guidanceExit < ids.size() ? ids.get(c.guidanceExit) : null);
+                resp.put("exitIndex", c.guidanceExit);
+            } else {
+                resp.putNull("exitId");
+                resp.put("exitIndex", -1);
+            }
+            resp.put("consumedByModule", c.agentModule != null && c.agentModule.consumesGuidance());
+            resp.put("interventions", "interventions.jsonl");
             sendJson(ex, resp);
         }
     }

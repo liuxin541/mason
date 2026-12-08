@@ -32,7 +32,7 @@ public class CoordinatedAgentModuleTest {
     public void registryExposesCoordinatedModule() throws Exception {
         AgentModule m = AgentModuleRegistry.load(CoordinatedAgentModule.ID, CoordinatedAgentModule.VERSION);
         assertEquals("coordinated", m.id());
-        assertEquals("0.4.0", m.version());
+        assertEquals(CoordinatedAgentModule.VERSION, m.version());
         assertTrue(AgentModuleRegistry.ids().contains("coordinated"));
     }
 

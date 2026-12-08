@@ -574,6 +574,48 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-20c: /guidance 下发与撤销、/state 回显、干预写盘，且 default 模块不消费")
+    void guidanceEndpoint() throws Exception {
+        JsonNode on = M.readTree(text("/guidance?exitId=exit-north"));
+        assertTrue(on.path("ok").asBoolean(), on.toString());
+        assertEquals("exit-north", on.path("exitId").asText());
+        assertFalse(on.path("consumedByModule").asBoolean(), "默认模块不消费指挥信息");
+        JsonNode gd = state().path("guidance");
+        assertEquals("exit-north", gd.path("exitId").asText(), "/state 必须回显当前指引");
+        assertTrue(gd.path("step").asInt() >= 0);
+        assertFalse(gd.path("consumedByModule").asBoolean());
+
+        JsonNode bad = M.readTree(text("/guidance?exitId=no-such-exit"));
+        assertFalse(bad.path("ok").asBoolean());
+        assertTrue(bad.path("error").asText().contains("未知出口"), bad.toString());
+
+        JsonNode off = M.readTree(text("/guidance?exitId=clear"));
+        assertTrue(off.path("ok").asBoolean(), off.toString());
+        assertTrue(state().path("guidance").path("exitId").isNull(), "撤销后不应残留出口");
+
+        // 协同模块：同一入口必须被标记为「消费」
+        JsonNode load = M.readTree(text("/loadScenario?name=m1-coordinated-open.json"));
+        assertTrue(load.path("ok").asBoolean(), load.toString());
+        JsonNode on2 = M.readTree(text("/guidance?exitId=exit-east"));
+        assertTrue(on2.path("ok").asBoolean(), on2.toString());
+        assertTrue(on2.path("consumedByModule").asBoolean(), "协同模块应消费指挥信息");
+
+        // 干预记录落盘（JSON Lines）：每次加载场景一个 runDir，所以要跨目录汇总
+        java.util.List<Path> logs = new java.util.ArrayList<Path>();
+        try (java.util.stream.Stream<Path> w = Files.walk(tmp.resolve("runs"))) {
+            w.filter(p -> p.getFileName().toString().equals("interventions.jsonl")).forEach(logs::add);
+        }
+        assertFalse(logs.isEmpty(), "必须落盘 interventions.jsonl");
+        StringBuilder lines = new StringBuilder();
+        for (Path p : logs) {
+            lines.append(Files.readString(p, StandardCharsets.UTF_8));
+        }
+        assertTrue(lines.toString().contains("\"type\":\"guidance_set\""), "应有下发记录: " + lines);
+        assertTrue(lines.toString().contains("\"type\":\"guidance_clear\""), "应有撤销记录: " + lines);
+        assertTrue(lines.toString().contains("\"applied\":false"), "default 模块的记录应标 applied=false");
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {

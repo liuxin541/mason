@@ -71,4 +71,15 @@ public interface AgentModule {
     default java.util.Map<String, Object> moduleInfo() {
         return java.util.Collections.emptyMap();
     }
+
+    /**
+     * 是否消费运行期「指挥广播」（{@link SimContext#guidanceExit}）。
+     *
+     * <p>默认 false：默认模块对指挥信息无感，保证不开广播时任何模块的数值逐位不变；
+     * {@code coordinated} 覆写为 true，把广播当作一条高权威度信息、仍受自身信任阈值约束。
+     * 前端据此决定「指挥面板」是否对当前模块生效。
+     */
+    default boolean consumesGuidance() {
+        return false;
+    }
 }
