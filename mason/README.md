@@ -251,6 +251,12 @@ python scripts/_validate_output.py runs
 > （80×37 @0.5 m 单层栅格、4 个由 IFC 外门派生的 1.0 m 出口），沿用 M1 的 200 步
 > 会让运行停在 `timeout`、看着像"BIM 跑不动"。`bim-office-1f-coord.json` 是同几何的
 > `coordinated` 版本，供指挥干预对照实验使用。
+>
+> **步数预算不再靠手调**：`core/StepBudget` 按场景规模给出参考步数
+> `(nx+ny)·cellSize /(baseSpeed·dt)·1.6`（BIM 1F 约 780 步），`/state.budget` 暴露
+> `{maxSteps, step, remaining, estimatedNeed, sufficient, exhausted}`，前端步数条显示
+> `已用/预算` 并在预算不足时提示；`SimEngine` 在预算耗尽仍有人未到终态时写
+> `budget_exhausted` 日志，避免"静默截断"被误读成仿真跑完。
 
 字段对账（schema 叶子字段 ↔ PRD §7.1，v2.8 为 88/88 零差异）：
 

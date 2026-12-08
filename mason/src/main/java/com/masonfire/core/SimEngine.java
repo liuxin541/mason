@@ -505,7 +505,29 @@ public final class SimEngine {
             ctx.manifest.simulationStatus = "timeout";
             ctx.manifest.terminationReason = "max_steps";
             ctx.terminated = true;
+            // 预算耗尽必须说清楚"还差多少"，否则看起来像"场景跑不动"（BIM 就踩过这个坑）
+            int active = countActive();
+            ctx.logger.warn("SimEngine", "budget_exhausted",
+                    "步数预算耗尽: maxSteps=" + ctx.config.simulation.maxSteps
+                            + "，参考需要约 " + ctx.stepBudgetEstimate + " 步"
+                            + (StepBudget.sufficient(ctx.config.simulation.maxSteps, ctx.stepBudgetEstimate)
+                                    ? "（预算本应够用，可能是绕行/排队异常）" : "（预算明显偏小，建议调大 maxSteps）")
+                            + "；仍有 " + active + " 人未到终态");
         }
+    }
+
+    /** 当前未到终态的人数；无模块时按配置人数计。 */
+    private int countActive() {
+        if (ctx.agentModule == null) {
+            return ctx.config.agents == null ? 0 : ctx.config.agents.count;
+        }
+        int active = 0;
+        for (com.masonfire.agent.AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {
+            if (!"evacuated".equals(f.state) && !"incapacitated".equals(f.state)) {
+                active++;
+            }
+        }
+        return active;
     }
 
     /**

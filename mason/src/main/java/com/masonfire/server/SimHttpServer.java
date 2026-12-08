@@ -522,6 +522,11 @@ public final class SimHttpServer {
             return finalSnapshot != null ? finalSnapshot : buildState();
         }
 
+        /** 当前（或最近一次）运行的终止原因；未加载/未终止时为 null。 */
+        String manifestReason() {
+            return ctx == null || ctx.manifest == null ? null : ctx.manifest.terminationReason;
+        }
+
         void startAuto() {
             // 已终态：先重载以便重播
             if (finalized || (ctx != null && ctx.terminated)) {
@@ -839,6 +844,21 @@ public final class SimHttpServer {
 
             root.put("running", running);
             root.put("finalized", finalized);
+            // 步数预算体检（旁路只读）：面板据此显示"步数 616/1500"，并在耗尽时说明原因
+            if (ctx != null) {
+                int maxSteps = ctx.config.simulation.maxSteps;
+                ObjectNode bud = root.putObject("budget");
+                bud.put("maxSteps", maxSteps);
+                bud.put("step", ctx.step);
+                bud.put("remaining", Math.max(0, maxSteps - ctx.step));
+                bud.put("estimatedNeed", ctx.stepBudgetEstimate);
+                bud.put("sufficient", com.masonfire.core.StepBudget.sufficient(maxSteps, ctx.stepBudgetEstimate));
+                String reason = manifestReason();
+                // 注意：manifest 在构造时把 terminationReason 预置成 "max_steps"（占位约定），
+                // 未终止时不能信它，必须叠 ctx.terminated
+                bud.put("terminationReason", ctx.terminated && reason != null ? reason : "");
+                bud.put("exhausted", ctx.terminated && "max_steps".equals(reason));
+            }
             // 指挥广播回显（不影响既有字段语义；无广播时 exitId 为 null）
             ObjectNode gd = root.putObject("guidance");
             if (ctx != null && ctx.guidanceExit >= 0) {
@@ -963,17 +983,37 @@ public final class SimHttpServer {
 
     static final class IndexHandler implements HttpHandler {
         private volatile byte[] html;
+        /** classpath 资源（开发期 target/classes 下的文件）的最后修改时间；jar 内为 -1。 */
+        private volatile long htmlStamp = -1;
+
         @Override
         public void handle(HttpExchange ex) throws IOException {
-            if (html == null) {
+            long stamp = sourceStamp();
+            if (html == null || (stamp > 0 && stamp != htmlStamp)) {
                 html = loadHtml();
+                htmlStamp = stamp;
             }
             byte[] bytes = html;
             ex.getResponseHeaders().set("Content-Type", "text/html;charset=UTF-8");
+            // 页面是开发期资产：不缓存，避免"改了 resources 但浏览器还是旧页面"（历史坑）
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
             ex.sendResponseHeaders(200, bytes.length);
             try (OutputStream os = ex.getResponseBody()) {
                 os.write(bytes);
             }
+        }
+
+        /** 资源若是普通文件（target/classes 的开发期拷贝），返回 mtime；jar 内返回 -1。 */
+        private static long sourceStamp() {
+            try {
+                java.net.URL u = SimHttpServer.class.getResource("/com/masonfire/server/fireescape.html");
+                if (u != null && "file".equals(u.getProtocol())) {
+                    return new File(u.toURI()).lastModified();
+                }
+            } catch (Exception ignored) {
+                // 取不到时间戳就退回"首次加载后一直用缓存"的旧行为
+            }
+            return -1;
         }
     }
 

@@ -619,7 +619,7 @@
         #crosshair::after  { top: 9px; left: 0; height: 2px; width: 20px; }
         body.walk-active { cursor: none; }
     </style>
-    <script type="importmap">
+<script type="importmap">
         {
             "imports": {
                 "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
@@ -805,6 +805,7 @@
         <button id="resetBtn" class="reset-btn">🔄 重置</button>
         <button id="mapBtn" class="map-btn">🗺️ 地图</button>
         <button id="togglePersonsBtn" class="toggle-persons-btn">👤 隐藏人员</button>
+        <button id="btn-fit3d" class="toggle-persons-btn" title="3D 视角：按 BIM 模型包围盒重新取全景">🖼️ 3D 适配</button>
         <button id="noFireBtn" class="nofire-btn">🚭 无火模式</button>
         <span class="speed-label">速度:</span>
         <button class="speed-btn active" data-speed="1">1×</button>
@@ -1053,16 +1054,25 @@
 
     function updateStats(d) {
         let timeStr = d.currentTime ? d.currentTime.toFixed(1) : '0.0';
+        // ★ 步数带预算（/state.budget 旁路字段）：600 / 1500 一眼看出还剩多少，耗尽时标红
+        const bud = d.budget || null;
+        const stepTxt = bud ? `${d.step} / ${bud.maxSteps}` : `${d.step}`;
+        const budgetWarn = bud && bud.exhausted
+            ? `<div class="stat-item danger"><span class="stat-label">⚠️ 预算</span><span class="stat-value">耗尽</span></div>`
+            : (bud && !bud.sufficient
+                ? `<div class="stat-item warn"><span class="stat-label">⚠️ 预算</span><span class="stat-value">参考需 ${bud.estimatedNeed}</span></div>`
+                : '');
         // ★ 更新实时统计面板（三列网格布局）
         document.getElementById('infoContent').innerHTML =
             `<div class="stat-grid">
                 <div class="stat-item"><span class="stat-label">⏱ 时间</span><span class="stat-value">${timeStr}s</span></div>
-                <div class="stat-item"><span class="stat-label">👣 步数</span><span class="stat-value">${d.step}</span></div>
+                <div class="stat-item"><span class="stat-label">👣 步数</span><span class="stat-value">${stepTxt}</span></div>
                 <div class="stat-item"><span class="stat-label">👥 存活</span><span class="stat-value">${d.active}</span></div>
                 <div class="stat-item danger"><span class="stat-label">🔥 火烧死</span><span class="stat-value">${d.deadFire}</span></div>
                 <div class="stat-item warn"><span class="stat-label">💨 烟熏死</span><span class="stat-value">${d.deadSmoke}</span></div>
                 <div class="stat-item success"><span class="stat-label">🚪 逃出</span><span class="stat-value">${d.escaped}</span></div>
                 <div class="stat-item"><span class="stat-label">👤 总人数</span><span class="stat-value">${d.total}</span></div>
+                ${budgetWarn}
             </div>`;
         // ★ 更新楼层信息条
         updateFloorInfo(d);
@@ -2102,18 +2112,14 @@
                 }
                 // ★ 首次或网格尺寸变化时自动框住整个建筑
                 //   记录上次网格尺寸, 切换地图后自动重置相机
-                const gridKey = d.width + 'x' + d.height + 'x' + d.depth;
+                const gridKey = d.width + 'x' + d.height + 'x' + d.depth + '|' + (buildingGroup ? 'bim' : 'grid');
                 if (lastGridKey !== gridKey) {
                     lastGridKey = gridKey;
                     cameraFramed = false;
                 }
                 if (!cameraFramed && d.width && d.depth && controls && camera) {
                     cameraFramed = true;
-                    const cx = d.width * dx / 2, cy = d.depth * dz / 2, cz = d.height * dx / 2;
-                    controls.target.set(cx, cy, cz);
-                    const size = Math.max(d.width * dx, d.depth * dz, d.height * dx);
-                    camera.position.set(cx + size * 0.6, cy + size * 0.75, cz + size * 0.6);
-                    controls.update();
+                    frameScene(d);
                 }
                 if (lastStep !== d.step) lastStep = d.step;
             })
@@ -3227,6 +3233,10 @@
             });
             scene.add(buildingGroup);
             addLog('✅ 真实建筑模型 (glTF) 加载成功！(半透明, 可透视内部烟雾)', 'info');
+            // 模型是异步到的：加载完按真实包围盒重取一次景，否则相机会停在"栅格尺度"、
+            // 结果贴在外墙上（BIM 场景第一次看就像 3D 没生效）
+            cameraFramed = false;
+            if (typeof frameScene === 'function') frameScene(currentData);
         }, undefined, function (error) {
             addLog('[WARN] 未找到真实建筑模型，回退到方块渲染模式', 'error');
             console.error(error);
@@ -4928,6 +4938,53 @@
         }
     }
     window.addEventListener('resize', resizeCanvas);
+
+    /**
+     * ★ 3D 取景：优先按**真实模型包围盒**定机位。
+     *
+     * BIM 与手工场景的根本差别：仿真栅格只有一层（nz=1，几十米见方），而 glb 是整栋楼
+     * （含 5 层、十几米高）。只按栅格算距离，相机就贴在楼里——看起来像"3D 没生效"。
+     * 有 buildingGroup 时用 Box3 取球心+半径，按 fov 反算刚好装下的距离；没有则退回栅格范围。
+     */
+    function frameScene(d) {
+        if (!camera || !controls) return;
+        const box = new THREE.Box3();
+        let useModel = false;
+        if (buildingGroup) {
+            box.setFromObject(buildingGroup);
+            useModel = !box.isEmpty();
+        }
+        if (!useModel) {
+            const gw = (d && d.width) ? d.width : 1;
+            const gh = (d && d.height) ? d.height : 1;
+            const gd = (d && d.depth) ? d.depth : 1;
+            box.set(new THREE.Vector3(0, 0, 0),
+                    new THREE.Vector3(gw * dx, gd * dz, gh * dx));
+        }
+        const center = box.getCenter(new THREE.Vector3());
+        const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2);
+        const fov = (camera.fov || 55) * Math.PI / 180;
+        // 距离要"够远能看全楼、又不能太远"：体积烟雾/楼体都是按视觉尺度做的，
+        // 拉太远（>2 倍半径）画面会整片发白，所以按 fov 反算后再夹一层上限
+        const dist = Math.min(radius / Math.sin(fov / 2) * 1.1, radius * 1.7);
+        const dir = new THREE.Vector3(0.62, 0.68, 0.62).normalize();
+        controls.target.copy(center);
+        camera.position.copy(center).addScaledVector(dir, dist);
+        camera.near = Math.max(0.05, radius / 400);
+        camera.far = Math.max(200, radius * 30);
+        camera.updateProjectionMatrix();
+        controls.update();
+        cameraFramed = true;
+        addLog(`🖼️ 3D 取景：${useModel ? '按 BIM 模型包围盒' : '按仿真网格'}`
+            + `（半径 ${radius.toFixed(1)} m，距离 ${dist.toFixed(1)} m）`, 'info');
+    }
+    window.__frameScene = frameScene;
+    // ★ 对外渲染句柄：供自动化脚本/离线截图直接取一帧
+    //   （浏览器标签处于后台时 requestAnimationFrame 会被暂停，仅靠动画循环截不到画面）
+    window.__mason3d = () => ({ renderer, scene, camera, controls, buildingGroup, frameScene });
+    // 3D 适配按钮：与自动取景同一套逻辑，用户随时可以一键回到全景
+    const btnFit3d = document.getElementById('btn-fit3d');
+    if (btnFit3d) btnFit3d.addEventListener('click', () => frameScene(currentData));
     // ★ 平面图容器尺寸变化时自动重算物理像素 + 保持比例（带防抖）
     let __planResizeTimer = null;
     window.addEventListener('resize', () => {
@@ -6206,14 +6263,21 @@
         }
     } catch (e) { /* 静默 */ }
 
-    // ★ 强制设置相机位置: 延迟2秒确保数据加载完成, 简单房间(15x10x5m)全貌可见
+    // ★ 延迟 2 秒的兜底机位：只对「简单矩形房间」生效
+    //   原来这里无条件把相机拉到 (20,16,20)/target(7.5,2.5,5)，在 BIM 大楼模式下会把
+    //   frameScene() 算好的全景机位整个覆盖掉——外面看就是"3D 取景没反应"。
     setTimeout(() => {
-        if (camera && controls) {
-            controls.target.set(7.5, 2.5, 5);
-            camera.position.set(20, 16, 20);
-            controls.update();
-            cameraFramed = true;  // 禁止后续自动调整覆盖
+        if (!camera || !controls) return;
+        const _mode = document.getElementById('modelSelect');
+        if (_mode && _mode.value === 'building') {
+            cameraFramed = false;
+            frameScene(currentData);
+            return;
         }
+        controls.target.set(7.5, 2.5, 5);
+        camera.position.set(20, 16, 20);
+        controls.update();
+        cameraFramed = true;  // 禁止后续自动调整覆盖
     }, 2000);
 
     addLog('3D BIM 模型渲染版加载完成，按住左键可旋转视角', 'info');

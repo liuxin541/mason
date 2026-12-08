@@ -656,6 +656,23 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-27d: /state 暴露步数预算体检——remaining 与 step 自洽，耗尽才置 exhausted")
+    void budgetExposure() throws Exception {
+        // 前面的用例可能把服务留在「已收尾」状态（/state 返回冻结快照），先重载一个干净的 M1 场景
+        assertTrue(M.readTree(text("/loadScenario?name=m1-coordinated-open.json")).path("ok").asBoolean());
+        JsonNode st = state();
+        JsonNode b = st.path("budget");
+        assertTrue(b.has("maxSteps") && b.has("step") && b.has("remaining"), "预算字段缺失: " + b);
+        int max = b.path("maxSteps").asInt();
+        int step = b.path("step").asInt();
+        assertEquals(Math.max(0, max - step), b.path("remaining").asInt(), "remaining 必须与 step 自洽");
+        assertTrue(b.path("estimatedNeed").asInt() >= 100, "参考步数应有下界");
+        assertEquals(step >= max, b.path("exhausted").asBoolean(), "只有撞上限才算耗尽: " + b);
+        // 预算是否够用：M1 场景 900 步对 40×24 的楼是够的
+        assertTrue(b.path("sufficient").asBoolean(), "M1 场景预算应判为够用: " + b);
+    }
+
+    @Test
     @DisplayName("AC-M1-25: 出口给出人类可读名——exits[].label 按方位派生、与 exitId 一一对应、不覆盖 id")
     void exitLabels() throws Exception {
         JsonNode exits = state().path("exits");

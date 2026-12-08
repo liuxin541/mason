@@ -47,6 +47,8 @@ public final class SimContext implements AutoCloseable {
     public final AgentModule agentModule;
     /** 阶段 B / B4：BIM 3D 几何表（仅可视化消费）；非 BIM 场景为 null。 */
     public final BuildingGeometry geometry;
+    /** 步数预算体检（只读）：按几何与基础速度推出的参考步数，供面板/日志对照 maxSteps。 */
+    public final int stepBudgetEstimate;
 
     public int step;
     public double time;
@@ -140,6 +142,7 @@ public final class SimContext implements AutoCloseable {
                     "exit " + badExit + " has no adjacent passable cell");
         }
         this.exitCountInitial = com.masonfire.facility.WindowPlugin.countActiveExits(grid);
+        this.stepBudgetEstimate = StepBudget.estimate(cfg, grid);
 
         this.fire = com.masonfire.fire.FireModelRegistry.load(grid, cfg);
         if (bim) {
