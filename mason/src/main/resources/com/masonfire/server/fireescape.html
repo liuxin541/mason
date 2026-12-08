@@ -2975,6 +2975,7 @@
             this.tempTex = null;
             this.material = null;
             this.dims = { w: 0, h: 0, d: 0 };
+            this.baseStep = 0.3;
         }
 
         // 从 /smokeVolume 数据创建或更新纹理
@@ -3022,6 +3023,11 @@
                 const boxW = data.width * dx;
                 const boxH = data.depth * dz;
                 const boxD = data.height * dx;
+                // ★ 步长按体积包围盒对角线推导，而不是写死 0.3 m：
+                //   原来 72 步 × 0.3 m 只能覆盖 21.6 m，BIM 大楼射线要穿 40+ m，
+                //   一半体积采不到 → 远距离俯视整层糊成一块亮斑。现在保证 96 步覆盖全盒。
+                const boxDiag = Math.sqrt(boxW * boxW + boxH * boxH + boxD * boxD);
+                this.baseStep = Math.max(0.15, boxDiag / 96);
                 const geo = new THREE.BoxGeometry(boxW, boxH, boxD);
                 geo.translate(boxW / 2, boxH / 2, boxD / 2);
 
@@ -3042,9 +3048,9 @@
                         uAmbientColor: { value: new THREE.Color(0.15, 0.15, 0.18) },
                         uAbsorption: { value: 16.0 },  // 吸收略降: 烟雾更通透
                         uScattering: { value: 6.5 },  // 散射增强: 体积光感更明显
-                        // ★ 性能：默认 72 步/0.3m（覆盖 21.6m），低帧率时 applyQuality 自动再降级
-                        uStepSize: { value: 0.3 },
-                        uMaxSteps: { value: 72 },
+                        // ★ 步长 = 包围盒对角线/96（见上），低帧率时按倍率放大、步数同步减少
+                        uStepSize: { value: this.baseStep },
+                        uMaxSteps: { value: 96 },
                         uDensityThreshold: { value: 0.003 },
                         uTime: { value: 0 }
                     },
@@ -3078,10 +3084,11 @@
         applyQuality(fps) {
             if (!this.material || fps < 0) return;
             const u = this.material.uniforms;
-            if (fps < 12)      { u.uMaxSteps.value = 24;  u.uStepSize.value = 0.65; u.uDensityThreshold.value = 0.01; }
-            else if (fps < 18) { u.uMaxSteps.value = 32;  u.uStepSize.value = 0.5;  u.uDensityThreshold.value = 0.008; }
-            else if (fps < 30) { u.uMaxSteps.value = 48;  u.uStepSize.value = 0.4;  u.uDensityThreshold.value = 0.005; }
-            else               { u.uMaxSteps.value = 72;  u.uStepSize.value = 0.3;  u.uDensityThreshold.value = 0.003; }
+            const b = this.baseStep || 0.3;
+            if (fps < 12)      { u.uMaxSteps.value = 24; u.uStepSize.value = b * 4.0; u.uDensityThreshold.value = 0.01; }
+            else if (fps < 18) { u.uMaxSteps.value = 32; u.uStepSize.value = b * 3.0; u.uDensityThreshold.value = 0.008; }
+            else if (fps < 30) { u.uMaxSteps.value = 48; u.uStepSize.value = b * 2.0; u.uDensityThreshold.value = 0.005; }
+            else               { u.uMaxSteps.value = 96; u.uStepSize.value = b;       u.uDensityThreshold.value = 0.003; }
         }
 
         setVisible(v) {
