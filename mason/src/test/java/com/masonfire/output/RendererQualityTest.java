@@ -5,6 +5,8 @@ import com.masonfire.config.ConfigLoader;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
 import com.masonfire.core.SimEngine;
+import com.masonfire.fire.DefaultFireModel;
+import com.masonfire.fire.DefaultSmokeModel;
 import com.masonfire.fire.FireModel;
 import com.masonfire.fire.SmokeModel;
 import com.masonfire.grid.Grid2D;
@@ -84,8 +86,8 @@ public class RendererQualityTest {
         // 400x400 大场景渲染不应崩溃，且渲染是纯读：不改变网格可通行性
         Grid2D grid = Grid2D.rectangle(400, 400);
         ScenarioConfig cfg = minimalConfig();
-        FireModel fire = new FireModel(grid, cfg);
-        SmokeModel smoke = new SmokeModel(grid, cfg, fire);
+        FireModel fire = new DefaultFireModel(grid, cfg);
+        SmokeModel smoke = new DefaultSmokeModel(grid, cfg, fire);
         FrameRenderer renderer = new FrameRenderer(grid, new FrameRenderer.RenderConfig("high", 1.0, true, true, 22500, 90000));
         assertTrue(renderer.appliedQuality().equals("low") || renderer.appliedQuality().equals("medium"));
         FrameRenderer.FrameStats before = renderer.render(fire, smoke, 0.0, (float) cfg.fire.fireBlockThreshold);

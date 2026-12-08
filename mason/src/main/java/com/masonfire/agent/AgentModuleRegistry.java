@@ -36,6 +36,24 @@ public final class AgentModuleRegistry {
         REG.put(id, factory);
     }
 
+    /** 已注册模块 id 清单（供 {@code /components} 展示）。 */
+    public static java.util.List<String> ids() {
+        return new java.util.ArrayList<String>(REG.keySet());
+    }
+
+    /** 模块版本；未注册返回 null。实例化无副作用（模块构造不含 IO）。 */
+    public static String versionOf(String id) {
+        Supplier<AgentModule> factory = REG.get(id);
+        if (factory == null) {
+            return null;
+        }
+        try {
+            return factory.get().version();
+        } catch (RuntimeException e) {
+            return "?";
+        }
+    }
+
     /**
      * 按 id 加载模块；id 为空或 null 时回退默认 mock。
      *

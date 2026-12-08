@@ -30,7 +30,7 @@ class FireModelTest {
     }
 
     private FireModel belt(Grid2D g, ScenarioConfig c) {
-        FireModel f = new FireModel(g, c);
+        FireModel f = new DefaultFireModel(g, c);
         f.clearFuel();
         for (int x = 1; x < g.nx() - 1; x++) {
             f.setFuelLoad(x, 1, 1.0f);
@@ -110,7 +110,7 @@ class FireModelTest {
     void noFuelNoSpread() {
         Grid2D g = linearBelt(10);
         ScenarioConfig c = config(10, 1.0);
-        FireModel f = new FireModel(g, c);
+        FireModel f = new DefaultFireModel(g, c);
         f.clearFuel();
         for (int step = 0; step < 40; step++) {
             f.step(step, step * DT);

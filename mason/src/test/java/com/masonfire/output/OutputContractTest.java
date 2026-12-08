@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ScenarioConfig;
+import com.masonfire.fire.DefaultFireModel;
+import com.masonfire.fire.DefaultSmokeModel;
 import com.masonfire.fire.FireModel;
 import com.masonfire.fire.SmokeModel;
 import com.masonfire.grid.Grid2D;
@@ -76,8 +78,8 @@ class OutputContractTest {
         Grid2D g = Grid2D.rectangle(5, 5);
         ScenarioConfig c = TestFixtures.config(5, 5, 0.0, "simplified-v1");
         c.fireSources.add(TestFixtures.fireSource(2, 2, 1000.0, 0.0));
-        FireModel f = new FireModel(g, c);
-        SmokeModel s = new SmokeModel(g, c, f);
+        FireModel f = new DefaultFireModel(g, c);
+        SmokeModel s = new DefaultSmokeModel(g, c, f);
         for (int step = 0; step < 10; step++) {
             f.step(step, step * 0.1);
             s.step(0.1);
@@ -97,8 +99,8 @@ class OutputContractTest {
     void pixelAssertionNegativeCase() {
         Grid2D g = Grid2D.rectangle(5, 5);
         ScenarioConfig c = TestFixtures.config(5, 5, 0.0, "none");
-        FireModel f = new FireModel(g, c);
-        SmokeModel s = new SmokeModel(g, c, f);
+        FireModel f = new DefaultFireModel(g, c);
+        SmokeModel s = new DefaultSmokeModel(g, c, f);
         FrameRenderer.FrameStats stats = new FrameRenderer(g).render(f, s, 0.0, 0.5f);
         assertEquals(0, stats.firePixels);
         assertEquals(0, stats.smokePixels);

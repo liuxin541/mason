@@ -152,7 +152,7 @@ public final class FlowFieldSet {
             }
         }
         int len = FlowField.computeShared(grid, exitIndex, edge, fldNx, buf.wp,
-                costOut, dirOut, buf.nxt, buf.head, buf.settled, buf.orderBuf, maxBucket, exitCells[exitIndex]);
+                costOut, dirOut, buf.nxt, buf.head, buf.settled, buf.orderBuf, exitCells[exitIndex]);
         System.arraycopy(buf.orderBuf, 0, orderOut, 0, len);
         orderLen[exitIndex] = len;
     }
@@ -167,14 +167,15 @@ public final class FlowFieldSet {
     private static final class TempBuf {
         final byte[] wp;
         final int[] nxt;
-        final int[] head;
+        /** 可增长 Dial 桶（B5-D1：BIM 绕行路径可能超过 (nx+ny)*wMax）。 */
+        final FlowField.BucketHead head;
         final boolean[] settled;
         final int[] orderBuf;
 
         TempBuf(int n, int maxBucket) {
             wp = new byte[n];
             nxt = new int[n];
-            head = new int[maxBucket];
+            head = new FlowField.BucketHead(maxBucket);
             settled = new boolean[n];
             orderBuf = new int[n];
         }

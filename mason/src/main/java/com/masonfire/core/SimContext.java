@@ -3,6 +3,7 @@ package com.masonfire.core;
 import com.masonfire.agent.AgentModule;
 import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentModuleRegistry;
+import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
@@ -44,6 +45,8 @@ public final class SimContext implements AutoCloseable {
     public final int spawnSeed;
     public final double dt;
     public final AgentModule agentModule;
+    /** 阶段 B / B4：BIM 3D 几何表（仅可视化消费）；非 BIM 场景为 null。 */
+    public final BuildingGeometry geometry;
 
     public int step;
     public double time;
@@ -85,10 +88,17 @@ public final class SimContext implements AutoCloseable {
                 cfg.agents == null ? null : cfg.agents.moduleId,
                 cfg.agents == null ? null : cfg.agents.moduleVersion);
 
-        // FR-01 最小样例：矩形网格 + 出口 cell 集合
-        this.grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
+        // FR-01：BIM 分支用 PlanExtractor 推导的 2D 网格；json-geometry-v1 保留内联矩形路径。
+        final boolean bim = "ifc-subset-v1".equals(cfg.building.bimFormat) && cfg.bimPlan != null;
+        if (bim) {
+            this.grid = cfg.bimPlan.grid;
+            this.geometry = cfg.bimPlan.geometry;
+        } else {
+            this.grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
+            this.geometry = cfg.geometry;
+        }
         for (ScenarioConfig.Exit e : cfg.exits) {
-            if (e.enabled) {
+            if (e.enabled && e.cells != null && !e.cells.isEmpty()) {
                 grid.markExitCells(e.exitId, e.cells);
             }
         }
@@ -99,8 +109,22 @@ public final class SimContext implements AutoCloseable {
         }
         this.exitCountInitial = com.masonfire.facility.WindowPlugin.countActiveExits(grid);
 
-        this.fire = new FireModel(grid, cfg);
-        this.smoke = new SmokeModel(grid, cfg, fire);
+        this.fire = com.masonfire.fire.FireModelRegistry.load(grid, cfg);
+        if (bim) {
+            // 显式对齐 FR-02 燃料覆盖：可燃 cell 集合之外清零（V1.0 口径 = 全部静态可通行 cell）。
+            java.util.Set<Integer> fuel = new java.util.HashSet<Integer>();
+            for (int idx : cfg.bimPlan.fuelCellIndices) {
+                fuel.add(idx);
+            }
+            for (int i = 0; i < grid.size(); i++) {
+                if (!fuel.contains(i)) {
+                    fire.setFuelLoad(grid.ix(i), grid.iy(i), 0.0f);
+                }
+            }
+        }
+        this.smoke = com.masonfire.fire.SmokeModelRegistry.load(grid, cfg, fire);
+        // 构件化 V1.1：依赖闭包校验（MOD-003）。缺失即启动失败，避免静默产出错误结果。
+        ComponentWiring.validate(cfg, fire, smoke);
         this.renderer = new FrameRenderer(grid, vizConfig(cfg));
         this.spawnSeed = SeedDeriver.spawnSeed(cfg.agents.seed, cfg.agents.spawnSeed);
 

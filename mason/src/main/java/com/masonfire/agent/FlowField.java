@@ -43,6 +43,36 @@ public final class FlowField {
      */
     private static final short[] RD = {4, 6, 0, 2};
 
+    /**
+     * Dial 桶队列的可增长桶头（B5-D1 缺陷修复）。
+     *
+     * <p>原实现按 {@code (nx+ny)*wMax+2} 定长分配，隐含「最短路代价 ≤ 曼哈顿距离 × 最大边权」
+     * 的假设；BIM 墙体造成的绕行会让最短路代价越过该上界（真实样例实测 119 vs 上界 119），
+     * 触发 {@code ArrayIndexOutOfBoundsException}。这里改为按需倍增扩容，新增桶初始化为 -1，
+     * 既保持常规场景的初始内存不变，又对任意绕行长度正确。
+     */
+    static final class BucketHead {
+        int[] a;
+
+        BucketHead(int initialSize) {
+            a = new int[Math.max(2, initialSize)];
+        }
+
+        void ensure(int index) {
+            if (index < a.length) {
+                return;
+            }
+            int old = a.length;
+            int next = Math.max(index + 1, old * 2);
+            a = Arrays.copyOf(a, next);
+            Arrays.fill(a, old, next, -1);
+        }
+
+        void reset() {
+            Arrays.fill(a, -1);
+        }
+    }
+
     private final Grid2D grid;
     private final int exitIndex;
     private final int[] cost;
@@ -80,7 +110,7 @@ public final class FlowField {
         buildWpInto(grid, exitIndex, pen, null, null, wp);
         int[] order = new int[n];
         int orderLen = compute(grid, exitIndex, edge, nx, wp,
-                this.cost, this.dir, new int[n], new int[maxBucket], new boolean[n], order, maxBucket, null);
+                this.cost, this.dir, new int[n], new BucketHead(maxBucket), new boolean[n], order, null);
         this.settleOrder = Arrays.copyOf(order, orderLen);
     }
 
@@ -140,11 +170,11 @@ public final class FlowField {
      */
     private static int compute(Grid2D grid, int exitIndex, byte[] edge, int nx, byte[] wp,
                                int[] costOut, short[] dirOut,
-                               int[] tNxt, int[] tHead, boolean[] tSettled, int[] tOrder, int maxBucket,
+                               int[] tNxt, BucketHead head, boolean[] tSettled, int[] tOrder,
                                int[] exitCells) {
         int n = grid.size();
         Arrays.fill(costOut, INF);
-        Arrays.fill(tHead, -1);
+        head.reset();
         Arrays.fill(tSettled, false);
 
         int current = 0;
@@ -155,8 +185,8 @@ public final class FlowField {
             for (int ec : exitCells) {
                 costOut[ec] = 0;
                 dirOut[ec] = -2;
-                tNxt[ec] = tHead[0];
-                tHead[0] = ec;
+                tNxt[ec] = head.a[0];
+                head.a[0] = ec;
                 remaining++;
             }
         } else {
@@ -164,8 +194,8 @@ public final class FlowField {
                 if (grid.exitIndexAt(i) == exitIndex) {
                     costOut[i] = 0;
                     dirOut[i] = -2;
-                    tNxt[i] = tHead[0];
-                    tHead[0] = i;
+                    tNxt[i] = head.a[0];
+                    head.a[0] = i;
                     remaining++;
                 }
             }
@@ -173,14 +203,14 @@ public final class FlowField {
 
         int orderLen = 0;
         while (remaining > 0) {
-            while (current <= maxCost && tHead[current] == -1) {
+            while (current <= maxCost && head.a[current] == -1) {
                 current++;
             }
             if (current > maxCost) {
                 break;
             }
-            int cell = tHead[current];
-            tHead[current] = tNxt[cell];
+            int cell = head.a[current];
+            head.a[current] = tNxt[cell];
             remaining--;
             if (tSettled[cell]) {
                 continue; // 惰性删除：已结算过
@@ -191,13 +221,13 @@ public final class FlowField {
             int m = edge[cell] & 0xFF;
             // 4 邻域展开：N(0,-nx)/E(1,+1)/S(2,+nx)/W(3,-1)，方向码由 RD[k] 反向给出
             int nb0 = (m & 1) != 0 ? cell - nx : -1;
-            if (nb0 >= 0) { int w = wp[nb0] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb0]) { costOut[nb0] = cand; dirOut[nb0] = RD[0]; if (cand > maxCost) maxCost = cand; tNxt[nb0] = tHead[cand]; tHead[cand] = nb0; remaining++; } } }
+            if (nb0 >= 0) { int w = wp[nb0] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb0]) { costOut[nb0] = cand; dirOut[nb0] = RD[0]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb0] = head.a[cand]; head.a[cand] = nb0; remaining++; } } }
             int nb1 = (m & 2) != 0 ? cell + 1 : -1;
-            if (nb1 >= 0) { int w = wp[nb1] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb1]) { costOut[nb1] = cand; dirOut[nb1] = RD[1]; if (cand > maxCost) maxCost = cand; tNxt[nb1] = tHead[cand]; tHead[cand] = nb1; remaining++; } } }
+            if (nb1 >= 0) { int w = wp[nb1] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb1]) { costOut[nb1] = cand; dirOut[nb1] = RD[1]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb1] = head.a[cand]; head.a[cand] = nb1; remaining++; } } }
             int nb2 = (m & 4) != 0 ? cell + nx : -1;
-            if (nb2 >= 0) { int w = wp[nb2] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb2]) { costOut[nb2] = cand; dirOut[nb2] = RD[2]; if (cand > maxCost) maxCost = cand; tNxt[nb2] = tHead[cand]; tHead[cand] = nb2; remaining++; } } }
+            if (nb2 >= 0) { int w = wp[nb2] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb2]) { costOut[nb2] = cand; dirOut[nb2] = RD[2]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb2] = head.a[cand]; head.a[cand] = nb2; remaining++; } } }
             int nb3 = (m & 8) != 0 ? cell - 1 : -1;
-            if (nb3 >= 0) { int w = wp[nb3] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb3]) { costOut[nb3] = cand; dirOut[nb3] = RD[3]; if (cand > maxCost) maxCost = cand; tNxt[nb3] = tHead[cand]; tHead[cand] = nb3; remaining++; } } }
+            if (nb3 >= 0) { int w = wp[nb3] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb3]) { costOut[nb3] = cand; dirOut[nb3] = RD[3]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb3] = head.a[cand]; head.a[cand] = nb3; remaining++; } } }
         }
         return orderLen;
     }
@@ -258,9 +288,9 @@ public final class FlowField {
 
     static int computeShared(Grid2D grid, int exitIndex, byte[] edge, int nx, byte[] wp,
                              int[] costOut, short[] dirOut,
-                             int[] tNxt, int[] tHead, boolean[] tSettled, int[] tOrder, int maxBucket,
+                             int[] tNxt, BucketHead head, boolean[] tSettled, int[] tOrder,
                              int[] exitCells) {
-        return compute(grid, exitIndex, edge, nx, wp, costOut, dirOut, tNxt, tHead, tSettled, tOrder, maxBucket, exitCells);
+        return compute(grid, exitIndex, edge, nx, wp, costOut, dirOut, tNxt, head, tSettled, tOrder, exitCells);
     }
 
     static int maxWeightShared(float[] pen) {

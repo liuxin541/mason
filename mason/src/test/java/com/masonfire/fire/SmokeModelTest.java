@@ -26,7 +26,7 @@ class SmokeModelTest {
     }
 
     private FireModel fire(Grid2D g, ScenarioConfig c) {
-        return new FireModel(g, c);
+        return new DefaultFireModel(g, c);
     }
 
     private void advance(FireModel f, SmokeModel s, int steps) {
@@ -42,7 +42,7 @@ class SmokeModelTest {
         Grid2D g = Grid2D.rectangle(5, 5);
         ScenarioConfig c = smokeConfig("simplified-v1", true);
         FireModel f = fire(g, c);
-        SmokeModel s = new SmokeModel(g, c, f);
+        SmokeModel s = new DefaultSmokeModel(g, c, f);
         advance(f, s, 10);
         int center = g.index(2, 2);
         assertTrue(s.concentrationAt(center) > 0.0);
@@ -61,7 +61,7 @@ class SmokeModelTest {
         Grid2D g = Grid2D.rectangle(5, 5);
         ScenarioConfig c = smokeConfig("none", true);
         FireModel f = fire(g, c);
-        SmokeModel s = new SmokeModel(g, c, f);
+        SmokeModel s = new DefaultSmokeModel(g, c, f);
         assertFalse(s.isEnabled());
         advance(f, s, 20);
         for (double v : s.field()) {
@@ -84,13 +84,13 @@ class SmokeModelTest {
     void reproducibleConcentrationField() {
         ScenarioConfig c = smokeConfig("simplified-v1", true);
         Grid2D g1 = Grid2D.rectangle(5, 5);
-        FireModel f1 = new FireModel(g1, c);
-        SmokeModel s1 = new SmokeModel(g1, c, f1);
+        FireModel f1 = new DefaultFireModel(g1, c);
+        SmokeModel s1 = new DefaultSmokeModel(g1, c, f1);
         advance(f1, s1, 30);
 
         Grid2D g2 = Grid2D.rectangle(5, 5);
-        FireModel f2 = new FireModel(g2, c);
-        SmokeModel s2 = new SmokeModel(g2, c, f2);
+        FireModel f2 = new DefaultFireModel(g2, c);
+        SmokeModel s2 = new DefaultSmokeModel(g2, c, f2);
         advance(f2, s2, 30);
 
         assertArrayEquals(s1.field(), s2.field(), 0.0);
@@ -102,7 +102,7 @@ class SmokeModelTest {
         Grid2D g = Grid2D.rectangle(5, 5);
         ScenarioConfig c = smokeConfig("simplified-v1", false);
         FireModel f = fire(g, c);
-        SmokeModel s = new SmokeModel(g, c, f);
+        SmokeModel s = new DefaultSmokeModel(g, c, f);
         advance(f, s, 30);
         for (double v : s.field()) {
             assertEquals(0.0, v);
