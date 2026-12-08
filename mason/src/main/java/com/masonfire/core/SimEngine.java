@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.masonfire.agent.AgentModule;
 import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentOutput;
+import com.masonfire.agent.ExitFlowModel;
 import com.masonfire.agent.FlowFieldRecomputeTrigger;
 import com.masonfire.agent.FlowFieldSet;
 import com.masonfire.analysis.MetricsCollector;
@@ -179,6 +180,9 @@ public final class SimEngine {
 
         ctx.manifest.finalStep = ctx.step;
         ctx.manifest.finalTime = ctx.time;
+        // V1.1：记录实际生效的出口通行语义，避免新旧记录指标含义混淆
+        ctx.manifest.exitFlow = RunManifest.ExitFlow.of(
+                ctx.agentModule.exitFlowActive(), ExitFlowModel.specificFlowFromSystem());
         ctx.manifest.endTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
         // FR-14 AC-14-07：出口数量变化写入 manifest，保证对比实验可追溯
         if (facilities != null) {

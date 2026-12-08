@@ -52,4 +52,14 @@ public interface AgentModule {
     default AgentMetrics metrics() {
         return null;
     }
+
+    /**
+     * V1.1：当前运行是否启用出口通行约束（出口吞吐由比流量 × 出口宽度决定）。
+     *
+     * <p>默认 false（V1.0 语义：出口 cell 容量节流）。内核据此写入
+     * {@code RunManifest.exitFlow}，使指标可追溯到语义；不覆写即保持旧行为描述。
+     */
+    default boolean exitFlowActive() {
+        return false;
+    }
 }

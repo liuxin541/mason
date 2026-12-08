@@ -32,9 +32,14 @@ public final class MovementResolver {
     /** 出口通行模型；null = V1.0 行为（出口 cell 按容量占用，终态后永久占用）。 */
     private ExitFlowModel exitFlow;
 
-    /** 打开出口通行模型（{@code -Dmason.exitflow.enabled=true} 时由模块注入）。 */
+    /** 打开出口通行模型（{@code -Dmason.exitflow.enabled} 生效时由模块注入）。 */
     public void setExitFlowModel(ExitFlowModel model) {
         this.exitFlow = model;
+    }
+
+    /** 当前是否启用出口通行约束（V1.1，供 manifest 自描述）。 */
+    public boolean exitFlowActive() {
+        return exitFlow != null;
     }
 
     public MovementResolver(Grid2D grid,

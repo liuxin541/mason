@@ -1311,7 +1311,7 @@ public final class SimHttpServer {
             }
             root.put("current", controller.ctx != null ? controller.ctx.agentModule.id() : "");
             root.put("exitFlowEnabled",
-                    Boolean.parseBoolean(System.getProperty("mason.exitflow.enabled", "false")));
+                    Boolean.parseBoolean(System.getProperty("mason.exitflow.enabled", "true")));
             sendJson(ex, root);
         }
     }

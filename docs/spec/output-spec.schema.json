@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://liuxin541.github.io/mason/spec/output-spec.schema.json",
   "title": "OutputSpec",
-  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.8 (2026-11-13); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
+  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.8 (2026-11-13); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit. V1.1 bump (PRD-PROD v2.9, 2026-12-08): runManifest 新增可选 exitFlow（出口通行语义自描述），对 v2.8 记录向后兼容——字段缺失即 V1.0 语义。",
   "description": "仿真输出：轨迹、事件、指标、RunManifest。Schema 校验失败返回 OUT-001。",
   "type": "object",
   "required": [
@@ -138,6 +138,33 @@
         },
         "exitCode": {
           "type": "integer"
+        },
+        "exitFlow": {
+          "type": ["object", "null"],
+          "description": "V1.1：本次运行的出口通行语义自描述。model=flow-rate 表示出口吞吐由 specificFlow × 出口宽度（人/(m·s)）决定；model=capacity-gated 是 V1.0 语义（出口 cell 容量节流，终态 agent 永久占用）。字段缺失等同 capacity-gated。",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "model"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "出口通行模型是否生效"
+            },
+            "model": {
+              "enum": [
+                "flow-rate",
+                "capacity-gated"
+              ],
+              "description": "生效的疏散吞吐语义"
+            },
+            "specificFlow": {
+              "type": ["number", "null"],
+              "exclusiveMinimum": 0,
+              "description": "比流量（人/(m·s)）；仅 model=flow-rate 时有意义"
+            }
+          }
         },
         "errorCodes": {
           "type": "array",

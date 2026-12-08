@@ -1,11 +1,11 @@
 # PRD：基于 MASON 的建筑火灾疏散仿真与分析平台
 
-版本：PRD-PUBLIC v2.8  
-状态：已冻结（2026-11-13；基线 v2.8）  
+版本：PRD-PUBLIC v2.9  
+状态：已冻结（2026-12-08；基线 v2.9；V1.0 范围不变，v2.9 承载 V1.1 疏散语义变更）  
 项目：liuxin541/mason  
-对应内部主文档：PRD-PROD v2.8（不公开）  
+对应内部主文档：PRD-PROD v2.9（不公开）  
 Owner: @liuxin541  
-Last Reviewed: 2026-11-13
+Last Reviewed: 2026-12-08
 
 ## 1. 目标
 
@@ -40,6 +40,7 @@ Last Reviewed: 2026-11-13
 | V0.2 集成闭环 | 智能体模块接入、配置透传、输出契约、集成回归 | M2 通过 |
 | V0.3 干预闭环 | 消防栓、窗户、救援队抽象与对比实验 | M3 通过 |
 | V1.0 可协作版 | 文档、插件、质量门禁；关闭 FR-01 `ifc-subset-v1` 真解析欠账；提供 3D 几何可视化（仿真状态仍单层 2D） | M4 通过 |
+| V1.1 疏散语义修正 | 出口通行约束（`rate = specificFlow × width`）成为默认疏散语义，替换 V1.0 的「出口 cell 容量节流」；V1.0 数值须显式回退复现 | AC-22-01~02 通过（`ExitFlowSemanticsTest`） |
 
 > **V1.1+ 远期方向（非 V1.0 承诺）**：V1.0 专用火灾疏散平台封版稳定后，规划将通用内核（时序/网格/输出/实验/复现）与领域模型分层解耦，火灾、烟气、疏散、设施以插件形式挂载；待出现第二个真实领域需求后再验证内核通用性。该方向不改变 §2 非目标与本节 V1.0 范围；演进细节属内部件，不对外承诺。
 
@@ -69,6 +70,7 @@ Last Reviewed: 2026-11-13
 | FR-10 | 可复现性 | P0 | AC-10-01~05 | 同 JVM 同种子下 cell 坐标完全相等，指标在 ε_metric 内一致 |
 | FR-11 | 集成场景回归 | P1 | AC-11-01~03 | 基础疏散、烟气影响、设施对比三个场景联调通过 |
 | FR-12 | 批量实验对接 | P1 | AC-12-01~03 | 模块支持参数扫描调用，失败项有错误码和清单 |
+| FR-22 | 出口通行语义 | P0 | AC-22-01~02 | 出口吞吐由 `specificFlow × width` 决定（默认 flow-rate）；`-Dmason.exitflow.enabled=false` 回退 V1.0 容量节流语义；实际语义写入 `RunManifest.exitFlow` |
 
 接口与字段以 `docs/spec/agent-module.md` 为准。行为参数未校准时标注为可调参数。
 
@@ -101,7 +103,7 @@ Last Reviewed: 2026-11-13
 
 - `ScenarioConfig`：场景、建筑、火源、燃料、烟气、Agent、出口、设施（含 `magnitude` / `magnitudeUnit` / `range` / `activationTime` / `breachSeconds`）、救援队（V0.3）、可视化档位（`visualization.*`，FR-20）；FR-01 `ifc-subset-v1` 分支另含 `building.bimPath`（条件必填）与 `building.storey`（可选），该分支的 `grid.nx/ny` 与 `exits[].cells` 可由 BIM 几何推导、`inputHash` 为 BIM 文件字节的 SHA-256；
 - `OutputSpec`：轨迹、事件、指标、日志、运行清单；
-- `RunManifest`：版本指纹（项目/MASON/JDK/git commit/依赖哈希）、智能体模块 id 与版本（`agentModuleId`、`agentModuleVersion`）、配置哈希、输入哈希、种子、空间模型、调度器、ε；
+- `RunManifest`：版本指纹（项目/MASON/JDK/git commit/依赖哈希）、智能体模块 id 与版本（`agentModuleId`、`agentModuleVersion`）、配置哈希、输入哈希、种子、空间模型、调度器、ε、出口通行语义自描述（`exitFlow.enabled` / `exitFlow.model` / `exitFlow.specificFlow`，FR-22；字段缺失等同 V1.0 `capacity-gated`）；
 - `AgentModule`：智能体模块（本项目实现）的启动、步进、停止、配置注入和输出接口；位置输出为 cell 坐标；
 - `FacilityPlugin` / `FireModelPlugin`：设施与火灾模型的最小扩展接口，异常通过 `PluginException` 隔离；
 - `FacilityEffect`：设施效果最小字段（`facilityId`、`effectType`、`magnitude`、`magnitudeUnit`、`range`、`active`）。
@@ -148,6 +150,7 @@ Last Reviewed: 2026-11-13
 - 调度器：固定步长确定性调度，禁用并行与随机化调度；
 - 同 JVM 同种子：cell 坐标一致率 100%，指标 ε_metric=0.1% 内一致率 100%；
 - 跨 JVM：尽力保证，差异记录在复现报告，不作为门禁阻断；
+- 疏散吞吐语义（V1.1）：默认 `flow-rate`，出口服务率 `specificFlow × width` 人/秒（`specificFlow` 默认 1.3，`width` 取 `exits[].width` 米），token 上限 1.0、不跨步攒批；V1.0 的 `capacity-gated` 语义（出口 cell 占用不释放、撤离上限 = 出口 cell 数 × 容量）可用 `-Dmason.exitflow.enabled=false` 完整复现。两套语义的指标不可混表比较，实际生效语义见 `RunManifest.exitFlow`；
 - 集成回归偏差阈值（仅用于智能体模块版本变更后）：指标偏差在约定阈值内，具体阈值属内部测试口径，不在此列明。
 
 ## 9. 里程碑验收

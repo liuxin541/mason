@@ -422,6 +422,12 @@ public class DefaultAgentModule implements AgentModule {
         return true;
     }
 
+    /** V1.1：出口通行约束是否实际生效（由 {@link MovementResolver} 是否注入模型决定）。 */
+    @Override
+    public boolean exitFlowActive() {
+        return mover != null && mover.exitFlowActive();
+    }
+
     /** §9 指标字典原始数据快照。 */
     @Override
     public AgentMetrics metrics() {

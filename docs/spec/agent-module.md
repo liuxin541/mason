@@ -6,7 +6,7 @@ Owner：智能体模块负责人
 最后更新：2026-11-10  
 r2 变更：incapacitated 占位语义、耦合双阈值命名空间、§4.6 出口选择代价归一化口径  
 r3 变更：删除与 PRD 冲突/无机制的 4 个行为参数；避烟判定每步执行；`dt_cell` 条件式；§4.6 缓存粒度改为 `(exitId, cell)` + `doseField` 全场预计算  
-冻结基线：PRD-PROD v2.8（2026-11-13 字段对齐解冻）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
+冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）；任何修改须升 spec 版本、同步 PRD 并重走 §12.1 双文档对账
 
 ## 1. 接口签名
 
@@ -99,6 +99,20 @@ while moveAccumulatorMilli >= 1000 且 已移动 cell 数 < maxCellsPerStep:
 3. **移动失败不扣累加器**；
 4. **单步移动上限 `maxCellsPerStep`**（默认 2），超出截断并记警告；
 5. 参数裸名与全限定名的映射见 §4.1（均位于 `behavior` 对象下）。
+
+### 3.1 出口通行（V1.1 / FR-22）
+
+出口吞吐有两种语义，由运行参数选择，**默认 V1.1 语义**：
+
+| 语义 | 触发 | 出口服务方式 | 撤离上限 |
+|---|---|---|---|
+| `flow-rate`（默认） | 无参数 | 每出口 token 按 `rate = specificFlow × width` 补充（`dt` 步长、上限 1.0），进入出口 cell 消耗 1 token 后**通过即离开、不占用 cell** | 由服务率与步行时间决定 |
+| `capacity-gated`（V1.0 回退） | `-Dmason.exitflow.enabled=false` | 出口 cell 按 `cellCapacity` 占用，终态 Agent 不释放 | **出口 cell 数 × 单 cell 容量** |
+
+- `width` 取 `exits[].width`（米）；`specificFlow` 默认 1.3 人/(m·s)，可用 `-Dmason.exitflow.specificFlow` 覆盖（≤0 退回默认）。
+- token 上限 1.0，**不允许跨步攒批**；出口集合变化（FR-14 动态出口）时宽度表重建、token 归零。
+- 实际生效语义写入 `RunManifest.exitFlow`（`model=flow-rate|capacity-gated`）；字段缺失等同 `capacity-gated`。
+- 两种语义的撤离人数/完成时间**不可混表比较**。
 
 ## 4. 行为参数表
 

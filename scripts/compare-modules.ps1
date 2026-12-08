@@ -12,7 +12,7 @@ param(
     [string]$Scenario = "scenarios/m1/m1-coordinated.json",
     [string]$OutRoot = "",
     [int]$Seed = -1,
-    [switch]$ExitFlow,
+    [switch]$LegacyExitGate,
     [double]$SpecificFlow = 1.3,
     [switch]$SkipBuild
 )
@@ -48,12 +48,14 @@ $runs = @(
     @{ Name = "coordinated"; ModuleId = "coordinated"; ModuleVersion = "0.4.0" }
 )
 
-# 出口通行模型（V1.1 候选能力）：-ExitFlow 打开，-SpecificFlow 指定比流量 人/(m·s)
+# 出口通行语义（V1.1 起默认 flow-rate）：-LegacyExitGate 退回 V1.0 容量节流；-SpecificFlow 调比流量 人/(m·s)
 $jvmOpts = @()
-if ($ExitFlow) {
-    $jvmOpts += "-Dmason.exitflow.enabled=true"
+if ($LegacyExitGate) {
+    $jvmOpts += "-Dmason.exitflow.enabled=false"
+    Write-Host "[cmp] 出口通行语义: capacity-gated（V1.0 回退，撤离上限 = 出口 cell 数 × 容量）"
+} else {
     $jvmOpts += "-Dmason.exitflow.specificFlow=$SpecificFlow"
-    Write-Host "[cmp] 出口通行模型开启: specificFlow=$SpecificFlow 人/(m*s)"
+    Write-Host "[cmp] 出口通行语义: flow-rate, specificFlow=$SpecificFlow 人/(m*s)"
 }
 
 $results = @()

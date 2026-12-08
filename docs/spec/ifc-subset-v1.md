@@ -2,7 +2,7 @@
 
 版本：`ifc-subset-v1-spec` v1.0  
 冻结日期：2026-11-13  
-冻结基线：PRD-PROD v2.8（2026-11-13 字段对齐解冻）  
+冻结基线：PRD-PROD v2.9（2026-12-08 疏散语义解冻：FR-22 出口通行）  
 维护人（§16-2 / D-7 裁决）：`@liuxin541`（owner 兼任）  
 适用范围：FR-01 `ifc-subset-v1` 真解析（V1.0 / M4），阶段 B B2~B5  
 实现：`com.masonfire.bim`（纯 Java 8、零新增第三方依赖、不 import `sim.app.fireescape.*`）

@@ -53,6 +53,33 @@ public class RunManifest {
     /** FR-20：最终帧实际生效的像素尺度（基础档位 × 像素比，经自动降档）。 */
     public Integer renderScale;
     public List<String> errorCodes = new ArrayList<String>();
+    /**
+     * V1.1：出口通行语义自描述（docs/spec/output-spec.schema.json 的 {@code exitFlow}）。
+     *
+     * <p>字段缺失等同 V1.0 语义（{@code capacity-gated}）；V1.1 起每次运行都写入，
+     * 使新旧记录在数值含义不同时仍可区分，避免把两套语义的指标混在一张表里。
+     */
+    public ExitFlow exitFlow;
+
+    /** 出口通行语义；{@code model} 只有两种取值，与 Schema 枚举一一对应。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class ExitFlow {
+        public static final String FLOW_RATE = "flow-rate";
+        public static final String CAPACITY_GATED = "capacity-gated";
+
+        public boolean enabled;
+        public String model = CAPACITY_GATED;
+        /** 比流量（人/(m·s)）；仅 {@code flow-rate} 时有意义。 */
+        public Double specificFlow;
+
+        public static ExitFlow of(boolean active, double specificFlow) {
+            ExitFlow f = new ExitFlow();
+            f.enabled = active;
+            f.model = active ? FLOW_RATE : CAPACITY_GATED;
+            f.specificFlow = active ? Double.valueOf(specificFlow) : null;
+            return f;
+        }
+    }
 
     /** 写 manifest.json（UTF-8，缩进两空格）。 */
     public void write(Path path) throws Exception {
