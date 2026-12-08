@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://liuxin541.github.io/mason/spec/output-spec.schema.json",
   "title": "OutputSpec",
-  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.7 (2026-11-12); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
+  "$comment": "Synced with PRD-PROD v2.5 (2026-11-10): cell/velocity are 2D [ix,iy]/[vx,vy]. Frozen baseline: PRD-PROD v2.8 (2026-11-13); changes require a spec version bump, PRD sync and the 12.1 dual-doc audit.",
   "description": "仿真输出：轨迹、事件、指标、RunManifest。Schema 校验失败返回 OUT-001。",
   "type": "object",
   "required": [

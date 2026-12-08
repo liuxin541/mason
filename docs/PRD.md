@@ -1,11 +1,11 @@
 # PRD：基于 MASON 的建筑火灾疏散仿真与分析平台
 
-版本：PRD-PUBLIC v2.7  
-状态：已冻结（2026-11-12；基线 v2.7）  
+版本：PRD-PUBLIC v2.8  
+状态：已冻结（2026-11-13；基线 v2.8）  
 项目：liuxin541/mason  
-对应内部主文档：PRD-PROD v2.7（不公开）  
+对应内部主文档：PRD-PROD v2.8（不公开）  
 Owner: @liuxin541  
-Last Reviewed: 2026-11-12
+Last Reviewed: 2026-11-13
 
 ## 1. 目标
 
@@ -14,7 +14,7 @@ Last Reviewed: 2026-11-12
 ## 2. 非目标
 
 - 不做高精度 CFD 火灾流体仿真，采用简化模型；
-- 不承诺全量 BIM 解析，只支持约定子集；
+- 不承诺全量 BIM 解析，只支持 `docs/spec/ifc-subset-v1.md` 冻结的白名单子集（IFC2X3 SPF）；Brep 封闭壳等无法识别的几何跳过并记警告，不阻断导入；
 - 不做真实救援调度系统，仅做仿真内抽象；
 - 不承诺直接用于消防审图或法定安全认证；
 - 当前阶段不做多人联网协同编辑；
@@ -40,6 +40,8 @@ Last Reviewed: 2026-11-12
 | V0.2 集成闭环 | 智能体模块接入、配置透传、输出契约、集成回归 | M2 通过 |
 | V0.3 干预闭环 | 消防栓、窗户、救援队抽象与对比实验 | M3 通过 |
 | V1.0 可协作版 | 文档、插件、质量门禁；关闭 FR-01 `ifc-subset-v1` 真解析欠账；提供 3D 几何可视化（仿真状态仍单层 2D） | M4 通过 |
+
+> **V1.1+ 远期方向（非 V1.0 承诺）**：V1.0 专用火灾疏散平台封版稳定后，规划将通用内核（时序/网格/输出/实验/复现）与领域模型分层解耦，火灾、烟气、疏散、设施以插件形式挂载；待出现第二个真实领域需求后再验证内核通用性。该方向不改变 §2 非目标与本节 V1.0 范围；演进细节属内部件，不对外承诺。
 
 ## 5. 功能需求
 
@@ -97,14 +99,14 @@ Last Reviewed: 2026-11-12
 
 公开版承诺以下契约，详细 Schema 位于 `docs/spec/`：
 
-- `ScenarioConfig`：场景、建筑、火源、燃料、烟气、Agent、出口、设施（含 `magnitude` / `magnitudeUnit` / `range` / `activationTime` / `breachSeconds`）、救援队（V0.3）、可视化档位（`visualization.*`，FR-20）；
+- `ScenarioConfig`：场景、建筑、火源、燃料、烟气、Agent、出口、设施（含 `magnitude` / `magnitudeUnit` / `range` / `activationTime` / `breachSeconds`）、救援队（V0.3）、可视化档位（`visualization.*`，FR-20）；FR-01 `ifc-subset-v1` 分支另含 `building.bimPath`（条件必填）与 `building.storey`（可选），该分支的 `grid.nx/ny` 与 `exits[].cells` 可由 BIM 几何推导、`inputHash` 为 BIM 文件字节的 SHA-256；
 - `OutputSpec`：轨迹、事件、指标、日志、运行清单；
 - `RunManifest`：版本指纹（项目/MASON/JDK/git commit/依赖哈希）、智能体模块 id 与版本（`agentModuleId`、`agentModuleVersion`）、配置哈希、输入哈希、种子、空间模型、调度器、ε；
 - `AgentModule`：智能体模块（本项目实现）的启动、步进、停止、配置注入和输出接口；位置输出为 cell 坐标；
 - `FacilityPlugin` / `FireModelPlugin`：设施与火灾模型的最小扩展接口，异常通过 `PluginException` 隔离；
 - `FacilityEffect`：设施效果最小字段（`facilityId`、`effectType`、`magnitude`、`magnitudeUnit`、`range`、`active`）。
 
-未列入契约的字段和接口不承诺兼容。`docs/spec/` 五份文件为 M1 退出必备交付物，**截至 v2.7 已全部建立并与 PRD 同步**；对外联调以本 PRD 的最小契约加 `docs/spec/` 字段细则为准。
+未列入契约的字段和接口不承诺兼容。`docs/spec/` 前五份文件为 M1 退出必备交付物，**截至 v2.7 已全部建立**；v2.8 新增第六份 `ifc-subset-v1.md`（FR-01 BIM 输入子集），六份均已与 PRD 同步。对外联调以本 PRD 的最小契约加 `docs/spec/` 字段细则为准。
 
 ### 6.1 错误码
 
