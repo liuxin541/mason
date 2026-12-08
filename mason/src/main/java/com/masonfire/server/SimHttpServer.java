@@ -22,6 +22,7 @@ import com.masonfire.facility.FacilityType;
 import com.masonfire.fire.FireModelRegistry;
 import com.masonfire.fire.SmokeModelRegistry;
 import com.masonfire.grid.Grid2D;
+import com.masonfire.output.RunManifest;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -215,6 +216,7 @@ public final class SimHttpServer {
         // 构件化 V1.1：构件清单与按选择重建引擎（引擎设置面板的「构件」区消费）
         server.createContext("/components", cors(new ComponentsHandler()));
         server.createContext("/modules", cors(new ModulesHandler()));
+        server.createContext("/compare", cors(new CompareHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -997,6 +999,120 @@ public final class SimHttpServer {
      * 设施只读：一个设施需要位置、量级等 spec，不是"勾一个类型"就能造出来的，真正生效的
      * 设施由场景 JSON 的 {@code facilities[]} 定义。
      */
+    /**
+     * GET /compare?name=&lt;场景&gt;&amp;exitFlow=true|false&amp;seed=N
+     *
+     * <p>同一场景、同一随机种子，分别用 {@code default} 与 {@code coordinated} 各跑一次，
+     * 直接返回可对照的指标表：完成状态、完成时间、撤离人数、改选均值、失能人数。
+     * 两次运行写入 {@code <outRoot>/_compare/<时间戳>/<模块>/}，互不覆盖，也不动源场景。
+     *
+     * <p>同步执行并串行化（同一时刻只跑一组），避免并发重负载；单场景规模建议 ≤100 agent。
+     */
+    final class CompareHandler implements HttpHandler {
+        private final Object lock = new Object();
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String name = queryParam(q, "name");
+            boolean exitFlow = Boolean.parseBoolean(String.valueOf(queryParam(q, "exitFlow")));
+            String seedText = queryParam(q, "seed");
+            ObjectNode resp = mapper.createObjectNode();
+            if (name == null || name.isEmpty()) {
+                resp.put("ok", false).put("error", "missing name");
+                sendJson(ex, resp);
+                return;
+            }
+            Path src = scenariosDir.resolve(name.endsWith(".json") ? name : name + ".json");
+            if (!Files.exists(src)) {
+                resp.put("ok", false).put("error", "scenario not found: " + name);
+                sendJson(ex, resp);
+                return;
+            }
+            String prevFlow = System.getProperty("mason.exitflow.enabled");
+            synchronized (lock) {
+                try {
+                    System.setProperty("mason.exitflow.enabled", Boolean.toString(exitFlow));
+                    Path runRoot = outRoot.resolve("_compare")
+                            .resolve(new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date()));
+                    Files.createDirectories(runRoot);
+                    ArrayNode rows = resp.putArray("rows");
+                    for (String module : new String[]{"default", "coordinated"}) {
+                        rows.add(runOne(src, module, seedText, runRoot));
+                    }
+                    resp.put("ok", true);
+                    resp.put("scenario", src.getFileName().toString());
+                    resp.put("exitFlow", exitFlow);
+                    resp.put("outDir", runRoot.toAbsolutePath().toString());
+                } catch (Exception e) {
+                    resp.put("ok", false).put("error", String.valueOf(e.getMessage()));
+                } finally {
+                    if (prevFlow == null) {
+                        System.clearProperty("mason.exitflow.enabled");
+                    } else {
+                        System.setProperty("mason.exitflow.enabled", prevFlow);
+                    }
+                }
+            }
+            sendJson(ex, resp);
+        }
+
+        /** 跑一个模块变体，把 output.json 里的关键指标压成一行。 */
+        private ObjectNode runOne(Path src, String module, String seedText, Path runRoot) throws Exception {
+            Path variant = materializeVariant(src, module);
+            if (seedText != null && !seedText.isEmpty()) {
+                ObjectNode cfg = (ObjectNode) mapper.readTree(Files.readString(variant, StandardCharsets.UTF_8));
+                cfg.with("agents").put("seed", Long.parseLong(seedText));
+                variant = runRoot.resolve(variant.getFileName().toString().replace(".json", "--seed" + seedText + ".json"));
+                Files.writeString(variant, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
+                        StandardCharsets.UTF_8);
+            }
+            ScenarioConfig cfg = new ConfigLoader().load(variant);
+            ObjectNode row = mapper.createObjectNode();
+            row.put("module", module);
+            try (SimContext ctx = new SimContext(cfg, runRoot, "cmp-" + module)) {
+                RunManifest m = new SimEngine(ctx).run();
+                row.put("status", m.simulationStatus);
+                row.put("finalStep", m.finalStep);
+                Path outJson = ctx.runDir.resolve("output.json");
+                if (Files.exists(outJson)) {
+                    com.fasterxml.jackson.databind.JsonNode root =
+                            mapper.readTree(Files.readString(outJson, StandardCharsets.UTF_8));
+                    com.fasterxml.jackson.databind.JsonNode metrics = root.path("metrics");
+                    row.put("evacuated", countEvacuated(root.path("trajectory")));
+                    com.fasterxml.jackson.databind.JsonNode evac = metrics.path("evac_completion_time");
+                    row.put("evacCompletionTime", evac.isNull() || evac.isMissingNode() ? -1.0 : evac.asDouble());
+                    row.put("incomplete", metrics.path("incomplete").asBoolean());
+                    row.put("incapacitated", metrics.path("incapacitated_count").asInt());
+                    double sum = 0;
+                    int n = 0;
+                    for (com.fasterxml.jackson.databind.JsonNode v : metrics.path("reroute_count")) {
+                        sum += v.asDouble();
+                        n++;
+                    }
+                    row.put("rerouteAvg", n == 0 ? 0.0 : Math.round(sum / n * 100.0) / 100.0);
+                }
+            }
+            return row;
+        }
+
+        /** 轨迹是一行一个 agent 帧：取末帧 {@code state=evacuated} 的帧数。 */
+        private int countEvacuated(com.fasterxml.jackson.databind.JsonNode trajectory) {
+            com.fasterxml.jackson.databind.JsonNode arr = trajectory.isArray() ? trajectory : mapper.createArrayNode();
+            long last = -1;
+            for (com.fasterxml.jackson.databind.JsonNode f : arr) {
+                last = Math.max(last, f.path("step").asLong());
+            }
+            int c = 0;
+            for (com.fasterxml.jackson.databind.JsonNode f : arr) {
+                if (f.path("step").asLong() == last && "evacuated".equals(f.path("state").asText())) {
+                    c++;
+                }
+            }
+            return c;
+        }
+    }
+
     /** 已注册的智能体模块清单：供前端做「同场景换模块」对照实验。 */
     final class ModulesHandler implements HttpHandler {
         @Override

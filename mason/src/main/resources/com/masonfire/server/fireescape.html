@@ -830,6 +830,12 @@
                 切换后点击左侧场景即按所选模块重新加载：<b>default</b> 为 V1.0 基线行为，
                 <b>coordinated</b> 为协同疏散（发现-传播-承诺）。出口通行模型默认关闭，对应 V1.0 冻结语义。
             </p>
+            <div style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="cmpScenarioSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
+                <button id="cmpRunBtn">跑对比（default vs coordinated）</button>
+                <span id="cmpStatus" style="font-size:12px; color:#8bd;"></span>
+            </div>
+            <div id="cmpResult" style="margin-top:8px; font-size:12px; color:#ddd;"></div>
         </div>
         <div class="map-editor">
             <h3>绘制新地图</h3>
@@ -5679,7 +5685,65 @@
             });
             const chk = document.getElementById('exitFlowChk');
             if (chk) chk.checked = !!data.exitFlowEnabled;
+            loadCompareScenarios();
         }).catch(e => addLog('获取模块列表失败: ' + e, 'error'));
+    }
+
+    function loadCompareScenarios() {
+        const sel = document.getElementById('cmpScenarioSel');
+        if (!sel) return;
+        fetch('/listMaps').then(r => r.json()).then(data => {
+            const keep = sel.value;
+            sel.innerHTML = '';
+            (data.maps || []).forEach(m => {
+                let opt = document.createElement('option');
+                opt.value = m; opt.textContent = m;
+                sel.appendChild(opt);
+            });
+            if (keep) sel.value = keep;
+        }).catch(() => {});
+    }
+
+    function renderCompare(resp) {
+        const box = document.getElementById('cmpResult');
+        if (!resp || !resp.ok) {
+            box.innerHTML = `<span style="color:#f66;">对比失败：${(resp && resp.error) || '未知错误'}</span>`;
+            return;
+        }
+        const rows = resp.rows || [];
+        let html = `<div style="margin-bottom:4px;color:#8bd;">${resp.scenario} ｜ 出口通行模型：${resp.exitFlow ? '开' : '关'}</div>`;
+        html += '<table style="border-collapse:collapse;font-size:12px;"><tr>'
+             + ['模块', '状态', '完成时间(s)', '撤离', '改选均值', '失能', '末步']
+                 .map(h => `<th style="border:1px solid #444;padding:2px 6px;color:#9cf;">${h}</th>`).join('')
+             + '</tr>';
+        rows.forEach(r => {
+            const t = (r.evacCompletionTime && r.evacCompletionTime > 0) ? r.evacCompletionTime.toFixed(1) : '未完成';
+            html += '<tr>'
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.module}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.status}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${t}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.evacuated}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.rerouteAvg}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.incapacitated}</td>`
+                 + `<td style="border:1px solid #444;padding:2px 6px;">${r.finalStep}</td>`
+                 + '</tr>';
+        });
+        html += '</table>';
+        box.innerHTML = html;
+    }
+
+    function runCompare() {
+        const sel = document.getElementById('cmpScenarioSel');
+        const chk = document.getElementById('exitFlowChk');
+        const st = document.getElementById('cmpStatus');
+        if (!sel || !sel.value) { if (st) st.textContent = '请先选择场景'; return; }
+        st.textContent = '运行中…（两次全量仿真）';
+        const url = `/compare?name=${encodeURIComponent(sel.value)}&exitFlow=${chk && chk.checked ? 'true' : 'false'}`;
+        fetch(url, { method: 'POST' }).then(r => r.json()).then(resp => {
+            st.textContent = resp.ok ? '完成' : '失败';
+            renderCompare(resp);
+            addLog(`对比完成: ${resp.scenario || ''}`, 'info');
+        }).catch(e => { st.textContent = '失败'; addLog('对比失败: ' + e, 'error'); });
     }
 
     function experimentQuery() {
@@ -5765,6 +5829,8 @@
     editorCanvas.addEventListener('click', function(e) { handleEditorClick(e, false); });
     editorCanvas.addEventListener('contextmenu', function(e) { e.preventDefault(); handleEditorClick(e, true); return false; });
     document.getElementById('refreshMapsBtn').onclick = loadMapList;
+    const cmpBtn = document.getElementById('cmpRunBtn');
+    if (cmpBtn) cmpBtn.onclick = runCompare;
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];

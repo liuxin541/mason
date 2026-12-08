@@ -318,6 +318,21 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-13: /compare 同场景跑 default 与 coordinated 两个模块并返回指标")
+    void compareEndpointRunsBothModules() throws Exception {
+        JsonNode r = M.readTree(text("/compare?name=m1-no-fire.json&exitFlow=false"));
+        assertTrue(r.path("ok").asBoolean(), "对比应成功: " + r);
+        JsonNode rows = r.path("rows");
+        assertEquals(2, rows.size(), "应返回两行");
+        assertEquals("default", rows.get(0).path("module").asText());
+        assertEquals("coordinated", rows.get(1).path("module").asText());
+        for (JsonNode row : rows) {
+            assertTrue(row.has("status") && row.has("evacuated") && row.has("rerouteAvg"),
+                    "每行应有 status/evacuated/rerouteAvg: " + row);
+        }
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {
