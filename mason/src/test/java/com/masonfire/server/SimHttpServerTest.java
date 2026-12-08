@@ -137,6 +137,8 @@ class SimHttpServerTest {
         String html = text("/");
         assertTrue(html.length() > 100_000, "前端资源应完整（>=100KB），实际 " + html.length());
         assertTrue(html.contains("/state"), "前端应轮询 /state");
+        // 生效来源必须是 classpath 那份：多副本时代「改了 resources 页面但浏览器没变」的回归护栏
+        assertTrue(html.contains("compareMatrix"), "应为 classpath 当前版本（含 /compareMatrix 面板），而非历史副本");
     }
 
     @Test
