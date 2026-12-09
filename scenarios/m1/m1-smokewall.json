@@ -7,25 +7,20 @@
     "gridMax": [500, 500]
   },
   "grid": {
-    "nx": 80,
-    "ny": 40,
+    "nx": 50,
+    "ny": 30,
     "cellSizeM": 0.5
   },
   "fireSources": [
     {
       "startTime": 0.0,
       "heatReleaseRate": 600.0,
-      "cell": [40, 18]
+      "cell": [25, 12]
     },
     {
       "startTime": 0.0,
       "heatReleaseRate": 600.0,
-      "cell": [40, 20]
-    },
-    {
-      "startTime": 0.0,
-      "heatReleaseRate": 600.0,
-      "cell": [40, 21]
+      "cell": [25, 18]
     }
   ],
   "fire": {
@@ -42,42 +37,41 @@
   "behavior": {
     "smokeAvoidThreshold": 500.0,
     "smokeBlockThreshold": 2000.0,
-    "incapacitationSmokeDose": 30000.0
+    "incapacitationSmokeDose": 30000.0,
+    "stuckTimeout": 20
   },
   "pathing": {
     "smokeExposureWeight": 6.0,
     "smokePenaltyWeight": 6.0
   },
   "agents": {
-    "count": 20,
+    "count": 12,
     "seed": 20261113,
     "moduleId": "perception",
     "moduleVersion": "0.1.0",
     "spawnMode": "explicit",
     "spawnCells": [
-      [4, 15], [4, 18], [4, 21], [4, 24],
-      [6, 15], [6, 18], [6, 21], [6, 24],
-      [8, 15], [8, 18], [8, 21], [8, 24],
-      [5, 16], [5, 19], [5, 22], [5, 25],
-      [7, 16], [7, 19], [7, 22], [7, 25]
+      [3, 11], [3, 15], [3, 19], [3, 23],
+      [5, 11], [5, 15], [5, 19], [5, 23],
+      [7, 12], [7, 16], [7, 20], [7, 24]
     ]
   },
   "exits": [
     {
-      "exitId": "exit-east-north",
-      "width": 1.2,
+      "exitId": "exit-north-east",
+      "width": 1.5,
       "enabled": true,
-      "cells": [[79, 10], [79, 11]]
+      "cells": [[49, 6], [49, 7], [49, 8]]
     },
     {
-      "exitId": "exit-east-south",
-      "width": 1.2,
+      "exitId": "exit-south-east",
+      "width": 1.5,
       "enabled": true,
-      "cells": [[79, 29], [79, 30]]
+      "cells": [[49, 21], [49, 22], [49, 23]]
     }
   ],
   "simulation": {
-    "maxSteps": 1200,
+    "maxSteps": 900,
     "maxTime": 1200.0,
     "timeStep": 0.1,
     "maxExits": 20,
@@ -91,6 +85,5 @@
     "logInfoSampleRate": 1.0
   }
 }
-
 
 
