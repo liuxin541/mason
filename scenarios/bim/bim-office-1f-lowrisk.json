@@ -36,6 +36,9 @@
     "moduleVersion": "0.5.0",
     "spawnMode": "random"
   },
+  "behavior": {
+    "herdingWeight": 0.0
+  },
   "exits": [],
   "simulation": {
     "maxSteps": 2500,

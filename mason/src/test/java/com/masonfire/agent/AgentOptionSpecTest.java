@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(8, specs.size(), "perception 的七项可调参数 + 父类的策略零件多选都应自述");
+        assertEquals(9, specs.size(), "perception 七项 + 父类策略零件 + 从众容忍度都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -75,6 +75,18 @@ class AgentOptionSpecTest {
         assertDoesNotThrowConfig(layers, "");   // 全关是合法状态：只剩 F/S/C 评分
         assertDoesNotThrowConfig(layers, " HERDING ");   // 大小写与空白不敏感
         assertRejects(layers, "herding,stay", "未声明的零件");
+
+        // 从众容忍度：默认 0（不改变结论），只有正数才允许"为随大流走更差的口"
+        AgentOptionSpec margin = findByKey("mason.behavior.herdingMargin");
+        assertEquals(AgentOptionSpec.DOUBLE, margin.type());
+        assertEquals("0", margin.dflt(), "默认必须是 0，否则从众会改变所有既有基线");
+        assertTrue(margin.hot(), "容忍度是标量，改了下一步就生效");
+        assertDoesNotThrowConfig(margin, "0");
+        assertDoesNotThrowConfig(margin, "0.5");
+        assertDoesNotThrowConfig(margin, "2");
+        assertRejects(margin, "-0.1", "负容忍度无意义");
+        assertRejects(margin, "2.5", "上限 2");
+        assertRejects(margin, "abc", "非数值");
     }
 
     @Test
@@ -138,7 +150,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(6, hotKeys.size(), "五项感知标量 + 策略零件组合可热改");
+        assertEquals(7, hotKeys.size(), "五项感知标量 + 零件组合 + 从众容忍度可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -146,7 +158,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(8, perception.size());
+        assertEquals(9, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");

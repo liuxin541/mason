@@ -35,6 +35,8 @@ public class DefaultAgentModule implements AgentModule {
     public static final String LAYER_RESCUE = "rescue";
     /** 多层组合参数的键（面板只认这一条，值是逗号分隔的子集）。 */
     public static final String KEY_LAYERS = "mason.behavior.layers";
+    /** 从众容忍度的键。 */
+    public static final String KEY_HERDING_MARGIN = "mason.behavior.herdingMargin";
     /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
@@ -79,6 +81,13 @@ public class DefaultAgentModule implements AgentModule {
      * 面板可用 {@link #KEY_LAYERS} 一次性改成任意子集。
      */
     private final java.util.LinkedHashSet<String> layers = new java.util.LinkedHashSet<String>();
+    /**
+     * 从众的「容忍度」：跟随多数出口时允许多大的评分劣势。
+     *
+     * <p>0（默认）= 只有多数出口评分不劣于最优时才跟随——即"从众不改变结论，只在与最优打平时生效"，
+     * 这保持了无参数时的既有行为。调大后才可能出现"为了随大流走更差的口"，正是要观察的风险。
+     */
+    private double herdingMargin = 0.0;
 
     @Override
     public String id() { return ID; }
@@ -145,6 +154,9 @@ public class DefaultAgentModule implements AgentModule {
                         + LAYER_RESCUE + "=救援引导",
                 "行为策略零件（多选）",
                 "勾选即组合生效：从众改出口选择、侧向避让改移动受阻时的尝试、救援引导改指定出口。全不选=只剩 F/S/C 评分，是最素的行为基线。默认值取场景 JSON 原开关，运行中以面板与 moduleInfo 为准"));
+        out.add(AgentOptionSpec.ofDoubleHot(KEY_HERDING_MARGIN, "0", "0", "2", "",
+                "从众的容忍度",
+                "跟随多数出口时允许多大的评分劣势。0=只有不劣于最优才跟随（默认，从众不改变结论）；调大才会出现「为了随大流走更差的口」，用来观察从众的风险"));
         return out;
     }
 
@@ -155,6 +167,15 @@ public class DefaultAgentModule implements AgentModule {
             applyLayerSwitches();
             return true;
         }
+        if (KEY_HERDING_MARGIN.equals(key)) {
+            try {
+                double v = Double.parseDouble(value.trim());
+                herdingMargin = v < 0.0 ? 0.0 : (v > 2.0 ? 2.0 : v);
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return false;
     }
 
@@ -162,6 +183,10 @@ public class DefaultAgentModule implements AgentModule {
     public String optionValue(String key) {
         if (KEY_LAYERS.equals(key)) {
             return layersCsv();
+        }
+        if (KEY_HERDING_MARGIN.equals(key)) {
+            return herdingMargin == Math.rint(herdingMargin)
+                    ? String.valueOf((long) herdingMargin) : String.valueOf(herdingMargin);
         }
         return null;
     }
@@ -171,6 +196,7 @@ public class DefaultAgentModule implements AgentModule {
     public java.util.Map<String, Object> moduleInfo() {
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
         m.put("behaviorLayers", layersCsv());
+        m.put("herdingMargin", herdingMargin);
         return m;
     }
 
@@ -268,6 +294,10 @@ public class DefaultAgentModule implements AgentModule {
         String declaredLayers = prop(ctx, KEY_LAYERS);
         if (declaredLayers != null) {
             setLayers(declaredLayers);
+        }
+        String declaredMargin = prop(ctx, KEY_HERDING_MARGIN);
+        if (declaredMargin != null) {
+            applyOption(KEY_HERDING_MARGIN, declaredMargin);
         }
         applyLayerSwitches();
 
@@ -466,19 +496,30 @@ public class DefaultAgentModule implements AgentModule {
                 }
             }
 
-            // 从众调整 chosenExit（策略零件：勾掉「从众跟随」= 只按 F/S/C 自选，不受邻居影响）
+            // 从众（策略零件）：概率化得到一个「倾向出口」，但它只是偏好，必须过出口评分的
+            // 偏好校验才生效——原来的写法直接写 chosenExit，紧接着被下面的 choose() 覆盖，
+            // 等于只在「无可行出口」时才留下痕迹（§37.3 实测到的名义层）。
+            int herdExit = -1;
             if (layerOn(LAYER_HERDING)) {
-                records.chosenExit[i] = (short) herding.decide(i);
+                herdExit = herding.decide(i);
+                if (herdExit >= 0) {
+                    records.chosenExit[i] = (short) herdExit;   // 先声明选择，供邻居本步统计
+                }
             }
 
             int chosen;
             int pref = preferredExitFor(i, cell);
+            double prefMargin = preferenceMargin();
+            if (pref < 0 && herdExit >= 0) {
+                pref = herdExit;          // 显式偏好（指挥广播/知识传播）优先于从众
+                prefMargin = herdingMargin;
+            }
             int mask = candidateExitMask(i, cell);
             FlowFieldSet myFlow = flowFor(i);
             if (mask != -1) {
-                chosen = exitChooser.choose(myFlow, cell, pref, preferenceMargin(), mask);
+                chosen = exitChooser.choose(myFlow, cell, pref, prefMargin, mask);
             } else if (pref >= 0) {
-                chosen = exitChooser.choose(myFlow, cell, pref, preferenceMargin());
+                chosen = exitChooser.choose(myFlow, cell, pref, prefMargin);
             } else {
                 chosen = exitChooser.choose(myFlow, cell);
             }
