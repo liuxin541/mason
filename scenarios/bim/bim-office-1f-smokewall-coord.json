@@ -39,6 +39,10 @@
     "smokeYield": 0.15,
     "maxConcentration": 1000000.0
   },
+  "behavior": {
+    "smokeAvoidThreshold": 500.0,
+    "smokeBlockThreshold": 800.0
+  },
   "pathing": {
     "smokeExposureWeight": 10.0,
     "smokePenaltyWeight": 10.0
@@ -66,4 +70,5 @@
     "logInfoSampleRate": 1.0
   }
 }
+
 

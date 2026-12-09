@@ -196,6 +196,27 @@ public class DefaultAgentModule implements AgentModule {
         if (waitingResetOnRecompute) {
             for (int i = 0; i < records.count; i++) records.waitingStreak[i] = 0;
         }
+        onFieldSetRecomputed(smoke, step);
+    }
+
+    /**
+     * 子类扩展点：共享流场重算完成后调用（默认空实现）。
+     *
+     * <p>给"每人一张场"的模块用：它们要按各自的认知烟场重建自己的那一份。
+     * default 与既有模块不覆写，数值逐位不变。
+     */
+    protected void onFieldSetRecomputed(double[] smoke, int step) {
+        // 默认只有一张共享场，无需额外重建
+    }
+
+    /**
+     * 某个 agent 决策用的流场。默认返回共享的那一张 —— 既有模块因此逐位不变。
+     *
+     * <p>为什么要按 agent 取：路径代价只喂一张烟场时，"谁知道什么"永远无法分叉，
+     * 剂量差异必然为 0。要让非全知真正成立，流场必须能按 agent 的认知拆开。
+     */
+    protected FlowFieldSet flowFor(int agent) {
+        return fieldSet;
     }
 
     /**
@@ -295,8 +316,8 @@ public class DefaultAgentModule implements AgentModule {
 
             // FR-15 AC-15-05：被引导 Agent 的指定出口优先于 F/S/C 评分
             int guideExit = rescue.guideExitFor(i);
-            if (guideExit >= 0 && step <= rescue.guideUntilStepFor(i) && guideExit < fieldSet.exitCount()) {
-                int gd = fieldSet.field(guideExit).directionAt(cell);
+            if (guideExit >= 0 && step <= rescue.guideUntilStepFor(i) && guideExit < flowFor(i).exitCount()) {
+                int gd = flowFor(i).field(guideExit).directionAt(cell);
                 if (gd >= 0) {
                     records.chosenExit[i] = (short) guideExit;
                     records.facing[i] = (byte) gd;
@@ -312,16 +333,17 @@ public class DefaultAgentModule implements AgentModule {
             int chosen;
             int pref = preferredExitFor(i, cell);
             int mask = candidateExitMask(i, cell);
+            FlowFieldSet myFlow = flowFor(i);
             if (mask != -1) {
-                chosen = exitChooser.choose(fieldSet, cell, pref, preferenceMargin(), mask);
+                chosen = exitChooser.choose(myFlow, cell, pref, preferenceMargin(), mask);
             } else if (pref >= 0) {
-                chosen = exitChooser.choose(fieldSet, cell, pref, preferenceMargin());
+                chosen = exitChooser.choose(myFlow, cell, pref, preferenceMargin());
             } else {
-                chosen = exitChooser.choose(fieldSet, cell);
+                chosen = exitChooser.choose(myFlow, cell);
             }
             if (chosen >= 0) {
                 records.chosenExit[i] = (short) chosen;
-                int d = fieldSet.field(chosen).directionAt(cell);
+                int d = myFlow.field(chosen).directionAt(cell);
                 if (d >= 0) records.facing[i] = (byte) d;
             }
             countReroute(i, before);
@@ -383,6 +405,16 @@ public class DefaultAgentModule implements AgentModule {
     /** 子类可见的流场集（协同类模块做一致评分比较用）。 */
     protected FlowFieldSet flowFields() {
         return fieldSet;
+    }
+
+    /** 子类可见的拥堵场（per-agent 流场也要挂同一份拥堵代价，否则差异不纯粹）。 */
+    protected CrowdField crowdView() {
+        return crowd;
+    }
+
+    /** 子类可见的完整场景配置（per-agent 流场要按同一套权重重建）。 */
+    protected ScenarioConfig configView() {
+        return fullCfg;
     }
 
     /** 子类可见的网格。 */

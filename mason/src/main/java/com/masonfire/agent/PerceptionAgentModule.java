@@ -74,6 +74,34 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     private double smokeMemoryDecay = 0.002;
     /** 已知有烟（> {@link #smokeBlock}）的 cell 数，作观测输出。 */
     private int knownSmokeCells;
+    /** 互不相同的个体烟场个数（1 = 全员认知相同）。 */
+    private int agentSmokeGroups;
+
+    /**
+     * 是否给每个 agent 单独一张烟场 + 一张流场（默认关）。
+     *
+     * <p>为什么需要它：{@link DefaultAgentModule#flowFor(int)} 默认返回共享那张场，
+     * 而 {@code planningSmoke} 只能喂一张烟场 —— 两者叠加，"谁知道什么"永远无法影响
+     * 路径，剂量差异必然为 0（实测两个工作点三组逐位相同）。打开本开关后，
+     * 每人按自己的认知烟场重建流场，非全知才成为真命题。
+     *
+     * <p>默认关：既有数值逐位不变；代价是内存与重算时间随人数线性增长。
+     */
+    private boolean perAgentSmoke = false;
+    /** agent → 自己的认知烟场（perAgentSmoke 打开时才有）。 */
+    private double[][] agentSmoke;
+    /** agent → 自己的流场（perAgentSmoke 打开时才有）。 */
+    private FlowFieldSet[] agentField;
+
+    /** 某 agent 是不是走"独立认知"这条路（观测 / 测试用）。 */
+    public boolean perAgentSmoke() {
+        return perAgentSmoke && agentField != null;
+    }
+
+    /** 独立认知流场的张数（去重前的原始张数）。 */
+    public int perAgentFieldCount() {
+        return agentField == null ? 0 : agentField.length;
+    }
 
     @Override
     public String id() {
@@ -94,6 +122,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         this.smokeAware = boolProp(ctx, "mason.perception.smokeAware", true);
         this.smokeMemoryDecay = clamp(
                 doubleProp(ctx, "mason.perception.smokeMemoryDecay", 0.002), 0.0, 0.5);
+        this.perAgentSmoke = boolProp(ctx, "mason.perception.perAgentSmoke", false);
         if (smokeAware) {
             this.knownSmoke = new double[gridView().size()];
         }
@@ -121,6 +150,43 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         for (int i = 0; i < n; i++) {
             firstSightStep[i] = -1;
         }
+        if (perAgentSmoke && smokeAware) {
+            int cells = g.size();
+            this.agentSmoke = new double[n][];
+            for (int i = 0; i < n; i++) {
+                agentSmoke[i] = new double[cells];
+            }
+            this.agentField = new FlowFieldSet[n];
+        }
+    }
+
+    /**
+     * 共享流场重算完成后，为每个 agent 按自己的认知烟场重建一份（perAgentSmoke 打开时）。
+     *
+     * <p>拥堵代价必须挂同一份 {@code crowdView()}，否则"认知差异"和"拥堵口径差异"会混在一起，
+     * 结果无法归因。
+     */
+    @Override
+    protected void onFieldSetRecomputed(double[] smoke, int step) {
+        if (!perAgentSmoke || agentField == null || agentSmoke == null) {
+            return;
+        }
+        for (int i = 0; i < agentField.length; i++) {
+            agentField[i] = new FlowFieldSet(gridView(), configView(), agentSmoke[i], step);
+            crowdView().rebuildPaths(agentField[i]);
+        }
+    }
+
+    /**
+     * 某 agent 决策用哪张流场：独立认知时给自己的那一张，否则退回共享（默认路径）。
+     */
+    @Override
+    protected FlowFieldSet flowFor(int agent) {
+        if (!perAgentSmoke || agentField == null || agent < 0 || agent >= agentField.length) {
+            return flowFields();
+        }
+        FlowFieldSet f = agentField[agent];
+        return f == null ? flowFields() : f;
     }
 
     @Override
@@ -207,7 +273,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             int cy = g.iy(cell);
             // 烟感知与"出口是否看全"无关：出口都看全了也照样只看得见身边的烟
             if (smokeAware) {
-                observeSmoke(g, smoke, cx, cy);
+                observeSmoke(g, smoke, cx, cy, i);
             }
             if (fullMask >= 0 && sighted[i] == fullMask) continue;   // 全都看见过，跳过
             for (int x = 0; x < e; x++) {
@@ -235,6 +301,17 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 if (knownSmoke[i] < 1e-6) knownSmoke[i] = 0.0;
             }
         }
+        if (agentSmoke != null) {
+            for (int a = 0; a < agentSmoke.length; a++) {
+                double[] m = agentSmoke[a];
+                for (int i = 0; i < m.length; i++) {
+                    if (m[i] > 1e-6) {
+                        m[i] *= keep;
+                        if (m[i] < 1e-6) m[i] = 0.0;
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -243,10 +320,12 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
      * <p>只处理"真的有烟"的 cell（其余按 0 = 未见即无烟），因此代价与烟区面积成正比，
      * 不随网格面积涨。
      */
-    private void observeSmoke(Grid2D g, double[] truth, int cx, int cy) {
+    private void observeSmoke(Grid2D g, double[] truth, int cx, int cy, int agent) {
         if (truth == null || knownSmoke == null) {
             return;
         }
+        double[] mine = (agentSmoke != null && agent >= 0 && agent < agentSmoke.length)
+                ? agentSmoke[agent] : null;
         int r = radiusCells;
         int x0 = Math.max(0, cx - r);
         int x1 = Math.min(g.nx() - 1, cx + r);
@@ -256,13 +335,19 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             for (int x = x0; x <= x1; x++) {
                 int idx = g.index(x, y);
                 double v = idx < truth.length ? truth[idx] : 0.0;
-                if (v <= 1e-6 || v <= knownSmoke[idx]) {
+                // 共享图与个体图各自判"是否有新信息"：共享图可能已知，个体仍不知道
+                boolean newForShared = v > 1e-6 && v > knownSmoke[idx];
+                boolean newForMine = mine != null && v > 1e-6 && v > mine[idx];
+                if (!newForShared && !newForMine) {
                     continue;
                 }
                 if (occlusion && !lineOfSight(g, cx, cy, x, y)) {
                     continue;
                 }
-                knownSmoke[idx] = v;
+                knownSmoke[idx] = Math.max(knownSmoke[idx], v);
+                if (mine != null) {
+                    mine[idx] = Math.max(mine[idx], v);
+                }
             }
         }
     }
@@ -273,6 +358,29 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             if (knownSmoke[i] > smokeBlock) c++;
         }
         knownSmokeCells = c;
+        // 个体认知的"分岔度"：有多少个互不相同的个体烟场。恒为 1 说明大家看到的一样，
+        // 那么"每人一张场"等价于共享场，数值必然相同——这是判断改造有没有起作用的硬指标。
+        if (agentSmoke != null) {
+            java.util.HashSet<Long> sigs = new java.util.HashSet<Long>();
+            for (int a = 0; a < agentSmoke.length; a++) {
+                double[] m = agentSmoke[a];
+                long h = 1125899906842597L;
+                for (int i = 0; i < m.length; i++) {
+                    // 用 1e-6 而不是 smokeBlock：签名要反映"看到过哪些 cell"，
+                    // 阈值会随参数变，拿它判重会把"都看见了但都不到阈值"误判成"都没看见"
+                    if (m[i] > 1e-6) {
+                        h = 31L * h + i;
+                    }
+                }
+                sigs.add(h);
+            }
+            agentSmokeGroups = sigs.size();
+        }
+    }
+
+    /** 互不相同的个体烟场个数（1 = 全员认知相同）。 */
+    public int agentSmokeGroups() {
+        return agentSmokeGroups;
     }
 
     /** 纯几何视线（只查墙）。 */
@@ -372,7 +480,9 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("perceptionSmokeBlock", smokeBlock);
         m.put("perceptionOcclusion", occlusion);
         m.put("perceptionSmokeAware", smokeAware);
+        m.put("perceptionPerAgentSmoke", perAgentSmoke());
         m.put("knownSmokeCells", knownSmokeCells);
+        m.put("agentSmokeGroups", agentSmokeGroups);
         m.put("sighted", sightedCount());
         m.put("avgFirstSightStep", Math.round(averageFirstSightStep() * 10.0) / 10.0);
         m.put("fallbackAgentSteps", fallbackAgentSteps);
@@ -459,3 +569,4 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return System.getProperty(key);
     }
 }
+

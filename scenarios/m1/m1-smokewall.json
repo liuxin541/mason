@@ -31,12 +31,12 @@
     "model": "simplified-v1",
     "diffusionCoeff": 0.25,
     "decayRate": 0.001,
-    "smokeYield": 0.25,
+    "smokeYield": 2.0,
     "maxConcentration": 1000000.0
   },
   "behavior": {
     "smokeAvoidThreshold": 500.0,
-    "smokeBlockThreshold": 2000.0,
+    "smokeBlockThreshold": 800.0,
     "incapacitationSmokeDose": 30000.0,
     "stuckTimeout": 20
   },
@@ -71,7 +71,7 @@
     }
   ],
   "simulation": {
-    "maxSteps": 900,
+    "maxSteps": 1500,
     "maxTime": 1200.0,
     "timeStep": 0.1,
     "maxExits": 20,
@@ -85,5 +85,9 @@
     "logInfoSampleRate": 1.0
   }
 }
+
+
+
+
 
 

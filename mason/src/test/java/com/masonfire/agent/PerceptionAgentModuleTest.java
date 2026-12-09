@@ -152,4 +152,48 @@ class PerceptionAgentModuleTest {
             System.clearProperty("mason.perception.smokeAware");
         }
     }
+
+    @Test
+    @DisplayName("AC-M1-33a: 默认不开 per-agent 流场——每人拿到的都是同一张共享场")
+    void perAgentFlowOffByDefault() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
+        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-peragent-off", tmp.resolve("logs"))) {
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
+            assertFalse(mod.perAgentSmoke(), "默认必须关，否则既有数值会漂");
+            assertEquals(0, mod.perAgentFieldCount());
+            for (int i = 0; i < 60; i++) {
+                engine.step();
+            }
+            FlowFieldSet shared = mod.flowFields();
+            assertSame(shared, mod.flowFor(0), "关闭时应退回共享场");
+            assertSame(shared, mod.flowFor(3), "关闭时应退回共享场");
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-33b: 打开 per-agent 流场后每人一张，且个体烟认知会分岔")
+    void perAgentFlowSplitsAfterMovement() throws Exception {
+        System.setProperty("mason.perception.perAgentSmoke", "true");
+        try {
+            ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
+            try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-peragent-on", tmp.resolve("logs"))) {
+                SimEngine engine = new SimEngine(ctx);
+                engine.init();
+                PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
+                assertTrue(mod.perAgentSmoke());
+                assertEquals(mod.records().count, mod.perAgentFieldCount(), "每人一张场");
+                for (int i = 0; i < 120; i++) {
+                    engine.step();
+                }
+                // 有人走到能看见烟的位置后，个体认知必然分岔；1 表示改造没起作用
+                assertTrue(mod.agentSmokeGroups() > 1,
+                        "个体烟认知应分岔，实际组数 " + mod.agentSmokeGroups());
+                assertNotSame(mod.flowFor(0), mod.flowFor(1), "不同 agent 应拿到各自的场");
+            }
+        } finally {
+            System.clearProperty("mason.perception.perAgentSmoke");
+        }
+    }
 }
