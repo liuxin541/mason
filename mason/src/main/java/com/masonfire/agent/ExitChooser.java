@@ -97,4 +97,70 @@ public final class ExitChooser {
         }
         return bestIdx;
     }
+
+    /**
+     * 带「候选出口位掩码」的选择：只在 {@code candidateMask} 允许的出口里比 F/S/C。
+     *
+     * <p>给非全知（部分可观测）模块用：智能体只应该在自己"知道/看得见"的出口里挑，
+     * 而不是拿全局最短路径去做上帝视角比较。掩码为负（{@code < 0}）时退回
+     * {@link #choose(FlowFieldSet, int, int, double)}，保证默认模块逐位不变。
+     *
+     * <p>归一化用的 {@code maxCost} 也在候选集合内取最大值——否则一个看不见的远出口
+     * 会把 F 压小，让"能看见的近出口"看起来更差，等于变相给了全局信息。
+     *
+     * <p>候选集合全部不可达时（例如刚被烟封死），退回全局最优一次，避免智能体
+     * 原地不动；这个退化由调用方计数，作为「摸黑」指标。
+     */
+    public int choose(FlowFieldSet set, int cellIdx, int preferredExit, double margin, int candidateMask) {
+        if (candidateMask < 0) {
+            return choose(set, cellIdx, preferredExit, margin);
+        }
+        int e = set.exitCount();
+        if (e == 0) return -1;
+
+        float maxCost = 1.0f;
+        boolean anyReachable = false;
+        for (int i = 0; i < e; i++) {
+            if ((candidateMask & (1 << i)) == 0) continue;
+            if (!set.field(i).isReachable(cellIdx)) continue;
+            anyReachable = true;
+            float c = set.field(i).costAt(cellIdx);
+            if (c != FlowField.INF && c > maxCost) maxCost = c;
+        }
+        if (!anyReachable) {
+            return choose(set, cellIdx, -1, 0.0);
+        }
+
+        int bestIdx = -1;
+        double bestCost = Double.POSITIVE_INFINITY;
+        double prefCost = Double.NaN;
+        for (int i = 0; i < e; i++) {
+            if ((candidateMask & (1 << i)) == 0) continue;
+            FlowField ff = set.field(i);
+            if (!ff.isReachable(cellIdx)) continue;
+            float rawFlow = ff.costAt(cellIdx);
+            float rawDose = set.dose(i).doseAt(cellIdx);
+            if (Float.isNaN(rawDose)) continue;
+
+            double f = rawFlow / maxCost;
+            double s = Math.min(1.0, (rawDose * dtCell) / Math.max(1e-9, incapacitationDose));
+            double c = (crowd != null) ? crowd.pathCrowdAt(i, cellIdx) : 0.0;
+            double cost = alpha * f + beta * s + gamma * c;
+            if (i == preferredExit) {
+                prefCost = cost;
+            }
+            if (bestIdx < 0 || cost < bestCost - epsilon) {
+                bestCost = cost;
+                bestIdx = i;
+            } else if (Math.abs(cost - bestCost) < epsilon && i < bestIdx) {
+                bestCost = cost;
+                bestIdx = i;
+            }
+        }
+
+        if (preferredExit >= 0 && !Double.isNaN(prefCost) && prefCost <= bestCost + margin) {
+            return preferredExit;
+        }
+        return (bestIdx >= 0) ? bestIdx : choose(set, cellIdx, -1, 0.0);
+    }
 }

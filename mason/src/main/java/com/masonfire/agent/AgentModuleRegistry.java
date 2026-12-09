@@ -24,6 +24,7 @@ public final class AgentModuleRegistry {
         REG.put(DEFAULT_ID, MockAgentModule::new);
         REG.put(DefaultAgentModule.ID, DefaultAgentModule::new);
         REG.put(CoordinatedAgentModule.ID, CoordinatedAgentModule::new);
+        REG.put(PerceptionAgentModule.ID, PerceptionAgentModule::new);
     }
 
     private AgentModuleRegistry() {

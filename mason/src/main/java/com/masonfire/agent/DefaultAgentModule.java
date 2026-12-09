@@ -298,7 +298,10 @@ public class DefaultAgentModule implements AgentModule {
 
             int chosen;
             int pref = preferredExitFor(i, cell);
-            if (pref >= 0) {
+            int mask = candidateExitMask(i, cell);
+            if (mask != -1) {
+                chosen = exitChooser.choose(fieldSet, cell, pref, preferenceMargin(), mask);
+            } else if (pref >= 0) {
                 chosen = exitChooser.choose(fieldSet, cell, pref, preferenceMargin());
             } else {
                 chosen = exitChooser.choose(fieldSet, cell);
@@ -330,6 +333,20 @@ public class DefaultAgentModule implements AgentModule {
     /** 偏好出口的容忍阈值（评分单位，0 表示只有不劣于最优才采纳）；默认 0。 */
     protected double preferenceMargin() {
         return 0.0;
+    }
+
+    /**
+     * 候选出口掩码扩展点（部分可观测模型用）：bit i = 1 表示该 agent 可以"考虑"出口 i。
+     *
+     * <p>返回 {@code -1} 表示不限制（默认），此时出口选择与历史行为逐位一致——这是
+     * 「不碰默认数值」的护栏，任何让默认模块逐步比较集合的改动都会破坏既有 digest。
+     *
+     * @param agent 智能体序号
+     * @param cell  当前所在 cell 索引
+     * @return 位掩码；{@code < 0} 表示全部出口都在候选集内
+     */
+    protected int candidateExitMask(int agent, int cell) {
+        return -1;
     }
 
     /** §9 reroute_count：首次赋值不计，之后每次出口变化计 1 次。 */

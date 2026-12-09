@@ -373,6 +373,24 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         }
     }
 
+    /**
+     * 某 agent 的「已知出口」（社会传播或指挥广播写入），{@code -1} 表示无。
+     *
+     * <p>给部分可观测子类做候选集合：知道某个出口存在，就应该能把它纳入比较，
+     * 哪怕自己在墙后看不见——这正是信息传播的价值。
+     */
+    protected int knownExitOf(int agent) {
+        if (knownExit == null || agent < 0 || agent >= knownExit.length) {
+            return -1;
+        }
+        return knownExit[agent];
+    }
+
+    /** 当前生效的广播出口，{@code -1} 表示无；供子类判定候选集合与观测。 */
+    protected int guidanceExitIndex() {
+        return guidanceExitActive;
+    }
+
     /** 已获得出口信息的活动 agent 数（测试 / 实验脚本用，不进入 output.json）。 */
     public int knownCount() {
         if (knownExit == null) return 0;
