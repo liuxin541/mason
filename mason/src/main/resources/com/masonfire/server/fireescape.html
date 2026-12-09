@@ -648,6 +648,7 @@
       <div id="engComponents" style="margin-top:8px;font-size:12px;color:#6b7280;">载入中…</div>
       <div style="display:flex;align-items:flex-start;gap:10px;margin-top:10px;flex-wrap:wrap;">
         <button id="engCompApply" style="padding:6px 14px;border:0;border-radius:6px;background:#0f766e;color:#fff;cursor:pointer;font-size:12px;font-weight:500;">应用构件设置</button>
+        <button id="engCompHot" aria-label="⚡ 立即生效（不清零）" style="padding:6px 12px;border:1px solid #99f6e4;border-radius:6px;background:#f0fdfa;color:#0f766e;cursor:pointer;font-size:12px;" title="只把标「热」的参数推给运行中的模块：不重建、不清零，下一步立即生效">⚡ 立即生效（不清零）</button>
         <span id="engCompMsg" style="flex:1;min-width:0;font-size:12px;color:#6b7280;line-height:1.5;"></span>
       </div>
     </div>
@@ -5395,10 +5396,19 @@
         if (opts.agents && opts.agents.length) {
             html += engCompSelect('engCompAgents', '智能体', opts.agents, cur.agents);
         }
+        // 面板显示的实际生效值 = 启动配置 + 运行期热改覆盖
+        const activeMerged = Object.assign({}, engCompState.agentOptionsActive || {},
+            engCompState.agentOptionsHot || {});
         html += '<div id="engAgentOpts">'
-            + engRenderAgentOptions(opts.agentOptions || [], cur.agents,
-                (engCompState.agentOptionsActive || {}))
+            + engRenderAgentOptions(opts.agentOptions || [], cur.agents, activeMerged)
             + '</div>';
+        const hotKeys = Object.keys(engCompState.agentOptionsHot || {});
+        if (hotKeys.length) {
+            html += '<div style="margin:4px 0 0;font-size:11px;color:#0f766e;">'
+                + '运行期覆盖（未重建）：'
+                + hotKeys.map(function (k) { return engEsc(k.split('.').pop()) + '=' + engEsc(engCompState.agentOptionsHot[k]); }).join(' · ')
+                + '</div>';
+        }
         if (opts.fire && opts.fire.length) html += engCompSelect('engCompFire', '火焰', opts.fire, cur.fire);
         if (opts.smoke && opts.smoke.length) html += engCompSelect('engCompSmoke', '烟气', opts.smoke, cur.smoke);
 
@@ -5464,11 +5474,17 @@
             const curVal = (active && active[o.key] != null) ? String(active[o.key]) : String(o.default);
             const tip = o.help ? ' title="' + engEsc(o.help) + '"' : '';
             const sep = i ? 'border-top:1px solid #f1f5f9;' : '';
+            // 「热」标记：该参数可在运行中改（点「立即生效」），不需要重建
+            const hotTag = o.hot
+                ? '<span title="运行中可改，点「立即生效」不用重建" style="margin-left:6px;'
+                  + 'font-size:10px;color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;'
+                  + 'border-radius:3px;padding:0 3px;vertical-align:1px;">热</span>'
+                : '';
             if (o.type === 'boolean') {
                 const on = String(curVal).toLowerCase() !== 'false' && String(curVal) !== '0';
                 h += '<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;'
                     + 'padding:7px 10px;background:#fff;cursor:pointer;' + sep + '"' + tip + '>'
-                    + '<span style="color:#334155;line-height:1.35;">' + engEsc(o.label) + '</span>'
+                    + '<span style="color:#334155;line-height:1.35;">' + engEsc(o.label) + hotTag + '</span>'
                     + '<input type="checkbox" data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="boolean"'
                     + ' aria-label="' + engEsc(o.label) + '"'
                     + (on ? ' checked' : '')
@@ -5514,7 +5530,7 @@
                 : '';
             h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;'
                 + 'padding:6px 10px;background:#fff;' + sep + '"' + tip + '>'
-                + '<div style="min-width:0;color:#334155;line-height:1.35;">' + engEsc(o.label) + sub
+                + '<div style="min-width:0;color:#334155;line-height:1.35;">' + engEsc(o.label) + sub + hotTag
                 + '</div>'
                 + '<div style="flex:none;display:flex;align-items:center;gap:5px;">' + control + '</div>'
                 + '</div>';
@@ -5529,7 +5545,7 @@
         box.innerHTML = engRenderAgentOptions(
             (engCompState.options || {}).agentOptions || [],
             moduleId || '',
-            (engCompState.agentOptionsActive || {}));
+            Object.assign({}, engCompState.agentOptionsActive || {}, engCompState.agentOptionsHot || {}));
     }
 
     /**
@@ -5679,6 +5695,63 @@
         }
     }
 
+    /**
+     * 只把标「热」的参数推给运行中的模块：不重建、不清零，下一步立即生效。
+     * 面板上还有非热参数被改动时直接拒绝，避免"以为都生效了、其实一半没进"。
+     */
+    async function engApplyHot() {
+        const msg = document.getElementById('engCompMsg');
+        const engine = engById(engActiveId);
+        if (!engine || !engCompState || !engCompState.ok) return;
+        const specs = {};
+        ((engCompState.options || {}).agentOptions || []).forEach(function (o) { specs[o.key] = o; });
+        const collected = engCollectAgentOptions();
+        if (collected.errors.length) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '参数不合格：' + collected.errors.join('；');
+            return;
+        }
+        const hotOpts = {};
+        const coldKeys = [];
+        Object.keys(collected.opts).forEach(function (k) {
+            if (specs[k] && specs[k].hot) hotOpts[k] = collected.opts[k];
+            else coldKeys.push(k);
+        });
+        if (coldKeys.length) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '这些参数不支持热改，请点「应用构件设置」重建：' + coldKeys.join('、');
+            return;
+        }
+        if (!Object.keys(hotOpts).length) {
+            msg.style.color = '#6b7280';
+            msg.textContent = '没有改动的可热改参数';
+            return;
+        }
+        const cur = (engCompState.current || {});
+        msg.style.color = '#6b7280';
+        msg.textContent = '正在热更新…';
+        try {
+            const r = await __origFetch(engAbsBase(engine) + '/reconfigure', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ agents: cur.agents, hot: true, opts: hotOpts })
+            });
+            const d = await r.json();
+            if (!d.ok) {
+                msg.style.color = '#dc2626';
+                msg.textContent = (d.code ? '[' + d.code + '] ' : '') + (d.error || '热更新失败');
+                return;
+            }
+            msg.style.color = '#16a34a';
+            msg.textContent = '已热更新 ' + (d.applied || []).length + ' 项（第 ' + d.step + ' 步，状态未清零）';
+            addLog('⚡ 参数热更新（未重建）：' + JSON.stringify(d.applied), 'info');
+            engLoadComponents(engine);
+        } catch (e) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '请求失败：' + (e && e.message ? e.message : e);
+        }
+    }
+
     // 添加自定义引擎：先探测，通了才入库，避免存一堆死地址
     async function engAddCustom() {
         const nameEl = document.getElementById('engNameInput');
@@ -5731,6 +5804,7 @@
     };
     document.getElementById('engTestAddBtn').onclick = engAddCustom;
     document.getElementById('engCompApply').onclick = engApplyComponents;
+    document.getElementById('engCompHot').onclick = engApplyHot;
     document.getElementById('engApplyBtn').onclick = function () {
         const e = engById(engPickId);
         if (!e) return;

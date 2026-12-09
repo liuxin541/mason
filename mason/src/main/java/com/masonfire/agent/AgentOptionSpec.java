@@ -39,14 +39,27 @@ public final class AgentOptionSpec {
     private final String help;
     /** 仅 {@link #ENUM} 使用：逗号分隔的候选值，第一个通常作默认。 */
     private final String options;
+    /**
+     * 是否允许运行中热改（不重建、不清零）。
+     *
+     * <p>只标"改了之后立刻生效且不需要重新分配内部结构"的参数：半径、阈值、衰减率、枚举策略这类；
+     * 需要重建数组的开关（{@code smokeAware}、{@code perAgentSmoke}）必须走重建。
+     */
+    private final boolean hot;
 
     public AgentOptionSpec(String key, String type, String dflt, String label,
                            String min, String max, String unit, String help) {
-        this(key, type, dflt, label, min, max, unit, help, "");
+        this(key, type, dflt, label, min, max, unit, help, "", false);
     }
 
     public AgentOptionSpec(String key, String type, String dflt, String label,
                            String min, String max, String unit, String help, String options) {
+        this(key, type, dflt, label, min, max, unit, help, options, false);
+    }
+
+    public AgentOptionSpec(String key, String type, String dflt, String label,
+                           String min, String max, String unit, String help,
+                           String options, boolean hot) {
         this.key = key;
         this.type = type;
         this.dflt = dflt;
@@ -56,10 +69,15 @@ public final class AgentOptionSpec {
         this.unit = unit == null ? "" : unit;
         this.help = help == null ? "" : help;
         this.options = options == null ? "" : options;
+        this.hot = hot;
     }
 
     public static AgentOptionSpec ofBool(String key, String dflt, String label, String help) {
         return new AgentOptionSpec(key, BOOLEAN, dflt, label, "", "", "", help);
+    }
+
+    public static AgentOptionSpec ofBoolHot(String key, String dflt, String label, String help) {
+        return new AgentOptionSpec(key, BOOLEAN, dflt, label, "", "", "", help, "", true);
     }
 
     public static AgentOptionSpec ofInt(String key, String dflt, String min, String max,
@@ -67,15 +85,30 @@ public final class AgentOptionSpec {
         return new AgentOptionSpec(key, INT, dflt, label, min, max, unit, help);
     }
 
+    public static AgentOptionSpec ofIntHot(String key, String dflt, String min, String max,
+                                           String unit, String label, String help) {
+        return new AgentOptionSpec(key, INT, dflt, label, min, max, unit, help, "", true);
+    }
+
     public static AgentOptionSpec ofDouble(String key, String dflt, String min, String max,
                                            String unit, String label, String help) {
         return new AgentOptionSpec(key, DOUBLE, dflt, label, min, max, unit, help);
+    }
+
+    public static AgentOptionSpec ofDoubleHot(String key, String dflt, String min, String max,
+                                              String unit, String label, String help) {
+        return new AgentOptionSpec(key, DOUBLE, dflt, label, min, max, unit, help, "", true);
     }
 
     /** 枚举参数：{@code options} 用逗号分隔，例如 {@code "global,nearest"}。 */
     public static AgentOptionSpec ofEnum(String key, String dflt, String options,
                                          String label, String help) {
         return new AgentOptionSpec(key, ENUM, dflt, label, "", "", "", help, options);
+    }
+
+    public static AgentOptionSpec ofEnumHot(String key, String dflt, String options,
+                                            String label, String help) {
+        return new AgentOptionSpec(key, ENUM, dflt, label, "", "", "", help, options, true);
     }
 
     public String key() {
@@ -113,6 +146,11 @@ public final class AgentOptionSpec {
     /** 枚举候选值（逗号分隔）；非枚举型为空串。 */
     public String options() {
         return options;
+    }
+
+    /** 是否允许运行中热改（不重建、不清零）。 */
+    public boolean hot() {
+        return hot;
     }
 
     /** 枚举候选值数组；非枚举型返回空数组。 */

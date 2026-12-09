@@ -100,6 +100,28 @@ class AgentOptionSpecTest {
     }
 
     @Test
+    @DisplayName("AC-M1-35a: hot 只标在「不需要重分配内部结构」的标量上")
+    void hotFlagOnlyOnScalarOptions() {
+        java.util.Set<String> hotKeys = new java.util.HashSet<String>();
+        for (AgentOptionSpec s : new PerceptionAgentModule().optionSpecs()) {
+            if (s.hot()) {
+                hotKeys.add(s.key());
+            }
+        }
+        assertTrue(hotKeys.contains("mason.perception.radiusCells"));
+        assertTrue(hotKeys.contains("mason.perception.smokeBlock"));
+        assertTrue(hotKeys.contains("mason.perception.occlusion"));
+        assertTrue(hotKeys.contains("mason.perception.smokeMemoryDecay"));
+        assertTrue(hotKeys.contains("mason.perception.fallback"));
+        // 这两个要重建 knownSmoke / agentSmoke 数组，不能热改
+        assertFalse(hotKeys.contains("mason.perception.smokeAware"),
+                "smokeAware 要重建认知烟场数组，必须走重建");
+        assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
+                "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
+        assertEquals(5, hotKeys.size(), "只有五项标量可热改");
+    }
+
+    @Test
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");

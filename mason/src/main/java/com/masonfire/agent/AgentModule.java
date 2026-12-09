@@ -110,4 +110,29 @@ public interface AgentModule {
     default java.util.List<AgentOptionSpec> optionSpecs() {
         return java.util.Collections.emptyList();
     }
+
+    /**
+     * 运行中热改一个参数（不重建、不清零）。
+     *
+     * <p>只有 {@link AgentOptionSpec#hot()} 为真的参数允许走这条路；调用方（{@code /reconfigure}
+     * 的 hot 分支）已按 spec 校验过取值，实现方只需落值并处理自身的结构约束。
+     *
+     * <p>默认返回 {@code false}（不支持热改），保证不实现该方法的模块行为不变。
+     *
+     * @return true = 已生效；false = 本模块不支持热改
+     */
+    default boolean applyOption(String key, String value) {
+        return false;
+    }
+
+    /**
+     * 回报某个可调参数当前的生效值（供热改响应给出准确的 {@code previous}）。
+     *
+     * <p>默认返回 null（不提供），调用方回退到 spec 默认值。
+     *
+     * @return 当前值字符串；未声明或不提供返回 null
+     */
+    default String optionValue(String key) {
+        return null;
+    }
 }

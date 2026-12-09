@@ -1053,6 +1053,71 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-35a: 热改可热参数不重建、不清零，下一步立即生效")
+    void hotOptionAppliesWithoutRestart() throws Exception {
+        JsonNode seed = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{\"mason.perception.radiusCells\":\"12\"}}");
+        assertTrue(seed.path("ok").asBoolean(), seed.toString());
+        command("start");
+        Thread.sleep(1200);
+        command("pause");
+        int stepBefore = state().path("step").asInt();
+        assertTrue(stepBefore > 0, "热改前应已跑了几步，才能证明没被清零");
+
+        JsonNode hot = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,"
+                        + "\"opts\":{\"mason.perception.radiusCells\":\"16\"}}");
+        assertTrue(hot.path("ok").asBoolean(), hot.toString());
+        assertTrue(hot.path("hot").asBoolean());
+        assertTrue(Math.abs(hot.path("step").asInt() - stepBefore) <= 1, "热改不得重置步数");
+        assertEquals("12", hot.path("previous").path("mason.perception.radiusCells").asText(),
+                "要回报改前值，便于面板确认改了什么");
+        assertEquals("mason.perception.radiusCells", hot.path("applied").get(0).asText());
+
+        // 仿真状态保留，参数真的进了模块
+        assertTrue(Math.abs(state().path("step").asInt() - stepBefore) <= 1, "热改后 step 不应归零");
+        JsonNode comp = json("/components");
+        assertEquals(16, comp.path("current").path("moduleInfo").path("perceptionRadiusCells").asInt(),
+                "模块字段应已更新");
+        assertEquals("16", comp.path("agentOptionsHot").path("mason.perception.radiusCells").asText(),
+                "运行期覆盖单独一层，与启动配置分开");
+        assertEquals("12", comp.path("agentOptionsActive").path("mason.perception.radiusCells").asText(),
+                "启动配置层保持原值，热改只落在覆盖层");
+        command("pause");
+    }
+
+    @Test
+    @DisplayName("AC-M1-35b: 非热参数走热改被拒绝，且不动运行中的模块")
+    void hotOptionRejectsNonHotKey() throws Exception {
+        command("pause");
+        JsonNode seed = postJson("/reconfigure", "{\"agents\":\"perception\"}");
+        assertTrue(seed.path("ok").asBoolean(), "先切到 perception，才有非热键可拒：" + seed);
+        JsonNode d = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,\"opts\":{\"mason.perception.smokeAware\":\"false\"}}");
+        assertFalse(d.path("ok").asBoolean(), d.toString());
+        assertEquals("CFG-009", d.path("code").asText());
+        assertTrue(d.path("error").asText().contains("smokeAware"), d.toString());
+        JsonNode comp = json("/components");
+        assertTrue(comp.path("current").path("moduleInfo").path("perceptionSmokeAware").asBoolean(true),
+                "被拒绝的热改不得改动运行中的模块");
+        assertEquals(0, comp.path("agentOptionsHot").size(), "被拒绝时不得留下覆盖记录");
+        command("pause");
+    }
+
+    @Test
+    @DisplayName("AC-M1-35c: 热改不支持同时切换智能体模块")
+    void hotOptionRejectsModuleSwitch() throws Exception {
+        command("pause");
+        JsonNode seed = postJson("/reconfigure", "{\"agents\":\"perception\"}");
+        assertTrue(seed.path("ok").asBoolean(), "先就位 perception，才谈得上切走：" + seed);
+        JsonNode d = postJson("/reconfigure",
+                "{\"agents\":\"default\",\"hot\":true,\"opts\":{\"mason.perception.radiusCells\":\"8\"}}");
+        assertFalse(d.path("ok").asBoolean(), d.toString());
+        assertTrue(d.path("error").asText().contains("重建"), d.toString());
+        command("pause");
+    }
+
+    @Test
     @DisplayName("AC-M1-31: 面板勾选切到 perception 并带参数 → 模块真的按勾选值初始化")
     void reconfigureAppliesAgentOptions() throws Exception {
         command("pause");

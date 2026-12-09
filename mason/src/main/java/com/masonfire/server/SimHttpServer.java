@@ -330,6 +330,14 @@ public final class SimHttpServer {
          */
         final java.util.Map<String, String> pendingAgentOptions = new java.util.LinkedHashMap<String, String>();
 
+        /**
+         * 运行期热改的覆盖值（不参与 configHash / 不进 manifest）。
+         *
+         * <p>它只回答"现在这一刻模块实际用的是什么"，与 {@link #pendingAgentOptions}
+         * （"启动时配置"）分开维护：重建时清空，面板上以「运行期覆盖」单独展示。
+         */
+        final java.util.Map<String, String> hotAgentOptions = new java.util.LinkedHashMap<String, String>();
+
         void load(Path configPath, Path outRoot, boolean stripFire) throws Exception {
             ConfigLoader loader = new ConfigLoader();
             ScenarioConfig loaded = loader.load(configPath);
@@ -2051,6 +2059,11 @@ public final class SimHttpServer {
             for (java.util.Map.Entry<String, String> en : controller.pendingAgentOptions.entrySet()) {
                 activeOpts.put(en.getKey(), en.getValue());
             }
+            // 运行期热改层：与「启动时配置」分开，面板据此显示「运行期覆盖」
+            ObjectNode hotOpts = root.putObject("agentOptionsHot");
+            for (java.util.Map.Entry<String, String> en : controller.hotAgentOptions.entrySet()) {
+                hotOpts.put(en.getKey(), en.getValue());
+            }
             root.put("facilitiesEditable", false);
             root.put("restartRequired", true);
             root.put("environmentReadOnly", true);
@@ -2076,6 +2089,7 @@ public final class SimHttpServer {
             n.put("max", s.max());
             n.put("unit", s.unit());
             n.put("help", s.help());
+            n.put("hot", s.hot());
             if (AgentOptionSpec.ENUM.equals(s.type())) {
                 ArrayNode vals = n.putArray("values");
                 for (String v : s.optionValues()) {
@@ -2113,6 +2127,7 @@ public final class SimHttpServer {
             String fire;
             String smoke;
             String env;
+            boolean hot = false;
             java.util.Map<String, String> opts = new java.util.LinkedHashMap<String, String>();
             try {
                 com.fasterxml.jackson.databind.JsonNode req = body.trim().isEmpty()
@@ -2121,6 +2136,7 @@ public final class SimHttpServer {
                 fire = textOf(req, "fire");
                 smoke = textOf(req, "smoke");
                 env = textOf(req, "env");
+                hot = req.path("hot").asBoolean(false);
                 com.fasterxml.jackson.databind.JsonNode optsNode = req.get("opts");
                 if (optsNode != null && optsNode.isObject()) {
                     java.util.Iterator<java.util.Map.Entry<String, com.fasterxml.jackson.databind.JsonNode>> it =
@@ -2194,6 +2210,72 @@ public final class SimHttpServer {
                 return;
             }
 
+            // 运行中热改：不重建、不清零，只把新值交给模块；改了什么记进 run 目录的
+            // agent-options-hot.jsonl（与启动配置 agent-options.json 分开，便于事后追溯）
+            if (hot) {
+                if (controller.ctx == null || controller.ctx.agentModule == null) {
+                    resp.put("ok", false).put("error", "尚未加载智能体模块，无法热改");
+                    sendJson(ex, resp);
+                    return;
+                }
+                if (agents != null && !agents.equals(controller.ctx.agentModule.id())) {
+                    resp.put("ok", false).put("error", "热改不支持同时切换智能体模块；换模块请走重建");
+                    sendJson(ex, resp);
+                    return;
+                }
+                if (opts.isEmpty()) {
+                    resp.put("ok", false).put("error", "没有要热改的参数");
+                    sendJson(ex, resp);
+                    return;
+                }
+                String mid = controller.ctx.agentModule.id();
+                java.util.Map<String, AgentOptionSpec> idx = AgentModuleRegistry.optionSpecIndex(mid);
+                java.util.List<String> notHot = new java.util.ArrayList<String>();
+                for (String k : opts.keySet()) {
+                    AgentOptionSpec spec = idx.get(k);
+                    if (spec == null || !spec.hot()) {
+                        notHot.add(k);
+                    }
+                }
+                if (!notHot.isEmpty()) {
+                    resp.put("ok", false).put("code", AgentOptionSpec.CODE_BAD_OPTION)
+                            .put("error", "以下参数不支持热改（需重建）：" + String.join(", ", notHot));
+                    sendJson(ex, resp);
+                    return;
+                }
+                ArrayNode applied = resp.putArray("applied");
+                ObjectNode prev = resp.putObject("previous");
+                for (java.util.Map.Entry<String, String> en : opts.entrySet()) {
+                    AgentOptionSpec spec = idx.get(en.getKey());
+                    String old = controller.hotAgentOptions.containsKey(en.getKey())
+                            ? controller.hotAgentOptions.get(en.getKey())
+                            : controller.ctx.agentModule.optionValue(en.getKey());
+                    if (old == null) {
+                        old = spec.dflt();
+                    }
+                    if (controller.ctx.agentModule.applyOption(en.getKey(), en.getValue())) {
+                        controller.hotAgentOptions.put(en.getKey(), en.getValue());
+                        controller.ctx.recordHotOption(en.getKey(), old, en.getValue(), controller.ctx.step);
+                        applied.add(en.getKey());
+                        prev.put(en.getKey(), old == null ? "" : old);
+                    } else {
+                        notHot.add(en.getKey());
+                    }
+                }
+                if (!notHot.isEmpty()) {
+                    resp.put("ok", false).put("code", AgentOptionSpec.CODE_BAD_OPTION)
+                            .put("error", "模块拒绝热改：" + String.join(", ", notHot));
+                    sendJson(ex, resp);
+                    return;
+                }
+                resp.put("ok", true);
+                resp.put("hot", true);
+                resp.put("step", controller.ctx.step);
+                resp.put("note", "参数已热更新（未重建、仿真状态保留）");
+                sendJson(ex, resp);
+                return;
+            }
+
             String prevAgents = controller.selAgents;
             String prevFire = controller.selFire;
             String prevSmoke = controller.selSmoke;
@@ -2228,6 +2310,7 @@ public final class SimHttpServer {
                 // configHash，否则同一切法不同参数会落到同一个 run 目录
                 controller.pendingAgentOptions.clear();
                 controller.pendingAgentOptions.putAll(opts);
+                controller.hotAgentOptions.clear();   // 重建后热改层作废，一切以新启动配置为准
                 controller.applyComponentSelection(fresh);
                 controller.loadConfig(fresh, outRoot);
                 controller.startAuto();

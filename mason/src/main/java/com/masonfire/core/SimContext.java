@@ -216,6 +216,42 @@ public final class SimContext implements AutoCloseable {
         }
     }
 
+    /**
+     * 记录一次运行中热改参数（不重建）：追加到 run 目录的 {@code agent-options-hot.jsonl}。
+     *
+     * <p>为什么不改 {@code agent-options.json}：那是"启动时生效的配置"，manifest 与
+     * configHash 都指向它。热改是叠加在运行期的一层覆盖，必须能和启动配置分开看，
+     * 否则事后无法判断"这组数据用的到底是哪一版参数"。
+     *
+     * @param key    参数键
+     * @param before 改前值（null 表示用默认）
+     * @param after  改后值
+     * @param step   生效步号
+     */
+    public void recordHotOption(String key, String before, String after, int step) {
+        try {
+            java.nio.file.Files.createDirectories(runDir);
+            StringBuilder sb = new StringBuilder(160);
+            sb.append("{\"step\":").append(step)
+                    .append(",\"key\":\"").append(escapeJson(key)).append('"')
+                    .append(",\"before\":").append(before == null ? "null" : "\"" + escapeJson(before) + "\"")
+                    .append(",\"after\":\"").append(escapeJson(after)).append("\"}\n");
+            java.nio.file.Files.write(runDir.resolve("agent-options-hot.jsonl"),
+                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            System.err.println("agent-options-hot.jsonl write failed: " + e.getMessage());
+        }
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     private RunManifest buildManifest(ScenarioConfig cfg, String id) {
         RunManifest m = new RunManifest();
         m.manifestId = id;

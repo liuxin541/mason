@@ -126,6 +126,79 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     }
 
     /**
+     * 运行中热改（不重建、不清零）：只处理本模块声明为 {@code hot} 的参数。
+     *
+     * <p>这些都是"改了立刻影响下一步决策"的标量，不需要重建数组；调用方已按 spec 校验过范围，
+     * 这里再夹一次边界，防止绕过面板的调用把值打穿。
+     *
+     * @return true = 已生效；false = 本模块不支持该键
+     */
+    @Override
+    public boolean applyOption(String key, String value) {
+        if (key == null || value == null) {
+            return false;
+        }
+        String v = value.trim();
+        try {
+            if ("mason.perception.radiusCells".equals(key)) {
+                radiusCells = clamp(Integer.parseInt(v), 1, 256);
+            } else if ("mason.perception.smokeBlock".equals(key)) {
+                smokeBlock = clamp(Double.parseDouble(v), 0.0, 1.0e6);
+            } else if ("mason.perception.occlusion".equals(key)) {
+                occlusion = "true".equalsIgnoreCase(v) || "1".equals(v);
+            } else if ("mason.perception.smokeMemoryDecay".equals(key)) {
+                smokeMemoryDecay = clamp(Double.parseDouble(v), 0.0, 0.5);
+            } else if ("mason.perception.fallback".equals(key)) {
+                String s = v.toLowerCase(java.util.Locale.ROOT);
+                if (!FALLBACK_GLOBAL.equals(s) && !FALLBACK_NEAREST.equals(s)) {
+                    return false;
+                }
+                fallbackStrategy = s;
+            } else {
+                return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 回报某个参数当前的真实生效值，供热改时在响应里给出准确的 {@code previous}。
+     *
+     * @return 当前值字符串；未声明的键返回 null
+     */
+    @Override
+    public String optionValue(String key) {
+        if (key == null) {
+            return null;
+        }
+        if ("mason.perception.radiusCells".equals(key)) {
+            return String.valueOf(radiusCells);
+        } else if ("mason.perception.smokeBlock".equals(key)) {
+            return trimNum(smokeBlock);
+        } else if ("mason.perception.occlusion".equals(key)) {
+            return String.valueOf(occlusion);
+        } else if ("mason.perception.smokeMemoryDecay".equals(key)) {
+            return trimNum(smokeMemoryDecay);
+        } else if ("mason.perception.fallback".equals(key)) {
+            return fallbackStrategy;
+        } else if ("mason.perception.smokeAware".equals(key)) {
+            return String.valueOf(smokeAware);
+        } else if ("mason.perception.perAgentSmoke".equals(key)) {
+            return String.valueOf(perAgentSmoke);
+        }
+        return null;
+    }
+
+    private static String trimNum(double d) {
+        if (d == Math.rint(d) && Math.abs(d) < 1.0e7) {
+            return String.valueOf((long) d);
+        }
+        return java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
+    }
+
+    /**
      * 面板可调参数清单（单源真源）：{@code /components} 直接序列化本表，前端据此渲染控件。
      *
      * <p>范围与 {@code init} 里的 {@code clamp()} 保持一致，但校验更严格——越界直接拒绝
@@ -137,22 +210,22 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 AgentOptionSpec.ofBool("mason.perception.smokeAware", "true",
                         "烟按局部感知",
                         "关掉=整场烟真值可见，作全知对照（消融实验用）"),
-                AgentOptionSpec.ofInt("mason.perception.radiusCells", "8", "1", "256", "cell",
+                AgentOptionSpec.ofIntHot("mason.perception.radiusCells", "8", "1", "256", "cell",
                         "视觉半径",
                         "0.5 m/cell；8 cell = 4 m。同时门控「看得见哪个出口」与「看得见多远的烟」"),
-                AgentOptionSpec.ofDouble("mason.perception.smokeBlock", "500", "0", "1000000", "ppm",
+                AgentOptionSpec.ofDoubleHot("mason.perception.smokeBlock", "500", "0", "1000000", "ppm",
                         "浓烟遮挡阈值",
                         "高于此浓度的烟挡住视线；0 = 烟不挡视线。应与 behavior.smokeAvoidThreshold 同量级"),
-                AgentOptionSpec.ofBool("mason.perception.occlusion", "true",
+                AgentOptionSpec.ofBoolHot("mason.perception.occlusion", "true",
                         "墙体/烟遮挡",
                         "关掉只留半径门控，作消融对照"),
                 AgentOptionSpec.ofBool("mason.perception.perAgentSmoke", "false",
                         "个体认知烟场",
                         "每人一张认知烟场 + 一张流场（需烟按局部感知）。开启后「非全知」才真正影响路径；代价是内存与重算时间随人数线性增长"),
-                AgentOptionSpec.ofDouble("mason.perception.smokeMemoryDecay", "0.002", "0", "1", "/step",
+                AgentOptionSpec.ofDoubleHot("mason.perception.smokeMemoryDecay", "0.002", "0", "0.5", "/step",
                         "烟记忆衰减",
                         "每步对未重新观测到的记忆做指数衰减，避免「烟已散、记忆还在挡路」"),
-                AgentOptionSpec.ofEnum("mason.perception.fallback", FALLBACK_GLOBAL,
+                AgentOptionSpec.ofEnumHot("mason.perception.fallback", FALLBACK_GLOBAL,
                         FALLBACK_GLOBAL + "," + FALLBACK_NEAREST,
                         "看不见门时怎么走",
                         "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论"));
