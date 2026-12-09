@@ -39,6 +39,11 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     public static final String ID = "perception";
     public static final String VERSION = "0.1.0";
 
+    /** 摸黑策略：退回全局最优流场（默认，既有行为）。 */
+    public static final String FALLBACK_GLOBAL = "global";
+    /** 摸黑策略：走距自己最近的出口（"就近逃生"这一常见本能）。 */
+    public static final String FALLBACK_NEAREST = "nearest";
+
     /** 视觉半径（cell）。0.5 m/cell 下 8 cell = 4 m，约一个人在一个房间里的有效视野。 */
     private int radiusCells = 8;
     /**
@@ -88,6 +93,13 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
      * <p>默认关：既有数值逐位不变；代价是内存与重算时间随人数线性增长。
      */
     private boolean perAgentSmoke = false;
+    /**
+     * 一个出口都没看见时怎么走（枚举，默认 {@link #FALLBACK_GLOBAL}）。
+     *
+     * <p>这是"信息不完备时的行为假定"，直接影响结论：摸黑往全局最优走 = 假定人仍按空间记忆行动；
+     * 就近走 = 假定人凭本能往最近的门跑；原地等 = 消极对照。默认值保持既有数值逐位不变。
+     */
+    private String fallbackStrategy = FALLBACK_GLOBAL;
     /** agent → 自己的认知烟场（perAgentSmoke 打开时才有）。 */
     private double[][] agentSmoke;
     /** agent → 自己的流场（perAgentSmoke 打开时才有）。 */
@@ -139,7 +151,11 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                         "每人一张认知烟场 + 一张流场（需烟按局部感知）。开启后「非全知」才真正影响路径；代价是内存与重算时间随人数线性增长"),
                 AgentOptionSpec.ofDouble("mason.perception.smokeMemoryDecay", "0.002", "0", "1", "/step",
                         "烟记忆衰减",
-                        "每步对未重新观测到的记忆做指数衰减，避免「烟已散、记忆还在挡路」"));
+                        "每步对未重新观测到的记忆做指数衰减，避免「烟已散、记忆还在挡路」"),
+                AgentOptionSpec.ofEnum("mason.perception.fallback", FALLBACK_GLOBAL,
+                        FALLBACK_GLOBAL + "," + FALLBACK_NEAREST,
+                        "看不见门时怎么走",
+                        "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论"));
     }
 
     @Override
@@ -152,6 +168,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         this.smokeMemoryDecay = clamp(
                 doubleProp(ctx, "mason.perception.smokeMemoryDecay", 0.002), 0.0, 0.5);
         this.perAgentSmoke = boolProp(ctx, "mason.perception.perAgentSmoke", false);
+        this.fallbackStrategy = strProp(ctx, "mason.perception.fallback", FALLBACK_GLOBAL);
         if (smokeAware) {
             this.knownSmoke = new double[gridView().size()];
         }
@@ -271,9 +288,40 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         if (mask == 0) {
             fallbackAgentSteps++;
+            if (FALLBACK_NEAREST.equals(fallbackStrategy)) {
+                int near = nearestExitIndex(cell);
+                // 仍算"摸黑"（fallbackAgentSteps 已计），只是策略性地朝最近的门走
+                return near < 0 ? -1 : (1 << near);
+            }
             return -1;
         }
         return mask;
+    }
+
+    /** 距 cell 最近的出口下标（曼哈顿距离，出口取离自己最近的那个 cell）。 */
+    protected int nearestExitIndex(int cell) {
+        Grid2D g = gridView();
+        if (g == null || exitCells == null || exitCells.length == 0 || cell < 0) {
+            return -1;
+        }
+        int cx = g.ix(cell);
+        int cy = g.iy(cell);
+        int best = -1;
+        int bestD = Integer.MAX_VALUE;
+        for (int x = 0; x < exitCells.length; x++) {
+            int d = Integer.MAX_VALUE;
+            for (int c : exitCells[x]) {
+                int dd = Math.abs(g.ix(c) - cx) + Math.abs(g.iy(c) - cy);
+                if (dd < d) {
+                    d = dd;
+                }
+            }
+            if (d < bestD) {
+                bestD = d;
+                best = x;
+            }
+        }
+        return best;
     }
 
     // ------------------------------------------------------------------
@@ -510,6 +558,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("perceptionOcclusion", occlusion);
         m.put("perceptionSmokeAware", smokeAware);
         m.put("perceptionPerAgentSmoke", perAgentSmoke());
+        m.put("perceptionFallback", fallbackStrategy);
         m.put("knownSmokeCells", knownSmokeCells);
         m.put("agentSmokeGroups", agentSmokeGroups);
         m.put("sighted", sightedCount());
@@ -585,6 +634,15 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     private static boolean boolProp(SimContext ctx, String key, boolean dflt) {
         String s = raw(ctx, key);
         return s == null ? dflt : !"false".equalsIgnoreCase(s.trim());
+    }
+
+    private static String strProp(SimContext ctx, String key, String dflt) {
+        String s = raw(ctx, key);
+        if (s == null || s.trim().isEmpty()) {
+            return dflt;
+        }
+        String v = s.trim().toLowerCase(java.util.Locale.ROOT);
+        return FALLBACK_NEAREST.equals(v) ? FALLBACK_NEAREST : FALLBACK_GLOBAL;
     }
 
     /** 运行期选项优先，其次 {@code -D}，都没有才用默认。 */

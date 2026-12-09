@@ -631,7 +631,7 @@
 <body>
 <!-- ================= 引擎设置弹窗 ================= -->
 <div id="engineModal" style="display:none;position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.5);">
-  <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(600px,94vw);max-height:88vh;overflow:auto;background:#fff;border-radius:12px;box-shadow:0 24px 64px rgba(0,0,0,.3);font-family:system-ui,'Microsoft YaHei',sans-serif;color:#1f2937;">
+  <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(680px,94vw);max-height:88vh;overflow:auto;overscroll-behavior:contain;background:#fff;border-radius:12px;box-shadow:0 24px 64px rgba(0,0,0,.3);font-family:system-ui,'Microsoft YaHei',sans-serif;color:#1f2937;">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;border-bottom:1px solid #e5e7eb;">
       <div style="font-size:15px;font-weight:700;">⚙️ 引擎设置</div>
       <button id="engCloseX" style="border:0;background:transparent;font-size:22px;line-height:1;color:#9ca3af;cursor:pointer;">&times;</button>
@@ -646,9 +646,9 @@
         <div style="font-size:11px;color:#94a3b8;">跟随当前生效引擎</div>
       </div>
       <div id="engComponents" style="margin-top:8px;font-size:12px;color:#6b7280;">载入中…</div>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+      <div style="display:flex;align-items:flex-start;gap:10px;margin-top:10px;flex-wrap:wrap;">
         <button id="engCompApply" style="padding:6px 14px;border:0;border-radius:6px;background:#0f766e;color:#fff;cursor:pointer;font-size:12px;font-weight:500;">应用构件设置</button>
-        <span id="engCompMsg" style="font-size:12px;color:#6b7280;"></span>
+        <span id="engCompMsg" style="flex:1;min-width:0;font-size:12px;color:#6b7280;line-height:1.5;"></span>
       </div>
     </div>
     <div style="padding:10px 20px 0;">
@@ -5450,48 +5450,74 @@
     }
 
     // 智能体模块的可调参数（/components 的 options.agentOptions，由模块 optionSpecs 自述）。
-    // 控件按 type 生成、范围按 min/max 约束、单位取 unit、说明挂 title，前端不再硬编码任何参数名。
-    // 改动不立即生效：点「应用构件」时随 /reconfigure 一起下发，触发一次重建。
+    // 控件按 type 生成（勾选 / 数字 / 下拉）、范围按 min/max 约束、单位取 unit、说明挂 title。
+    // 前端不再硬编码任何参数名：模块新增参数，这里零改动。
     function engRenderAgentOptions(list, moduleId, active) {
         const items = list.filter(function (o) { return o.module === moduleId; });
         if (!items.length) return '';
-        let h = '<div style="margin:4px 0 0 0;padding:7px 9px;background:#f8fafc;'
-            + 'border:1px solid #e2e8f0;border-radius:6px;">'
-            + '<div style="color:#334155;margin-bottom:4px;">模型选项'
-            + '<span style="color:#94a3b8;font-size:11px;"> · 勾选后点「应用构件」重建生效</span></div>';
-        items.forEach(function (o) {
+        let h = '<div style="margin:5px 0 0;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">'
+            + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;'
+            + 'padding:7px 10px;background:linear-gradient(#f8fafc,#f1f5f9);border-bottom:1px solid #e2e8f0;">'
+            + '<span style="color:#334155;font-weight:600;">模型选项</span>'
+            + '<span style="color:#94a3b8;font-size:11px;">改完点「应用构件」重建生效</span></div>';
+        items.forEach(function (o, i) {
             const curVal = (active && active[o.key] != null) ? String(active[o.key]) : String(o.default);
             const tip = o.help ? ' title="' + engEsc(o.help) + '"' : '';
-            const hasRange = (o.min != null && o.min !== '') || (o.max != null && o.max !== '');
-            const rangeTxt = hasRange
-                ? ' <span style="color:#94a3b8;font-size:11px;">['
-                  + engEsc(o.min === '' || o.min == null ? '−∞' : o.min) + ', '
-                  + engEsc(o.max === '' || o.max == null ? '+∞' : o.max) + ']</span>'
-                : '';
-            const unitTxt = o.unit
-                ? ' <span style="color:#94a3b8;font-size:11px;">' + engEsc(o.unit) + '</span>'
-                : '';
+            const sep = i ? 'border-top:1px solid #f1f5f9;' : '';
             if (o.type === 'boolean') {
                 const on = String(curVal).toLowerCase() !== 'false' && String(curVal) !== '0';
-                h += '<label style="display:flex;align-items:flex-start;gap:6px;margin:3px 0;color:#374151;"'
-                    + tip + '>'
+                h += '<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;'
+                    + 'padding:7px 10px;background:#fff;cursor:pointer;' + sep + '"' + tip + '>'
+                    + '<span style="color:#334155;line-height:1.35;">' + engEsc(o.label) + '</span>'
                     + '<input type="checkbox" data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="boolean"'
                     + ' aria-label="' + engEsc(o.label) + '"'
-                    + (on ? ' checked' : '') + ' style="accent-color:#0d9488;margin-top:3px;">'
-                    + '<span>' + engEsc(o.label) + '</span></label>';
+                    + (on ? ' checked' : '')
+                    + ' style="width:16px;height:16px;flex:none;accent-color:#0d9488;cursor:pointer;">'
+                    + '</label>';
+                return;
+            }
+            let control;
+            if (o.type === 'enum') {
+                control = '<select data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="enum"'
+                    + ' aria-label="' + engEsc(o.label) + '"'
+                    + ' style="padding:2px 6px;border:1px solid #cbd5e1;border-radius:6px;'
+                    + 'background:#fff;font-size:12px;color:#0f172a;">';
+                (o.values || []).forEach(function (v) {
+                    control += '<option value="' + engEsc(v) + '"'
+                        + (String(v) === curVal ? ' selected' : '') + '>' + engEsc(v) + '</option>';
+                });
+                control += '</select>';
             } else {
-                h += '<label style="display:flex;align-items:center;gap:6px;margin:3px 0;color:#374151;"'
-                    + tip + '>'
-                    + '<span>' + engEsc(o.label) + '</span>'
-                    + '<input type="number" step="' + (o.type === 'int' ? '1' : 'any') + '"'
+                const hasRange = (o.min != null && o.min !== '') || (o.max != null && o.max !== '');
+                control = '<input type="number" step="' + (o.type === 'int' ? '1' : 'any') + '"'
                     + (o.min != null && o.min !== '' ? ' min="' + engEsc(o.min) + '"' : '')
                     + (o.max != null && o.max !== '' ? ' max="' + engEsc(o.max) + '"' : '')
                     + ' data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="' + engEsc(o.type) + '"'
                     + ' aria-label="' + engEsc(o.label) + '"'
                     + ' value="' + engEsc(curVal) + '"'
-                    + ' style="width:78px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;">'
-                    + unitTxt + rangeTxt + '</label>';
+                    + ' style="width:76px;padding:2px 6px;border:1px solid #cbd5e1;border-radius:6px;'
+                    + 'text-align:right;font-size:12px;font-variant-numeric:tabular-nums;">';
+                if (hasRange) {
+                    control = '<span style="display:inline-flex;align-items:center;gap:4px;">'
+                        + control + '</span>';
+                }
             }
+            const subParts = [];
+            if (o.min != null && o.min !== '' && o.max != null && o.max !== '') {
+                subParts.push(engEsc(o.min) + '–' + engEsc(o.max));
+            }
+            if (o.unit) subParts.push(engEsc(o.unit));
+            // 范围与单位内联在标签后（不占第二行），7 项参数在窄面板里也能一屏看完大半
+            const sub = subParts.length
+                ? '<span style="color:#94a3b8;font-size:11px;font-weight:400;margin-left:6px;">'
+                  + subParts.join(' · ') + '</span>'
+                : '';
+            h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;'
+                + 'padding:6px 10px;background:#fff;' + sep + '"' + tip + '>'
+                + '<div style="min-width:0;color:#334155;line-height:1.35;">' + engEsc(o.label) + sub
+                + '</div>'
+                + '<div style="flex:none;display:flex;align-items:center;gap:5px;">' + control + '</div>'
+                + '</div>';
         });
         return h + '</div>';
     }
@@ -5523,6 +5549,14 @@
             let v;
             if (type === 'boolean') {
                 v = el.checked ? 'true' : 'false';
+            } else if (type === 'enum') {
+                v = (el.value || '').trim();
+                if (v === '') return;
+                const vals = spec.values || [];
+                if (vals.length && vals.indexOf(v) < 0) {
+                    errors.push((spec.label || key) + ' 只能取 ' + vals.join('/'));
+                    return;
+                }
             } else {
                 v = (el.value || '').trim();
                 if (v === '') return;

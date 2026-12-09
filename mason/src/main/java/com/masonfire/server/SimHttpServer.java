@@ -2076,6 +2076,12 @@ public final class SimHttpServer {
             n.put("max", s.max());
             n.put("unit", s.unit());
             n.put("help", s.help());
+            if (AgentOptionSpec.ENUM.equals(s.type())) {
+                ArrayNode vals = n.putArray("values");
+                for (String v : s.optionValues()) {
+                    vals.add(v);
+                }
+            }
         }
     }
 

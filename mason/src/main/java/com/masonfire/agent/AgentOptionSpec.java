@@ -23,6 +23,8 @@ public final class AgentOptionSpec {
     public static final String BOOLEAN = "boolean";
     public static final String INT = "int";
     public static final String DOUBLE = "double";
+    /** 枚举型：候选值放 {@link #options()}，面板渲染成下拉框。 */
+    public static final String ENUM = "enum";
 
     /** 参数越界的稳定错误码（面板侧可据 code 高亮对应行）。 */
     public static final String CODE_BAD_OPTION = "CFG-009";
@@ -35,9 +37,16 @@ public final class AgentOptionSpec {
     private final String max;
     private final String unit;
     private final String help;
+    /** 仅 {@link #ENUM} 使用：逗号分隔的候选值，第一个通常作默认。 */
+    private final String options;
 
     public AgentOptionSpec(String key, String type, String dflt, String label,
                            String min, String max, String unit, String help) {
+        this(key, type, dflt, label, min, max, unit, help, "");
+    }
+
+    public AgentOptionSpec(String key, String type, String dflt, String label,
+                           String min, String max, String unit, String help, String options) {
         this.key = key;
         this.type = type;
         this.dflt = dflt;
@@ -46,6 +55,7 @@ public final class AgentOptionSpec {
         this.max = max == null ? "" : max;
         this.unit = unit == null ? "" : unit;
         this.help = help == null ? "" : help;
+        this.options = options == null ? "" : options;
     }
 
     public static AgentOptionSpec ofBool(String key, String dflt, String label, String help) {
@@ -60,6 +70,12 @@ public final class AgentOptionSpec {
     public static AgentOptionSpec ofDouble(String key, String dflt, String min, String max,
                                            String unit, String label, String help) {
         return new AgentOptionSpec(key, DOUBLE, dflt, label, min, max, unit, help);
+    }
+
+    /** 枚举参数：{@code options} 用逗号分隔，例如 {@code "global,nearest"}。 */
+    public static AgentOptionSpec ofEnum(String key, String dflt, String options,
+                                         String label, String help) {
+        return new AgentOptionSpec(key, ENUM, dflt, label, "", "", "", help, options);
     }
 
     public String key() {
@@ -94,6 +110,26 @@ public final class AgentOptionSpec {
         return help;
     }
 
+    /** 枚举候选值（逗号分隔）；非枚举型为空串。 */
+    public String options() {
+        return options;
+    }
+
+    /** 枚举候选值数组；非枚举型返回空数组。 */
+    public java.util.List<String> optionValues() {
+        if (options.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (String s : options.split(",")) {
+            String t = s.trim();
+            if (!t.isEmpty()) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
     /**
      * 校验一次取值；不合法抛 {@link ConfigException}（{@link #CODE_BAD_OPTION}）。
      *
@@ -105,6 +141,15 @@ public final class AgentOptionSpec {
             throw new ConfigException(CODE_BAD_OPTION, key, key + " 不能为空");
         }
         String v = raw.trim();
+        if (ENUM.equals(type)) {
+            for (String o : optionValues()) {
+                if (o.equalsIgnoreCase(v)) {
+                    return;
+                }
+            }
+            throw new ConfigException(CODE_BAD_OPTION, key,
+                    key + " 只能是 [" + options + "]，收到 " + v);
+        }
         if (BOOLEAN.equals(type)) {
             String low = v.toLowerCase(java.util.Locale.ROOT);
             if (!"true".equals(low) && !"false".equals(low) && !"1".equals(low) && !"0".equals(low)) {

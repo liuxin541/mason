@@ -989,6 +989,7 @@ class SimHttpServerTest {
         JsonNode opts = json("/components").path("options").path("agentOptions");
         int perceptionCount = 0;
         boolean hasPerAgent = false;
+        boolean hasEnum = false;
         for (JsonNode o : opts) {
             if (!"perception".equals(o.path("module").asText())) {
                 continue;
@@ -1003,9 +1004,17 @@ class SimHttpServerTest {
                 assertEquals("boolean", o.path("type").asText());
                 assertEquals("false", o.path("default").asText(), "默认关，保证既有数值不变");
             }
+            if ("mason.perception.fallback".equals(o.path("key").asText())) {
+                hasEnum = true;
+                assertEquals("enum", o.path("type").asText());
+                assertEquals("global", o.path("default").asText(), "默认保持既有行为");
+                assertEquals(2, o.path("values").size(), "枚举候选值要下发给前端渲染下拉框");
+                assertEquals("global", o.path("values").get(0).asText());
+            }
         }
-        assertEquals(6, perceptionCount, "六项参数全部来自 PerceptionAgentModule.optionSpecs()");
+        assertEquals(7, perceptionCount, "七项参数全部来自 PerceptionAgentModule.optionSpecs()");
         assertTrue(hasPerAgent, "个体认知开关必须出现在面板清单里");
+        assertTrue(hasEnum, "枚举参数要带 values 数组，前端才能出下拉框");
 
         // 硬编码时代只有四条且无 min/max；自描述后其余模块不声明就一条都不该有
         for (JsonNode o : opts) {
@@ -1050,7 +1059,8 @@ class SimHttpServerTest {
         JsonNode d = postJson("/reconfigure",
                 "{\"agents\":\"perception\",\"opts\":{"
                         + "\"mason.perception.smokeAware\":\"false\","
-                        + "\"mason.perception.radiusCells\":\"3\"}}");
+                        + "\"mason.perception.radiusCells\":\"3\","
+                        + "\"mason.perception.fallback\":\"nearest\"}}");
         assertTrue(d.path("ok").asBoolean(), d.toString());
         assertEquals("perception", d.path("current").path("agents").asText());
         assertEquals("false", d.path("current").path("agentOptions")
@@ -1060,6 +1070,7 @@ class SimHttpServerTest {
         assertEquals("perception", json("/components").path("current").path("agents").asText());
         assertFalse(info.path("perceptionSmokeAware").asBoolean(true), "勾选关闭后应是 false");
         assertEquals(3, info.path("perceptionRadiusCells").asInt(), "半径应按面板值初始化");
+        assertEquals("nearest", info.path("perceptionFallback").asText(), "枚举参数应真的进模块");
 
         // 切换到别的模块时参数必须清空，否则会带到下一个 run
         JsonNode back = postJson("/reconfigure", "{\"agents\":\"default\"}");

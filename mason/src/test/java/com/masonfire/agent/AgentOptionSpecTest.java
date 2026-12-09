@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(6, specs.size(), "perception 的六项可调参数都应自述");
+        assertEquals(7, specs.size(), "perception 的七项可调参数都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception."), "键名越界：" + s.key());
@@ -39,14 +39,33 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.occlusion"));
         assertTrue(keys.contains("mason.perception.perAgentSmoke"), "个体认知开关必须能在面板上勾");
         assertTrue(keys.contains("mason.perception.smokeMemoryDecay"));
+        assertTrue(keys.contains("mason.perception.fallback"), "摸黑策略是枚举参数，必须能选");
     }
 
     @Test
-    @DisplayName("AC-M1-34b: 布尔型不带范围，数值型必须给闭区间")
+    @DisplayName("AC-M1-34g: 枚举型只认候选值，面板可据 values 渲染下拉框")
+    void enumSpecRestrictsValues() {
+        AgentOptionSpec fb = findByKey("mason.perception.fallback");
+        assertEquals(AgentOptionSpec.ENUM, fb.type());
+        assertEquals("global", fb.dflt(), "默认必须保持既有行为");
+        assertEquals(2, fb.optionValues().size());
+        assertTrue(fb.optionValues().contains("global"));
+        assertTrue(fb.optionValues().contains("nearest"));
+        assertDoesNotThrowConfig(fb, "global");
+        assertDoesNotThrowConfig(fb, "nearest");
+        assertDoesNotThrowConfig(fb, "GLOBAL");   // 大小写不敏感
+        assertRejects(fb, "stay", "未声明的候选值");
+        assertRejects(fb, "", "空值不属于候选");
+    }
+
+    @Test
+    @DisplayName("AC-M1-34b: 布尔/枚举不带范围，数值型必须给闭区间")
     void numericSpecsCarryRange() {
         for (AgentOptionSpec s : new PerceptionAgentModule().optionSpecs()) {
-            if (AgentOptionSpec.BOOLEAN.equals(s.type())) {
-                assertTrue(s.min().isEmpty() && s.max().isEmpty(), "布尔型不该有范围：" + s.key());
+            boolean noRange = AgentOptionSpec.BOOLEAN.equals(s.type())
+                    || AgentOptionSpec.ENUM.equals(s.type());
+            if (noRange) {
+                assertTrue(s.min().isEmpty() && s.max().isEmpty(), "非数值型不该有范围：" + s.key());
             } else {
                 assertFalse(s.min().isEmpty(), "数值型缺下界：" + s.key());
                 assertFalse(s.max().isEmpty(), "数值型缺上界：" + s.key());
@@ -84,7 +103,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(6, perception.size());
+        assertEquals(7, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
