@@ -107,15 +107,34 @@ public final class SimContext implements AutoCloseable {
      */
     public volatile boolean pendingExitChange;
 
+    /**
+     * 智能体模块的运行期选项（构件切换时由 {@code /components} 传入，形如
+     * {@code mason.perception.smokeAware=false}）。
+     *
+     * <p>优先级：这里 &gt; 系统属性 {@code -D} &gt; 模块默认值。放这里而不是直接改
+     * {@code System.setProperty}，是为了让"这个 run 用了什么参数"能被 manifest/日志追溯，
+     * 也不会一次勾选把同 JVM 里别的 run 悄悄改掉。
+     */
+    public final java.util.Map<String, String> agentOptions = new java.util.LinkedHashMap<String, String>();
+
 
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
-        this(cfg, outRoot, runTag, Paths.get("logs"));
+        this(cfg, outRoot, runTag, Paths.get("logs"), java.util.Collections.<String, String>emptyMap());
     }
 
     /** 可指定日志目录（测试用临时目录；默认按 §7.6 写 logs/）。 */
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir) throws Exception {
+        this(cfg, outRoot, runTag, logDir, java.util.Collections.<String, String>emptyMap());
+    }
+
+    /** 全参构造：可带智能体模块选项（构件切换 / 插件勾选走这条）。 */
+    public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir,
+                      java.util.Map<String, String> agentOpts) throws Exception {
         this.config = cfg;
         this.dt = cfg.simulation.timeStep;
+        if (agentOpts != null && !agentOpts.isEmpty()) {
+            this.agentOptions.putAll(agentOpts);
+        }
 
         // V0.2 FR-07：加载智能体模块（缺省 mock）。失败（MOD-001/002）向上抛出，由调用方记录。
         this.agentModule = AgentModuleRegistry.load(

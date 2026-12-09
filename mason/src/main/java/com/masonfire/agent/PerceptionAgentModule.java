@@ -55,6 +55,20 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     /** 累计"一个出口都没看见、退回全局最优"的 agent·步 数。 */
     private long fallbackAgentSteps;
 
+    /**
+     * 烟是否也按"局部可观测"处理（默认开）。
+     *
+     * <p>关掉（{@code -Dmason.perception.smokeAware=false}）就退回"整场烟真值可见"的旧口径，
+     * 用于把"烟的可观测性"单独拉出来做消融。
+     */
+    private boolean smokeAware = true;
+    /** 人群共同认知的烟场（全局一张，未探明处为 0）。只由感知写入，决策读它而不是读真值。 */
+    private double[] knownSmoke;
+    /** 每步对未重新观测到的记忆做指数衰减，避免"烟已散、记忆还在挡路"。 */
+    private double smokeMemoryDecay = 0.002;
+    /** 已知有烟（> {@link #smokeBlock}）的 cell 数，作观测输出。 */
+    private int knownSmokeCells;
+
     @Override
     public String id() {
         return ID;
@@ -68,9 +82,15 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     @Override
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
         super.init(cfg, ctx);
-        this.radiusCells = clamp(intProp("mason.perception.radiusCells", 8), 1, 256);
-        this.smokeBlock = clamp(doubleProp("mason.perception.smokeBlock", 0.15), 0.0, 1.0);
-        this.occlusion = !"false".equalsIgnoreCase(System.getProperty("mason.perception.occlusion", "true"));
+        this.radiusCells = clamp(intProp(ctx, "mason.perception.radiusCells", 8), 1, 256);
+        this.smokeBlock = clamp(doubleProp(ctx, "mason.perception.smokeBlock", 0.15), 0.0, 1.0);
+        this.occlusion = boolProp(ctx, "mason.perception.occlusion", true);
+        this.smokeAware = boolProp(ctx, "mason.perception.smokeAware", true);
+        this.smokeMemoryDecay = clamp(
+                doubleProp(ctx, "mason.perception.smokeMemoryDecay", 0.002), 0.0, 0.5);
+        if (smokeAware) {
+            this.knownSmoke = new double[gridView().size()];
+        }
 
         Grid2D g = gridView();
         int e = g.exitIds().size();
@@ -101,6 +121,31 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     public void step(SimContext ctx, double dt) throws SimException {
         perceive(ctx);
         super.step(ctx, dt);
+    }
+
+    /**
+     * 决策用的烟场：默认给"人群共同认知"的那一张，而不是内核真值。
+     *
+     * <p>语义：一个 agent 站在 4 m 外看不见的浓烟，不该影响它是往左还是往右；
+     * 只有被人（自己或同伴）真正看过、记住的烟，才进入路径代价与避烟判断。
+     * 剂量累积仍走真值（你站在烟里当然会吸），与"感知"是两件事。
+     */
+    @Override
+    protected double[] planningSmoke(SimContext ctx, double[] truth) {
+        if (!smokeAware || knownSmoke == null) {
+            return truth;
+        }
+        return knownSmoke;
+    }
+
+    /** 本步有没有用过"局部烟场"（可用于断言 / 观测）。 */
+    public boolean smokeAware() {
+        return smokeAware && knownSmoke != null;
+    }
+
+    /** 当前已知有烟（> smokeBlock）的 cell 数。 */
+    public int knownSmokeCells() {
+        return knownSmokeCells;
     }
 
     /**
@@ -136,21 +181,29 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
 
     private void perceive(SimContext ctx) {
         AgentRecords rec = records();
-        FlowFieldSet set = flowFields();
         Grid2D g = gridView();
-        if (rec == null || set == null || exitCells == null) {
+        if (rec == null || exitCells == null) {
             return;
         }
-        double[] smoke = set.smokeSnapshot();
+        // 必须取内核真值：set.smokeSnapshot() 在开启烟感知后指向"认知烟场"，用它判断
+        // "看不看得见门"会形成自我循环
+        double[] smoke = ctx.smoke == null ? null : ctx.smoke.field();
         int e = exitCells.length;
         int fullMask = (e >= 31) ? -1 : ((1 << e) - 1);
+        if (smokeAware) {
+            decayKnownSmoke();
+        }
         for (int i = 0; i < rec.count; i++) {
             if (!rec.state(i).isActive()) continue;
-            if (fullMask >= 0 && sighted[i] == fullMask) continue;   // 全都看见过，跳过
             int cell = rec.cellIndex[i];
             if (cell < 0) continue;
             int cx = g.ix(cell);
             int cy = g.iy(cell);
+            // 烟感知与"出口是否看全"无关：出口都看全了也照样只看得见身边的烟
+            if (smokeAware) {
+                observeSmoke(g, smoke, cx, cy);
+            }
+            if (fullMask >= 0 && sighted[i] == fullMask) continue;   // 全都看见过，跳过
             for (int x = 0; x < e; x++) {
                 if ((sighted[i] & (1 << x)) != 0) continue;
                 if (visible(g, smoke, cx, cy, exitCells[x])) {
@@ -159,6 +212,92 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 }
             }
         }
+        if (smokeAware) {
+            countKnownSmoke();
+        }
+    }
+
+    /** 记忆衰减：没人再看见的烟慢慢淡出认知（避免"烟散了、记忆还挡路"）。 */
+    private void decayKnownSmoke() {
+        if (smokeMemoryDecay <= 0 || knownSmoke == null) {
+            return;
+        }
+        double keep = 1.0 - smokeMemoryDecay;
+        for (int i = 0; i < knownSmoke.length; i++) {
+            if (knownSmoke[i] > 1e-6) {
+                knownSmoke[i] *= keep;
+                if (knownSmoke[i] < 1e-6) knownSmoke[i] = 0.0;
+            }
+        }
+    }
+
+    /**
+     * 把半径内、视线可达的烟写进人群认知。
+     *
+     * <p>只处理"真的有烟"的 cell（其余按 0 = 未见即无烟），因此代价与烟区面积成正比，
+     * 不随网格面积涨。
+     */
+    private void observeSmoke(Grid2D g, double[] truth, int cx, int cy) {
+        if (truth == null || knownSmoke == null) {
+            return;
+        }
+        int r = radiusCells;
+        int x0 = Math.max(0, cx - r);
+        int x1 = Math.min(g.nx() - 1, cx + r);
+        int y0 = Math.max(0, cy - r);
+        int y1 = Math.min(g.ny() - 1, cy + r);
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                int idx = g.index(x, y);
+                double v = idx < truth.length ? truth[idx] : 0.0;
+                if (v <= 1e-6 || v <= knownSmoke[idx]) {
+                    continue;
+                }
+                if (occlusion && !lineOfSight(g, cx, cy, x, y)) {
+                    continue;
+                }
+                knownSmoke[idx] = v;
+            }
+        }
+    }
+
+    private void countKnownSmoke() {
+        int c = 0;
+        for (int i = 0; i < knownSmoke.length; i++) {
+            if (knownSmoke[i] > smokeBlock) c++;
+        }
+        knownSmokeCells = c;
+    }
+
+    /** 纯几何视线（只查墙）。 */
+    private boolean lineOfSight(Grid2D g, int x0, int y0, int x1, int y1) {
+        int dx = Math.abs(x1 - x0);
+        int dy = Math.abs(y1 - y0);
+        int sx = x0 < x1 ? 1 : -1;
+        int sy = y0 < y1 ? 1 : -1;
+        int err = dx - dy;
+        int x = x0;
+        int y = y0;
+        int guard = dx + dy + 2;
+        while (guard-- > 0) {
+            if (x == x1 && y == y1) {
+                return true;
+            }
+            int e2 = 2 * err;
+            if (e2 > -dy) {
+                err -= dy;
+                x += sx;
+            }
+            if (e2 < dx) {
+                err += dx;
+                y += sy;
+            }
+            if (!g.inBounds(x, y)) return false;
+            int idx = g.index(x, y);
+            if (x == x1 && y == y1) return true;
+            if (g.cellTypeAt(idx) == Grid2D.IMPASSABLE) return false;
+        }
+        return false;
     }
 
     /** 出口是否可见：距离 + Bresenham 视线（墙 / 浓烟都算遮挡）。 */
@@ -226,6 +365,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("perceptionRadiusCells", radiusCells);
         m.put("perceptionSmokeBlock", smokeBlock);
         m.put("perceptionOcclusion", occlusion);
+        m.put("perceptionSmokeAware", smokeAware);
+        m.put("knownSmokeCells", knownSmokeCells);
         m.put("sighted", sightedCount());
         m.put("avgFirstSightStep", Math.round(averageFirstSightStep() * 10.0) / 10.0);
         m.put("fallbackAgentSteps", fallbackAgentSteps);
@@ -278,21 +419,37 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return v < lo ? lo : (v > hi ? hi : v);
     }
 
-    private static int intProp(String key, int dflt) {
+    private static int intProp(SimContext ctx, String key, int dflt) {
         try {
-            String s = System.getProperty(key);
+            String s = raw(ctx, key);
             return s == null || s.trim().isEmpty() ? dflt : Integer.parseInt(s.trim());
         } catch (RuntimeException e) {
             return dflt;
         }
     }
 
-    private static double doubleProp(String key, double dflt) {
+    private static double doubleProp(SimContext ctx, String key, double dflt) {
         try {
-            String s = System.getProperty(key);
+            String s = raw(ctx, key);
             return s == null || s.trim().isEmpty() ? dflt : Double.parseDouble(s.trim());
         } catch (RuntimeException e) {
             return dflt;
         }
+    }
+
+    private static boolean boolProp(SimContext ctx, String key, boolean dflt) {
+        String s = raw(ctx, key);
+        return s == null ? dflt : !"false".equalsIgnoreCase(s.trim());
+    }
+
+    /** 运行期选项优先，其次 {@code -D}，都没有才用默认。 */
+    private static String raw(SimContext ctx, String key) {
+        if (ctx != null && ctx.agentOptions != null) {
+            String v = ctx.agentOptions.get(key);
+            if (v != null) {
+                return v;
+            }
+        }
+        return System.getProperty(key);
     }
 }

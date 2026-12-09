@@ -982,4 +982,30 @@ class SimHttpServerTest {
         assertEquals("simplified-fire-v1", json("/components").path("current").path("fire").asText());
         command("pause");
     }
+
+    @Test
+    @DisplayName("AC-M1-31: 面板勾选切到 perception 并带参数 → 模块真的按勾选值初始化")
+    void reconfigureAppliesAgentOptions() throws Exception {
+        command("pause");
+        JsonNode d = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{"
+                        + "\"mason.perception.smokeAware\":\"false\","
+                        + "\"mason.perception.radiusCells\":\"3\"}}");
+        assertTrue(d.path("ok").asBoolean(), d.toString());
+        assertEquals("perception", d.path("current").path("agents").asText());
+        assertEquals("false", d.path("current").path("agentOptions")
+                .path("mason.perception.smokeAware").asText());
+
+        JsonNode info = json("/components").path("current").path("moduleInfo");
+        assertEquals("perception", json("/components").path("current").path("agents").asText());
+        assertFalse(info.path("perceptionSmokeAware").asBoolean(true), "勾选关闭后应是 false");
+        assertEquals(3, info.path("perceptionRadiusCells").asInt(), "半径应按面板值初始化");
+
+        // 切换到别的模块时参数必须清空，否则会带到下一个 run
+        JsonNode back = postJson("/reconfigure", "{\"agents\":\"default\"}");
+        assertTrue(back.path("ok").asBoolean(), back.toString());
+        JsonNode active = json("/components").path("agentOptionsActive");
+        assertEquals(0, active.size(), "换模块后不应残留上一个模块的选项：" + active);
+        command("pause");
+    }
 }

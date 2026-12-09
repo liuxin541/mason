@@ -198,12 +198,25 @@ public class DefaultAgentModule implements AgentModule {
         }
     }
 
+    /**
+     * 决策（路径代价 / 避烟）要用的烟场。
+     *
+     * <p>默认就是内核真值——所有已有模块的数值因此逐位不变。部分可观测子类
+     * （{@link PerceptionAgentModule}）可以返回"人群共同认知"的那张场，
+     * 让看不见的烟不参与判断；剂量累积始终走真值，两者不能混。
+     */
+    protected double[] planningSmoke(SimContext ctx, double[] truth) {
+        return truth;
+    }
+
     @Override
     public void step(SimContext ctx, double dt) throws SimException {
         // 与内核步号对齐：事件 step 字段必须单调（§7.4），否则下游按 step 排序会错位
         this.step = ctx.step;
         double time = ctx.time;
-        double[] smoke = ctx.smoke.field();
+        double[] truth = ctx.smoke.field();
+        // 决策用（可能是"只知道自己看见过的烟"），剂量用真值
+        double[] smoke = planningSmoke(ctx, truth);
 
         // FR-14：设施改变出口集合 → 重算本地流场并刷新出口派生量
         if (ctx.exitSetVersion != consumedExitVersion) {
@@ -263,7 +276,7 @@ public class DefaultAgentModule implements AgentModule {
         for (int i = 0; i < records.count; i++) {
             AgentState st = records.state(i);
             if (st.isActive()) {
-                records.smokeExposure[i] += smoke[records.cellIndex[i]] * dt;
+                records.smokeExposure[i] += truth[records.cellIndex[i]] * dt;
                 if (records.smokeExposure[i] >= incapacitationDose) {
                     records.setState(i, AgentState.INCAPACITATED);
                 }

@@ -5357,7 +5357,7 @@
     //   只有实现了 /components 的引擎才能装配构件；旧引擎 MASON 是一体化 SimState，明确不支持。
     let engCompState = null;
 
-    function engCompSelect(id, label, options, current) {
+    function engCompSelect(id, label, options, current, onChange) {
         const opts = options.map(function (o) {
             const ver = o.version ? ' @' + o.version : '';
             const req = (o.requires && o.requires.length) ? '（依赖 ' + o.requires.join(',') + '）' : '';
@@ -5368,7 +5368,8 @@
         }).join('');
         return '<label style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">'
             + '<span style="width:56px;flex:none;color:#374151;">' + label + '</span>'
-            + '<select id="' + id + '" style="flex:1;min-width:0;padding:4px 6px;border:1px solid #cbd5e1;'
+            + '<select id="' + id + '"' + (onChange ? ' onchange="' + onChange + '"' : '')
+            + ' style="flex:1;min-width:0;padding:4px 6px;border:1px solid #cbd5e1;'
             + 'border-radius:5px;font-size:12px;background:#fff;">' + opts + '</select>'
             + '</label>';
     }
@@ -5391,7 +5392,13 @@
         const cur = engCompState.current || {};
         const opts = engCompState.options || {};
         let html = '';
-        if (opts.agents && opts.agents.length) html += engCompSelect('engCompAgents', '智能体', opts.agents, cur.agents);
+        if (opts.agents && opts.agents.length) {
+            html += engCompSelect('engCompAgents', '智能体', opts.agents, cur.agents);
+        }
+        html += '<div id="engAgentOpts">'
+            + engRenderAgentOptions(opts.agentOptions || [], cur.agents,
+                (engCompState.agentOptionsActive || {}))
+            + '</div>';
         if (opts.fire && opts.fire.length) html += engCompSelect('engCompFire', '火焰', opts.fire, cur.fire);
         if (opts.smoke && opts.smoke.length) html += engCompSelect('engCompSmoke', '烟气', opts.smoke, cur.smoke);
 
@@ -5432,7 +5439,75 @@
         html += '<div style="margin-top:8px;font-size:11px;color:#94a3b8;line-height:1.6;">'
             + '烟火/智能体切换会重建仿真、状态清零；环境构件只换视图，事务失败（MOD-001/ENV-001）会保留原配置。</div>';
         box.innerHTML = html;
+        // 事件绑定放在这里而不是内联 onchange：脚本是 module 作用域，内联属性看不到这些函数
+        const selAgentsEl = document.getElementById('engCompAgents');
+        if (selAgentsEl) {
+            selAgentsEl.addEventListener('change', function () {
+                engRefreshAgentOpts(selAgentsEl.value);
+            });
+        }
         if (applyBtn) applyBtn.disabled = false;
+    }
+
+    // 智能体模块的可勾选参数（/components 的 options.agentOptions）。
+    // 勾选不立即生效：点「应用构件」时随 /reconfigure 一起下发，触发一次重建。
+    function engRenderAgentOptions(list, moduleId, active) {
+        const items = list.filter(function (o) { return o.module === moduleId; });
+        if (!items.length) return '';
+        let h = '<div style="margin:4px 0 0 0;padding:7px 9px;background:#f8fafc;'
+            + 'border:1px solid #e2e8f0;border-radius:6px;">'
+            + '<div style="color:#334155;margin-bottom:4px;">模型选项'
+            + '<span style="color:#94a3b8;font-size:11px;"> · 勾选后点「应用构件」重建生效</span></div>';
+        items.forEach(function (o) {
+            const curVal = (active && active[o.key] != null) ? String(active[o.key]) : String(o.default);
+            if (o.type === 'boolean') {
+                const on = curVal !== 'false';
+                h += '<label style="display:flex;align-items:center;gap:6px;margin:2px 0;color:#374151;">'
+                    + '<input type="checkbox" data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="boolean"'
+                    + (on ? ' checked' : '') + ' style="accent-color:#0d9488;">'
+                    + engEsc(o.label) + '</label>';
+            } else {
+                h += '<label style="display:flex;align-items:center;gap:6px;margin:2px 0;color:#374151;">'
+                    + engEsc(o.label)
+                    + '<input type="' + (o.type === 'int' ? 'number' : 'text') + '" step="any"'
+                    + ' data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="' + engEsc(o.type) + '"'
+                    + ' value="' + engEsc(curVal) + '"'
+                    + ' style="width:74px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;">'
+                    + '</label>';
+            }
+        });
+        return h + '</div>';
+    }
+
+    /** 切换智能体下拉时只重绘选项区，不重绘整块（否则选择会跳回已生效的那个）。 */
+    function engRefreshAgentOpts(moduleId) {
+        const box = document.getElementById('engAgentOpts');
+        if (!box || !engCompState || !engCompState.ok) return;
+        box.innerHTML = engRenderAgentOptions(
+            (engCompState.options || {}).agentOptions || [],
+            moduleId || '',
+            (engCompState.agentOptionsActive || {}));
+    }
+
+    /** 收集面板上的模型选项；只发改过默认值的（避免每次重建都带一堆默认值）。 */
+    function engCollectAgentOptions() {
+        const defs = {};
+        const list = (engCompState && engCompState.options && engCompState.options.agentOptions) || [];
+        list.forEach(function (o) { defs[o.key] = String(o.default); });
+        const out = {};
+        document.querySelectorAll('[data-agentopt]').forEach(function (el) {
+            const key = el.getAttribute('data-agentopt');
+            const type = el.getAttribute('data-agentopt-type');
+            let v;
+            if (type === 'boolean') {
+                v = el.checked ? 'true' : 'false';
+            } else {
+                v = (el.value || '').trim();
+                if (v === '') return;
+            }
+            if (defs[key] == null || String(v) !== defs[key]) out[key] = v;
+        });
+        return out;
     }
 
     async function engLoadComponents(engine) {
@@ -5484,6 +5559,8 @@
         if (val('engCompFire')) payload.fire = val('engCompFire');
         if (val('engCompSmoke')) payload.smoke = val('engCompSmoke');
         if (val('engCompEnv')) payload.env = val('engCompEnv');
+        const agentOpts = engCollectAgentOptions();
+        if (Object.keys(agentOpts).length) payload.opts = agentOpts;
         const rendererId = val('engCompEnvRenderer');
         if (rendererId && rendererId !== ENV_RENDERER) setEnvRenderer(rendererId);
 

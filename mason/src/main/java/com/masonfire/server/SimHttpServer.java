@@ -323,6 +323,11 @@ public final class SimHttpServer {
         String baseConfigHash;
         /** 装载序号：第一次 run 目录用 {@code -server}，之后 {@code -server-rN}，避免重播覆盖。 */
         int loadSeq;
+        /**
+         * 智能体模块的运行期选项（面板勾选「局部烟感知」等）：随构件切换一起传给
+         * {@link SimContext#agentOptions}，重建时生效。空表 = 全按 -D / 默认。
+         */
+        final java.util.Map<String, String> pendingAgentOptions = new java.util.LinkedHashMap<String, String>();
 
         void load(Path configPath, Path outRoot, boolean stripFire) throws Exception {
             ConfigLoader loader = new ConfigLoader();
@@ -352,6 +357,11 @@ public final class SimHttpServer {
             if (selAgents != null) {
                 if (c.agents == null) { c.agents = new ScenarioConfig.Agents(); }
                 c.agents.moduleId = selAgents;
+                // 版本必须跟着 id 走：场景里写的是原模块的版本号，直接换 id 会撞 MOD-002
+                String v = AgentModuleRegistry.versionOf(selAgents);
+                if (v != null && !"?".equals(v)) {
+                    c.agents.moduleVersion = v;
+                }
             }
             if (selFire != null) {
                 if (c.fire == null) { c.fire = new ScenarioConfig.Fire(); }
@@ -418,7 +428,8 @@ public final class SimHttpServer {
             // （对照实验最怕"第二组把第一组写没了"——BIM 干预实验就踩过）
             loadSeq++;
             String runTag = loadSeq == 1 ? "server" : "server-r" + loadSeq;
-            SimContext newCtx = new SimContext(loaded, outRoot, runTag);
+            SimContext newCtx = new SimContext(loaded, outRoot, runTag, Paths.get("logs"),
+                    pendingAgentOptions);
             SimEngine newEngine = new SimEngine(newCtx);
             newEngine.init();
             EnvironmentSpec newEnv = buildEnvironment(loaded, newCtx);
@@ -2016,6 +2027,21 @@ public final class SimHttpServer {
                 n.put("effectType", t.effectType());
                 n.put("unit", t.expectedUnit() == null ? "" : t.expectedUnit());
             }
+            // 智能体模块的可勾选参数：前端据此渲染勾选框，不再硬编码。
+            // 只列"能在面板上安全暴露"的开关，其余仍走 -D。
+            ArrayNode agentOpts = options.putArray("agentOptions");
+            addAgentOpt(agentOpts, "perception", "mason.perception.smokeAware", "boolean", "true",
+                    "烟也按局部感知（关掉=整场烟可见，作全知对照）");
+            addAgentOpt(agentOpts, "perception", "mason.perception.radiusCells", "int", "8",
+                    "视觉半径（cell，0.5 m/cell）");
+            addAgentOpt(agentOpts, "perception", "mason.perception.smokeBlock", "double", "0.15",
+                    "浓烟挡住视线的浓度阈值（0=烟不挡视线）");
+            addAgentOpt(agentOpts, "perception", "mason.perception.occlusion", "boolean", "true",
+                    "墙/烟是否遮挡视线（关掉只留半径门控）");
+            ObjectNode activeOpts = root.putObject("agentOptionsActive");
+            for (java.util.Map.Entry<String, String> en : controller.pendingAgentOptions.entrySet()) {
+                activeOpts.put(en.getKey(), en.getValue());
+            }
             root.put("facilitiesEditable", false);
             root.put("restartRequired", true);
             root.put("environmentReadOnly", true);
@@ -2028,6 +2054,16 @@ public final class SimHttpServer {
             n.put("id", id);
             n.put("label", label);
             n.put("description", note);
+        }
+
+        private void addAgentOpt(ArrayNode arr, String module, String key, String type,
+                                 String dflt, String label) {
+            ObjectNode n = arr.addObject();
+            n.put("module", module);
+            n.put("key", key);
+            n.put("type", type);
+            n.put("default", dflt);
+            n.put("label", label);
         }
     }
 
@@ -2059,6 +2095,7 @@ public final class SimHttpServer {
             String fire;
             String smoke;
             String env;
+            java.util.Map<String, String> opts = new java.util.LinkedHashMap<String, String>();
             try {
                 com.fasterxml.jackson.databind.JsonNode req = body.trim().isEmpty()
                         ? mapper.createObjectNode() : mapper.readTree(body);
@@ -2066,6 +2103,19 @@ public final class SimHttpServer {
                 fire = textOf(req, "fire");
                 smoke = textOf(req, "smoke");
                 env = textOf(req, "env");
+                com.fasterxml.jackson.databind.JsonNode optsNode = req.get("opts");
+                if (optsNode != null && optsNode.isObject()) {
+                    java.util.Iterator<java.util.Map.Entry<String, com.fasterxml.jackson.databind.JsonNode>> it =
+                            optsNode.fields();
+                    while (it.hasNext()) {
+                        java.util.Map.Entry<String, com.fasterxml.jackson.databind.JsonNode> en = it.next();
+                        // 只接受 mason.* 命名空间：防止面板随意往模块里塞任意键
+                        if (en.getKey() != null && en.getKey().startsWith("mason.")
+                                && en.getValue() != null && !en.getValue().isNull()) {
+                            opts.put(en.getKey(), en.getValue().asText());
+                        }
+                    }
+                }
             } catch (Exception e) {
                 resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
                 sendJson(ex, resp);
@@ -2123,6 +2173,9 @@ public final class SimHttpServer {
             try {
                 ScenarioConfig fresh = new ConfigLoader().load(controller.configPath);
                 controller.applyComponentSelection(fresh);
+                // 选项先就位：loadConfig 里的 SimContext 构造会立即用它 init 模块
+                controller.pendingAgentOptions.clear();
+                controller.pendingAgentOptions.putAll(opts);
                 controller.loadConfig(fresh, outRoot);
                 controller.startAuto();
                 resp.put("ok", true);
@@ -2135,6 +2188,10 @@ public final class SimHttpServer {
                 cur.put("smokeVersion", controller.ctx.smoke.version());
                 cur.put("environment", controller.activeEnvId());
                 cur.put("environmentVersion", nonNull(EnvironmentRegistry.versionOf(controller.activeEnvId())));
+                ObjectNode optOut = cur.putObject("agentOptions");
+                for (java.util.Map.Entry<String, String> en : controller.pendingAgentOptions.entrySet()) {
+                    optOut.put(en.getKey(), en.getValue());
+                }
                 resp.put("note", "已按新构件重建仿真（状态清零）");
             } catch (ConfigException ce) {
                 controller.selAgents = prevAgents;

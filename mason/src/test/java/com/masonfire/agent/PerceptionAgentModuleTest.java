@@ -13,7 +13,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -99,6 +102,54 @@ class PerceptionAgentModuleTest {
             System.clearProperty(RADIUS_KEY);
             System.clearProperty(SMOKE_KEY);
             System.clearProperty("mason.perception.occlusion");
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-30a: 烟也是局部可观测——看见的烟 cell 数严格少于真实烟区")
+    void smokeIsPartiallyObservable() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
+        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-smoke", tmp.resolve("logs"))) {
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
+            assertTrue(mod.smokeAware(), "默认应启用局部烟感知");
+
+            for (int i = 0; i < 120; i++) {
+                engine.step();
+            }
+            double[] truth = ctx.smoke.field();
+            int truthCells = 0;
+            for (double v : truth) {
+                if (v > 0.15) truthCells++;
+            }
+            assertTrue(truthCells > 0, "120 步后应已有超过阈值的烟区，否则这条用例没验证力");
+            int known = mod.knownSmokeCells();
+            assertTrue(known > 0, "应至少有人看见过烟，实际 " + known);
+            assertTrue(known < truthCells,
+                    "认知烟区必须小于真实烟区（局部可见），实际 known=" + known + " truth=" + truthCells);
+            assertNotSame(truth, mod.planningSmoke(ctx, truth), "决策应读认知烟场，而不是真值");
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-30b: 关掉 smokeAware 退回全知烟场（逐位等于真值）")
+    void smokeAwareOffFallsBackToTruth() throws Exception {
+        System.setProperty("mason.perception.smokeAware", "false");
+        try {
+            ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
+            try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-smoke-off", tmp.resolve("logs"))) {
+                SimEngine engine = new SimEngine(ctx);
+                engine.init();
+                PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
+                assertFalse(mod.smokeAware());
+                engine.step();
+                double[] truth = ctx.smoke.field();
+                assertSame(truth, mod.planningSmoke(ctx, truth), "关闭后必须原样返回真值");
+                assertEquals(0, mod.knownSmokeCells(), "关闭后不应维护认知烟场");
+            }
+        } finally {
+            System.clearProperty("mason.perception.smokeAware");
         }
     }
 }
