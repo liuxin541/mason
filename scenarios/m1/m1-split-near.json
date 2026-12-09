@@ -1,0 +1,172 @@
+{
+  "scenarioId": "m1-split-near",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "json-geometry-v1",
+    "origin": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "gridMax": [
+      500,
+      500
+    ]
+  },
+  "grid": {
+    "nx": 50,
+    "ny": 30,
+    "cellSizeM": 0.5
+  },
+  "fireSources": [
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 600.0,
+      "cell": [
+        25,
+        14
+      ]
+    },
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 600.0,
+      "cell": [
+        25,
+        16
+      ]
+    }
+  ],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 0.4
+  },
+  "smoke": {
+    "model": "simplified-v1",
+    "diffusionCoeff": 0.25,
+    "decayRate": 0.001,
+    "smokeYield": 1.0,
+    "maxConcentration": 1000000.0
+  },
+  "behavior": {
+    "smokeAvoidThreshold": 500.0,
+    "smokeBlockThreshold": 800.0,
+    "incapacitationSmokeDose": 30000.0,
+    "stuckTimeout": 20
+  },
+  "pathing": {
+    "smokeExposureWeight": 6.0,
+    "smokePenaltyWeight": 6.0
+  },
+  "agents": {
+    "count": 12,
+    "seed": 20261113,
+    "moduleId": "perception",
+    "moduleVersion": "0.1.0",
+    "spawnMode": "explicit",
+    "spawnCells": [
+      [
+        3,
+        11
+      ],
+      [
+        3,
+        15
+      ],
+      [
+        3,
+        19
+      ],
+      [
+        3,
+        23
+      ],
+      [
+        5,
+        11
+      ],
+      [
+        5,
+        15
+      ],
+      [
+        5,
+        19
+      ],
+      [
+        5,
+        23
+      ],
+      [
+        7,
+        12
+      ],
+      [
+        7,
+        16
+      ],
+      [
+        7,
+        20
+      ],
+      [
+        7,
+        24
+      ]
+    ]
+  },
+  "exits": [
+    {
+      "exitId": "exit-east-smoky",
+      "width": 1.5,
+      "enabled": true,
+      "cells": [
+        [
+          49,
+          14
+        ],
+        [
+          49,
+          15
+        ],
+        [
+          49,
+          16
+        ]
+      ]
+    },
+    {
+      "exitId": "exit-north-near",
+      "width": 1.5,
+      "enabled": true,
+      "cells": [
+        [
+          20,
+          0
+        ],
+        [
+          21,
+          0
+        ],
+        [
+          22,
+          0
+        ]
+      ]
+    }
+  ],
+  "simulation": {
+    "maxSteps": 1500,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}
+
