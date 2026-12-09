@@ -27,10 +27,16 @@ public final class MovementResolver {
     private final double smokeSpeedPenalty;
     private final double smokeAvoidThreshold;
     private final int stuckTimeout;
-    private final boolean lateralAvoidEnabled;
+    /** 侧向避让开关：可在运行中热改（策略零件多选），因此不是 final。 */
+    private boolean lateralAvoidEnabled;
     private final LateralAvoider lateral;
     /** 出口通行模型；null = V1.0 行为（出口 cell 按容量占用，终态后永久占用）。 */
     private ExitFlowModel exitFlow;
+
+    /** 运行中开关侧向避让（{@code mason.behavior.layers} 去掉 {@code lateral} 时置 false）。 */
+    public void setLateralAvoidEnabled(boolean enabled) {
+        this.lateralAvoidEnabled = enabled;
+    }
 
     /** 打开出口通行模型（{@code -Dmason.exitflow.enabled} 生效时由模块注入）。 */
     public void setExitFlowModel(ExitFlowModel model) {

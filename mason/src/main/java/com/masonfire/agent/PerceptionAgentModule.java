@@ -140,6 +140,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         String v = value.trim();
         try {
+            if (KEY_LAYERS.equals(key)) {
+                // 策略零件多选是父类的，转发；热改后立即对下一步生效
+                return super.applyOption(key, v);
+            }
             if ("mason.perception.radiusCells".equals(key)) {
                 radiusCells = clamp(Integer.parseInt(v), 1, 256);
             } else if ("mason.perception.smokeBlock".equals(key)) {
@@ -175,6 +179,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         if ("mason.perception.radiusCells".equals(key)) {
             return String.valueOf(radiusCells);
+        } else if (KEY_LAYERS.equals(key)) {
+            return super.optionValue(key);
         } else if ("mason.perception.smokeBlock".equals(key)) {
             return trimNum(smokeBlock);
         } else if ("mason.perception.occlusion".equals(key)) {
@@ -206,7 +212,11 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
      */
     @Override
     public java.util.List<AgentOptionSpec> optionSpecs() {
-        return java.util.Arrays.asList(
+        // 先带出父类的策略零件多选（herding/lateral/rescue），再追加感知自己的项：
+        // 面板上一屏能同时选「行为零件组合」和「感知能力」，不用换模块
+        java.util.List<AgentOptionSpec> out =
+                new java.util.ArrayList<AgentOptionSpec>(super.optionSpecs());
+        out.addAll(java.util.Arrays.asList(
                 AgentOptionSpec.ofBool("mason.perception.smokeAware", "true",
                         "烟按局部感知",
                         "关掉=整场烟真值可见，作全知对照（消融实验用）"),
@@ -228,7 +238,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 AgentOptionSpec.ofEnumHot("mason.perception.fallback", FALLBACK_GLOBAL,
                         FALLBACK_GLOBAL + "," + FALLBACK_NEAREST,
                         "看不见门时怎么走",
-                        "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论"));
+                        "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论")));
+        return out;
     }
 
     @Override

@@ -29,6 +29,20 @@ public class DefaultAgentModule implements AgentModule {
     public static final String ID = "default";
     public static final String VERSION = "0.3.2";
 
+    /** 策略零件（层）标识：可多选组合，面板勾选即生效，顺序固定不参与语义。 */
+    public static final String LAYER_HERDING = "herding";
+    public static final String LAYER_LATERAL = "lateral";
+    public static final String LAYER_RESCUE = "rescue";
+    /** 多层组合参数的键（面板只认这一条，值是逗号分隔的子集）。 */
+    public static final String KEY_LAYERS = "mason.behavior.layers";
+    /**
+     * 面板展示用的默认层组合（框架能力全集）。
+     *
+     * <p>注意：真正运行时的初值由场景 JSON 的原开关决定（见 {@link #init}），
+     * 这里只是未 init 实例上 {@code optionSpecs()} 的占位，避免面板首帧显示空白。
+     */
+    public static final String DEFAULT_LAYERS = LAYER_HERDING + "," + LAYER_LATERAL + "," + LAYER_RESCUE;
+
     private Grid2D grid;
     private AgentRecords records;
     private MovementResolver mover;
@@ -56,12 +70,120 @@ public class DefaultAgentModule implements AgentModule {
     private int[] stepCellCount;
     private int[] peakActiveByCell;
     private int[] touchedCells;
+    /**
+     * 当前启用的策略零件（多选）：{@link #LAYER_HERDING} / {@link #LAYER_LATERAL} /
+     * {@link #LAYER_RESCUE}。
+     *
+     * <p>初值由场景 JSON 的原开关推出（{@code herdingWeight>0}、{@code lateralAvoidEnabled}、
+     * {@code rescue.maxTeams>0}、{@code smokePenaltyWeight>0}），因此不开面板时行为逐位不变；
+     * 面板可用 {@link #KEY_LAYERS} 一次性改成任意子集。
+     */
+    private final java.util.LinkedHashSet<String> layers = new java.util.LinkedHashSet<String>();
 
     @Override
     public String id() { return ID; }
 
     @Override
     public String version() { return VERSION; }
+
+    // ---------------------------------------------------------------- 策略零件（多选）
+
+    /** 该层是否启用；未知层名返回 false。 */
+    protected boolean layerOn(String layer) {
+        return layers.contains(layer);
+    }
+
+    /** 当前启用的层（逗号分隔，按声明顺序），供热改回报与面板回显。 */
+    public String layersCsv() {
+        StringBuilder sb = new StringBuilder();
+        for (String l : layers) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(l);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 整表替换启用的层；未知层名忽略（{@link AgentOptionSpec#check} 已在校验层拦下非法值，
+     * 这里忽略未知名是为了不让 {@code -D} 手误把整个 run 打挂）。
+     */
+    protected void setLayers(String csv) {
+        layers.clear();
+        if (csv == null) {
+            return;
+        }
+        for (String s : csv.split(",")) {
+            String t = s.trim();
+            if (LAYER_HERDING.equals(t) || LAYER_LATERAL.equals(t)
+                    || LAYER_RESCUE.equals(t)) {
+                layers.add(t);
+            }
+        }
+    }
+
+    /**
+     * 把层的开关推到只认布尔的组件上。
+     *
+     * <p>侧向避让在 {@link MovementResolver} 构造时是 final 字段，所以这里额外推到 setter；
+     * 其余层在每步判断处直接读 {@link #layerOn(String)}。
+     */
+    private void applyLayerSwitches() {
+        if (mover != null) {
+            mover.setLateralAvoidEnabled(layerOn(LAYER_LATERAL));
+        }
+    }
+
+    /** 策略零件清单（面板多选）；子类追加自己的项时用 {@code super.optionSpecs()} 起头。 */
+    @Override
+    public java.util.List<AgentOptionSpec> optionSpecs() {
+        java.util.List<AgentOptionSpec> out = new java.util.ArrayList<AgentOptionSpec>();
+        out.add(AgentOptionSpec.ofLayerHot(KEY_LAYERS, DEFAULT_LAYERS,
+                LAYER_HERDING + "=从众跟随,"
+                        + LAYER_LATERAL + "=侧向避让,"
+                        + LAYER_RESCUE + "=救援引导",
+                "行为策略零件（多选）",
+                "勾选即组合生效：从众改出口选择、侧向避让改移动受阻时的尝试、救援引导改指定出口。全不选=只剩 F/S/C 评分，是最素的行为基线。默认值取场景 JSON 原开关，运行中以面板与 moduleInfo 为准"));
+        return out;
+    }
+
+    @Override
+    public boolean applyOption(String key, String value) {
+        if (KEY_LAYERS.equals(key)) {
+            setLayers(value);
+            applyLayerSwitches();
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public String optionValue(String key) {
+        if (KEY_LAYERS.equals(key)) {
+            return layersCsv();
+        }
+        return null;
+    }
+
+    /** 面板回显用：当前启用的策略零件（逗号分隔）。 */
+    @Override
+    public java.util.Map<String, Object> moduleInfo() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        m.put("behaviorLayers", layersCsv());
+        return m;
+    }
+
+    /** 运行期选项优先，其次 {@code -D}；都没有返回 null。 */
+    private static String prop(SimContext ctx, String key) {
+        if (ctx != null && ctx.agentOptions != null) {
+            String v = ctx.agentOptions.get(key);
+            if (v != null) {
+                return v;
+            }
+        }
+        return System.getProperty(key);
+    }
 
     @Override
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
@@ -131,6 +253,23 @@ public class DefaultAgentModule implements AgentModule {
         ScenarioConfig.Rescue rescueCfg = fullCfg.rescue != null ? fullCfg.rescue : new ScenarioConfig.Rescue();
         this.rescue = new RescueDirector(grid, rescueCfg, records);
         ctx.agentView = new AgentView();
+
+        // 策略零件默认值 = 场景 JSON 的原开关：不开面板时行为逐位不变
+        layers.clear();
+        if (cfg.behavior.herdingWeight > 0.0) {
+            layers.add(LAYER_HERDING);
+        }
+        if (cfg.behavior.lateralAvoidEnabled) {
+            layers.add(LAYER_LATERAL);
+        }
+        if (rescueCfg.maxTeams > 0) {
+            layers.add(LAYER_RESCUE);
+        }
+        String declaredLayers = prop(ctx, KEY_LAYERS);
+        if (declaredLayers != null) {
+            setLayers(declaredLayers);
+        }
+        applyLayerSwitches();
 
         this.consumedExitVersion = ctx.exitSetVersion;
 
@@ -315,7 +454,8 @@ public class DefaultAgentModule implements AgentModule {
             short before = records.chosenExit[i];
 
             // FR-15 AC-15-05：被引导 Agent 的指定出口优先于 F/S/C 评分
-            int guideExit = rescue.guideExitFor(i);
+            // 策略零件：勾掉「救援引导」= 救援队只负责搜救，不再指定出口
+            int guideExit = layerOn(LAYER_RESCUE) ? rescue.guideExitFor(i) : -1;
             if (guideExit >= 0 && step <= rescue.guideUntilStepFor(i) && guideExit < flowFor(i).exitCount()) {
                 int gd = flowFor(i).field(guideExit).directionAt(cell);
                 if (gd >= 0) {
@@ -326,9 +466,10 @@ public class DefaultAgentModule implements AgentModule {
                 }
             }
 
-            // 从众调整 chosenExit
-            int herdExit = herding.decide(i);
-            records.chosenExit[i] = (short) herdExit;
+            // 从众调整 chosenExit（策略零件：勾掉「从众跟随」= 只按 F/S/C 自选，不受邻居影响）
+            if (layerOn(LAYER_HERDING)) {
+                records.chosenExit[i] = (short) herding.decide(i);
+            }
 
             int chosen;
             int pref = preferredExitFor(i, cell);

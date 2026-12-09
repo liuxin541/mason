@@ -554,10 +554,11 @@ class SimHttpServerTest {
             assertFalse(bad.path("ok").asBoolean(), bad.toString());
             assertTrue(bad.path("error").asText().contains("coordDiscover"));
 
-            // 换回 default：无 moduleInfo（默认空表）
+            // 换回 default：不再有协同参数（但策略零件自述仍在）
             JsonNode back = M.readTree(text("/loadScenario?name=m1-no-fire.json&module=default"));
             assertTrue(back.path("ok").asBoolean(), back.toString());
-            assertFalse(json("/components").path("current").has("moduleInfo"), "default 模块不该有 moduleInfo");
+            JsonNode dInfo = json("/components").path("current").path("moduleInfo");
+            assertFalse(dInfo.has("trustMargin"), "default 模块不该有协同参数");
         } finally {
             restoreProp("mason.coordinated.discoverCells", d0);
             restoreProp("mason.coordinated.shareRadius", s0);
@@ -1012,7 +1013,7 @@ class SimHttpServerTest {
                 assertEquals("global", o.path("values").get(0).asText());
             }
         }
-        assertEquals(7, perceptionCount, "七项参数全部来自 PerceptionAgentModule.optionSpecs()");
+        assertEquals(8, perceptionCount, "七项感知参数 + 策略零件多选，全部来自 optionSpecs()");
         assertTrue(hasPerAgent, "个体认知开关必须出现在面板清单里");
         assertTrue(hasEnum, "枚举参数要带 values 数组，前端才能出下拉框");
 
@@ -1049,6 +1050,53 @@ class SimHttpServerTest {
         assertTrue(unknown.path("ok").asBoolean(), unknown.toString());
         assertEquals("mason.perception.noSuchKey",
                 unknown.path("ignoredOptions").get(0).asText());
+        command("pause");
+    }
+
+    @Test
+    @DisplayName("AC-M1-36b: 策略零件多选下发 values/labels，重建与热改都能改子集")
+    void behaviorLayersSelectable() throws Exception {
+        command("pause");
+        JsonNode comp = json("/components");
+        JsonNode layerSpec = null;
+        for (JsonNode o : comp.path("options").path("agentOptions")) {
+            if ("mason.behavior.layers".equals(o.path("key").asText())
+                    && "perception".equals(o.path("module").asText())) {
+                layerSpec = o;
+            }
+        }
+        assertNotNull(layerSpec, "perception 必须继承父类的策略零件参数");
+        assertEquals("layer", layerSpec.path("type").asText());
+        assertEquals(3, layerSpec.path("values").size());
+        assertEquals("从众跟随", layerSpec.path("valueLabels").get(0).asText());
+
+        // 重建时只选两个零件
+        JsonNode r = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{\"mason.behavior.layers\":\"herding,lateral\"}}");
+        assertTrue(r.path("ok").asBoolean(), r.toString());
+        assertEquals("herding,lateral",
+                json("/components").path("current").path("moduleInfo").path("behaviorLayers").asText());
+
+        // 运行中热改去掉从众 → 下一步只按 F/S/C 自选
+        JsonNode hot = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,"
+                        + "\"opts\":{\"mason.behavior.layers\":\"lateral\"}}");
+        assertTrue(hot.path("ok").asBoolean(), hot.toString());
+        assertEquals("lateral",
+                json("/components").path("current").path("moduleInfo").path("behaviorLayers").asText(),
+                "热改后层集合应立刻变化");
+
+        // 全关也合法
+        JsonNode off = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,\"opts\":{\"mason.behavior.layers\":\"\"}}");
+        assertTrue(off.path("ok").asBoolean(), off.toString());
+        assertEquals("", json("/components").path("current").path("moduleInfo").path("behaviorLayers").asText());
+
+        // 未知零件必须在 spec 校验层被拦下
+        JsonNode bad = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,\"opts\":{\"mason.behavior.layers\":\"flying\"}}");
+        assertFalse(bad.path("ok").asBoolean(), bad.toString());
+        assertEquals("CFG-009", bad.path("code").asText());
         command("pause");
     }
 

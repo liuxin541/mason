@@ -2090,10 +2090,17 @@ public final class SimHttpServer {
             n.put("unit", s.unit());
             n.put("help", s.help());
             n.put("hot", s.hot());
-            if (AgentOptionSpec.ENUM.equals(s.type())) {
+            if (AgentOptionSpec.ENUM.equals(s.type()) || AgentOptionSpec.LAYER.equals(s.type())) {
                 ArrayNode vals = n.putArray("values");
                 for (String v : s.optionValues()) {
                     vals.add(v);
+                }
+                // 多选型额外下发显示名（id=显示名），前端渲染成一组复选框
+                if (AgentOptionSpec.LAYER.equals(s.type())) {
+                    ArrayNode labels = n.putArray("valueLabels");
+                    for (String v : s.optionLabels()) {
+                        labels.add(v);
+                    }
                 }
             }
         }

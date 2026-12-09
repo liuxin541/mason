@@ -436,7 +436,7 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
      */
     @Override
     public java.util.Map<String, Object> moduleInfo() {
-        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>(super.moduleInfo());
         m.put("discoverCells", discoverPathCells);
         m.put("shareRadius", shareRadiusCells);
         m.put("trustMargin", trustMargin);

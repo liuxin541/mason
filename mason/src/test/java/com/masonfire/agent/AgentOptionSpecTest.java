@@ -22,17 +22,18 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(7, specs.size(), "perception 的七项可调参数都应自述");
+        assertEquals(8, specs.size(), "perception 的七项可调参数 + 父类的策略零件多选都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
-            assertTrue(s.key().startsWith("mason.perception."), "键名越界：" + s.key());
+            assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
+                    "键名越界：" + s.key());
             assertTrue(keys.add(s.key()), "重复声明：" + s.key());
             assertNotNull(s.type());
             assertNotNull(s.dflt());
             assertNotNull(s.label());
             assertFalse(s.label().isEmpty(), "面板没有标签就渲染不出控件：" + s.key());
         }
-        // init 里 cls 读取的六个属性，一个都不能漏
+        // perception 自己读的属性 + 父类的策略零件，一个都不能漏
         assertTrue(keys.contains("mason.perception.smokeAware"));
         assertTrue(keys.contains("mason.perception.radiusCells"));
         assertTrue(keys.contains("mason.perception.smokeBlock"));
@@ -40,6 +41,7 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.perAgentSmoke"), "个体认知开关必须能在面板上勾");
         assertTrue(keys.contains("mason.perception.smokeMemoryDecay"));
         assertTrue(keys.contains("mason.perception.fallback"), "摸黑策略是枚举参数，必须能选");
+        assertTrue(keys.contains("mason.behavior.layers"), "策略零件多选必须能在面板上组合");
     }
 
     @Test
@@ -59,11 +61,29 @@ class AgentOptionSpecTest {
     }
 
     @Test
+    @DisplayName("AC-M1-36a: 多选型接受任意子集（含空=全关），拒绝未知零件")
+    void layerSpecAcceptsSubsets() {
+        AgentOptionSpec layers = findByKey("mason.behavior.layers");
+        assertEquals(AgentOptionSpec.LAYER, layers.type(), "策略零件必须是多选型，不能退化成单选");
+        assertEquals(3, layers.optionValues().size());
+        assertEquals(3, layers.optionLabels().size());
+        assertEquals("herding", layers.optionValues().get(0));
+        assertEquals("从众跟随", layers.optionLabels().get(0), "面板要显示中文名而不是 id");
+        assertDoesNotThrowConfig(layers, "herding,lateral,rescue");
+        assertDoesNotThrowConfig(layers, "lateral");
+        assertDoesNotThrowConfig(layers, "lateral,rescue");
+        assertDoesNotThrowConfig(layers, "");   // 全关是合法状态：只剩 F/S/C 评分
+        assertDoesNotThrowConfig(layers, " HERDING ");   // 大小写与空白不敏感
+        assertRejects(layers, "herding,stay", "未声明的零件");
+    }
+
+    @Test
     @DisplayName("AC-M1-34b: 布尔/枚举不带范围，数值型必须给闭区间")
     void numericSpecsCarryRange() {
         for (AgentOptionSpec s : new PerceptionAgentModule().optionSpecs()) {
             boolean noRange = AgentOptionSpec.BOOLEAN.equals(s.type())
-                    || AgentOptionSpec.ENUM.equals(s.type());
+                    || AgentOptionSpec.ENUM.equals(s.type())
+                    || AgentOptionSpec.LAYER.equals(s.type());
             if (noRange) {
                 assertTrue(s.min().isEmpty() && s.max().isEmpty(), "非数值型不该有范围：" + s.key());
             } else {
@@ -118,14 +138,15 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(5, hotKeys.size(), "只有五项标量可热改");
+        assertEquals(6, hotKeys.size(), "五项感知标量 + 策略零件组合可热改");
+        assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
     @Test
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(7, perception.size());
+        assertEquals(8, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");

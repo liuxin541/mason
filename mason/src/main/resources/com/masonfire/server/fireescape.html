@@ -5492,6 +5492,28 @@
                     + '</label>';
                 return;
             }
+            if (o.type === 'layer') {
+                // 多选（策略零件组合）：一个 key 一组复选框，勾几个就是几个
+                const picked = String(curVal).split(',').map(function (s) { return s.trim(); })
+                    .filter(function (s) { return !!s; });
+                const vals = o.values || [];
+                const labels = o.valueLabels || vals;
+                let boxes = '';
+                vals.forEach(function (v, k) {
+                    boxes += '<label style="display:inline-flex;align-items:center;gap:4px;'
+                        + 'margin:0 12px 3px 0;font-size:12px;color:#334155;cursor:pointer;">'
+                        + '<input type="checkbox" data-agentopt="' + engEsc(o.key) + '"'
+                        + ' data-agentopt-type="layer" value="' + engEsc(v) + '"'
+                        + ' aria-label="' + engEsc(labels[k] || v) + '"'
+                        + (picked.indexOf(v) >= 0 ? ' checked' : '')
+                        + ' style="width:14px;height:14px;accent-color:#0d9488;cursor:pointer;">'
+                        + engEsc(labels[k] || v) + '</label>';
+                });
+                h += '<div style="padding:7px 10px;background:#fff;' + sep + '"' + tip + '>'
+                    + '<div style="color:#334155;margin-bottom:5px;">' + engEsc(o.label) + hotTag + '</div>'
+                    + '<div style="display:flex;flex-wrap:wrap;">' + boxes + '</div></div>';
+                return;
+            }
             let control;
             if (o.type === 'enum') {
                 control = '<select data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="enum"'
@@ -5565,6 +5587,20 @@
             let v;
             if (type === 'boolean') {
                 v = el.checked ? 'true' : 'false';
+            } else if (type === 'layer') {
+                // 多选：同一 key 下的一组复选框，拼成逗号串；一个都没勾就是空串（全关）
+                const group = document.querySelectorAll('[data-agentopt="' + key + '"]');
+                if (el !== group[0]) return;   // 只在第一个框上结算一次
+                const picked = [];
+                group.forEach(function (g) { if (g.checked) picked.push(g.value); });
+                v = picked.join(',');
+                const vals = spec.values || [];
+                for (let i = 0; i < picked.length; i++) {
+                    if (vals.length && vals.indexOf(picked[i]) < 0) {
+                        errors.push((spec.label || key) + ' 含未知零件 ' + picked[i]);
+                        return;
+                    }
+                }
             } else if (type === 'enum') {
                 v = (el.value || '').trim();
                 if (v === '') return;

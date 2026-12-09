@@ -25,6 +25,14 @@ public final class AgentOptionSpec {
     public static final String DOUBLE = "double";
     /** 枚举型：候选值放 {@link #options()}，面板渲染成下拉框。 */
     public static final String ENUM = "enum";
+    /**
+     * 多选型（插件/策略零件的组合开关）：候选值同样放 {@link #options()}，
+     * 取值是逗号分隔的子集（可空 = 全关），面板渲染成一组复选框。
+     *
+     * <p>候选值可写成 {@code id=显示名}，未写显示名时用 id 本身，例如
+     * {@code "herding=从众,lateral=侧向避让"}。
+     */
+    public static final String LAYER = "layer";
 
     /** 参数越界的稳定错误码（面板侧可据 code 高亮对应行）。 */
     public static final String CODE_BAD_OPTION = "CFG-009";
@@ -111,6 +119,20 @@ public final class AgentOptionSpec {
         return new AgentOptionSpec(key, ENUM, dflt, label, "", "", "", help, options, true);
     }
 
+    /**
+     * 多选参数（策略零件组合）：{@code options} 用逗号分隔，可写 {@code id=显示名}；
+     * {@code dflt} 同样是逗号分隔的子集。
+     */
+    public static AgentOptionSpec ofLayer(String key, String dflt, String options,
+                                          String label, String help) {
+        return new AgentOptionSpec(key, LAYER, dflt, label, "", "", "", help, options);
+    }
+
+    public static AgentOptionSpec ofLayerHot(String key, String dflt, String options,
+                                             String label, String help) {
+        return new AgentOptionSpec(key, LAYER, dflt, label, "", "", "", help, options, true);
+    }
+
     public String key() {
         return key;
     }
@@ -153,7 +175,7 @@ public final class AgentOptionSpec {
         return hot;
     }
 
-    /** 枚举候选值数组；非枚举型返回空数组。 */
+    /** 候选值 id 数组（{@code id=显示名} 取等号前）；非枚举/多选型返回空数组。 */
     public java.util.List<String> optionValues() {
         if (options.isEmpty()) {
             return java.util.Collections.emptyList();
@@ -162,7 +184,24 @@ public final class AgentOptionSpec {
         for (String s : options.split(",")) {
             String t = s.trim();
             if (!t.isEmpty()) {
-                out.add(t);
+                int eq = t.indexOf('=');
+                out.add(eq > 0 ? t.substring(0, eq).trim() : t);
+            }
+        }
+        return out;
+    }
+
+    /** 候选值显示名数组，与 {@link #optionValues()} 一一对应；未写显示名时等于 id。 */
+    public java.util.List<String> optionLabels() {
+        if (options.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (String s : options.split(",")) {
+            String t = s.trim();
+            if (!t.isEmpty()) {
+                int eq = t.indexOf('=');
+                out.add(eq > 0 ? t.substring(eq + 1).trim() : t);
             }
         }
         return out;
@@ -179,6 +218,28 @@ public final class AgentOptionSpec {
             throw new ConfigException(CODE_BAD_OPTION, key, key + " 不能为空");
         }
         String v = raw.trim();
+        if (LAYER.equals(type)) {
+            // 多选：逗号分隔的子集，允许空串（= 全关），但每个 id 必须在候选表里
+            java.util.List<String> allowed = optionValues();
+            for (String s : v.split(",")) {
+                String t = s.trim();
+                if (t.isEmpty()) {
+                    continue;
+                }
+                boolean ok = false;
+                for (String a : allowed) {
+                    if (a.equalsIgnoreCase(t)) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (!ok) {
+                    throw new ConfigException(CODE_BAD_OPTION, key,
+                            key + " 只能从 [" + String.join(", ", allowed) + "] 里多选，收到 " + t);
+                }
+            }
+            return;
+        }
         if (ENUM.equals(type)) {
             for (String o : optionValues()) {
                 if (o.equalsIgnoreCase(v)) {
