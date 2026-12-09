@@ -1,0 +1,96 @@
+{
+  "scenarioId": "m1-smokewall-coord",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "json-geometry-v1",
+    "origin": [0.0, 0.0, 0.0],
+    "gridMax": [500, 500]
+  },
+  "grid": {
+    "nx": 80,
+    "ny": 40,
+    "cellSizeM": 0.5
+  },
+  "fireSources": [
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 600.0,
+      "cell": [40, 18]
+    },
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 600.0,
+      "cell": [40, 20]
+    },
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 600.0,
+      "cell": [40, 21]
+    }
+  ],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 0.4
+  },
+  "smoke": {
+    "model": "simplified-v1",
+    "diffusionCoeff": 0.25,
+    "decayRate": 0.001,
+    "smokeYield": 0.25,
+    "maxConcentration": 1000000.0
+  },
+  "behavior": {
+    "smokeAvoidThreshold": 500.0,
+    "smokeBlockThreshold": 2000.0,
+    "incapacitationSmokeDose": 30000.0
+  },
+  "pathing": {
+    "smokeExposureWeight": 6.0,
+    "smokePenaltyWeight": 6.0
+  },
+  "agents": {
+    "count": 20,
+    "seed": 20261113,
+    "moduleId": "coordinated",
+    "moduleVersion": "0.5.0",
+    "spawnMode": "explicit",
+    "spawnCells": [
+      [4, 15], [4, 18], [4, 21], [4, 24],
+      [6, 15], [6, 18], [6, 21], [6, 24],
+      [8, 15], [8, 18], [8, 21], [8, 24],
+      [5, 16], [5, 19], [5, 22], [5, 25],
+      [7, 16], [7, 19], [7, 22], [7, 25]
+    ]
+  },
+  "exits": [
+    {
+      "exitId": "exit-east-north",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [[79, 10], [79, 11]]
+    },
+    {
+      "exitId": "exit-east-south",
+      "width": 1.2,
+      "enabled": true,
+      "cells": [[79, 29], [79, 30]]
+    }
+  ],
+  "simulation": {
+    "maxSteps": 1200,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}
+
+
+

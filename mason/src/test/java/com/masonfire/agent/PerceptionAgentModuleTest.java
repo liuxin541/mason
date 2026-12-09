@@ -121,7 +121,7 @@ class PerceptionAgentModuleTest {
             double[] truth = ctx.smoke.field();
             int truthCells = 0;
             for (double v : truth) {
-                if (v > 0.15) truthCells++;
+                if (v > 500.0) truthCells++;
             }
             assertTrue(truthCells > 0, "120 步后应已有超过阈值的烟区，否则这条用例没验证力");
             int known = mod.knownSmokeCells();

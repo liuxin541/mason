@@ -1,0 +1,69 @@
+{
+  "scenarioId": "bim-office-1f-smokewall-coord",
+  "schemaVersion": "1.0.0",
+  "building": {
+    "bimFormat": "ifc-subset-v1",
+    "origin": [0.0, 0.0, 0.0],
+    "gridMax": [200, 200],
+    "bimPath": "一号办公楼1.ifc",
+    "storey": "1F"
+  },
+  "grid": {
+    "cellSizeM": 0.5
+  },
+  "fireSources": [
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 800.0,
+      "cell": [26, 18]
+    },
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 800.0,
+      "cell": [33, 18]
+    },
+    {
+      "startTime": 0.0,
+      "heatReleaseRate": 500.0,
+      "cell": [40, 18]
+    }
+  ],
+  "fire": {
+    "fireBlockThreshold": 0.5,
+    "spreadRate": 0.6
+  },
+  "smoke": {
+    "model": "simplified-v1",
+    "diffusionCoeff": 0.25,
+    "decayRate": 0.001,
+    "smokeYield": 0.15,
+    "maxConcentration": 1000000.0
+  },
+  "pathing": {
+    "smokeExposureWeight": 10.0,
+    "smokePenaltyWeight": 10.0
+  },
+  "agents": {
+    "count": 20,
+    "seed": 20261113,
+    "moduleId": "coordinated",
+    "moduleVersion": "0.5.0",
+    "spawnMode": "random"
+  },
+  "exits": [],
+  "simulation": {
+    "maxSteps": 2500,
+    "maxTime": 1200.0,
+    "timeStep": 0.1,
+    "maxExits": 20,
+    "flowfieldMemoryBudgetMB": 100,
+    "agentMemoryBudgetMB": 50
+  },
+  "outputs": {
+    "metrics": [],
+    "trajectoryInterval": 1.0,
+    "exitFlowWindowSeconds": 10.0,
+    "logInfoSampleRate": 1.0
+  }
+}
+

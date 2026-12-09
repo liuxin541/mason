@@ -186,9 +186,34 @@ public final class SimContext implements AutoCloseable {
         String id = cfg.scenarioId + "-" + cfg.configHash.substring(0, 8) + tag;
         this.runDir = outRoot.resolve(id);
         this.manifest = buildManifest(cfg, id);
+        writeAgentOptions();
         this.logger = new JsonlLogger(logDir, id, cfg.outputs.logInfoSampleRate);
         this.trajectory = new TrajectoryWriter(runDir, id);
         this.runWriter = new RunWriter(runDir, id);
+    }
+
+    /**
+     * 把本 run 实际生效的模块选项写进 run 目录的 {@code agent-options.json}。
+     *
+     * <p>为什么不写 manifest：{@code output-spec.schema.json} 的 runManifest 是
+     * {@code additionalProperties=false} 的冻结对象，新增字段必须升 spec + 同步 PRD。
+     * 实验记录需要"这组到底用了什么参数"时，读这个旁挂文件即可；参数对 configHash 的影响
+     * 由控制器的 components 签名负责（见 {@code SimHttpServer.controller.componentSignature}）。
+     */
+    private void writeAgentOptions() {
+        if (agentOptions == null || agentOptions.isEmpty()) {
+            return;
+        }
+        try {
+            java.nio.file.Files.createDirectories(runDir);
+            com.fasterxml.jackson.databind.ObjectMapper mapper =
+                    new com.fasterxml.jackson.databind.ObjectMapper();
+            mapper.enable(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT);
+            mapper.writeValue(runDir.resolve("agent-options.json").toFile(), agentOptions);
+        } catch (Exception e) {
+            // 旁挂文件写失败不影响仿真；日志里留痕即可
+            System.err.println("agent-options.json write failed: " + e.getMessage());
+        }
     }
 
     private RunManifest buildManifest(ScenarioConfig cfg, String id) {

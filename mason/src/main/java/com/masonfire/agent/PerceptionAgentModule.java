@@ -41,8 +41,14 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
 
     /** 视觉半径（cell）。0.5 m/cell 下 8 cell = 4 m，约一个人在一个房间里的有效视野。 */
     private int radiusCells = 8;
-    /** 视线被烟遮蔽的浓度阈值（0..1）。 */
-    private double smokeBlock = 0.15;
+    /**
+     * 视线被烟挡住的浓度阈值，单位与 {@code smoke.field()} 一致（ppm 量级）。
+     *
+     * <p>默认 500 = 场景里的 {@code behavior.smokeAvoidThreshold}：烟浓到"人开始横移避让"
+     * 的程度，也就看不见门了。低于这个浓度的烟**不该挡视线**——它只是慢性吸入，
+     * 而这正是"看不见的危险"能造成伤害的前提（第一版把它写成 0.15，等于任何有烟处都挡视线）。
+     */
+    private double smokeBlock = 500.0;
     /** 是否算墙/烟遮挡。关掉只留半径门控，作消融对照（-Dmason.perception.occlusion=false）。 */
     private boolean occlusion = true;
 
@@ -83,7 +89,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
         super.init(cfg, ctx);
         this.radiusCells = clamp(intProp(ctx, "mason.perception.radiusCells", 8), 1, 256);
-        this.smokeBlock = clamp(doubleProp(ctx, "mason.perception.smokeBlock", 0.15), 0.0, 1.0);
+        this.smokeBlock = clamp(doubleProp(ctx, "mason.perception.smokeBlock", 500.0), 0.0, 1.0e6);
         this.occlusion = boolProp(ctx, "mason.perception.occlusion", true);
         this.smokeAware = boolProp(ctx, "mason.perception.smokeAware", true);
         this.smokeMemoryDecay = clamp(

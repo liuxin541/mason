@@ -377,10 +377,22 @@ public final class SimHttpServer {
 
         /** components: 选择签名（环境构件与其它三类并列），供 configHash 与 /components 复用。 */
         String componentSignature() {
-            return "components:agents=" + (selAgents == null ? "-" : selAgents)
+            String sig = "components:agents=" + (selAgents == null ? "-" : selAgents)
                     + ";fire=" + (selFire == null ? "-" : selFire)
                     + ";smoke=" + (selSmoke == null ? "-" : selSmoke)
                     + ";env=" + (selEnv == null ? "-" : selEnv);
+            // 选项也必须进签名：否则"同一切法、不同半径/烟感知"的两组会撞进同一个 run 目录，
+            // 复核时根本分不清哪份输出属于哪组参数
+            if (!pendingAgentOptions.isEmpty()) {
+                java.util.TreeMap<String, String> sorted =
+                        new java.util.TreeMap<String, String>(pendingAgentOptions);
+                StringBuilder sb = new StringBuilder(sig).append(";opts=");
+                for (java.util.Map.Entry<String, String> e : sorted.entrySet()) {
+                    sb.append(e.getKey()).append('=').append(e.getValue()).append(',');
+                }
+                sig = sb.toString();
+            }
+            return sig;
         }
 
         /** 当前生效的环境构件 id（未显式选择时按输入自动判定）。 */
@@ -2034,8 +2046,8 @@ public final class SimHttpServer {
                     "烟也按局部感知（关掉=整场烟可见，作全知对照）");
             addAgentOpt(agentOpts, "perception", "mason.perception.radiusCells", "int", "8",
                     "视觉半径（cell，0.5 m/cell）");
-            addAgentOpt(agentOpts, "perception", "mason.perception.smokeBlock", "double", "0.15",
-                    "浓烟挡住视线的浓度阈值（0=烟不挡视线）");
+            addAgentOpt(agentOpts, "perception", "mason.perception.smokeBlock", "double", "500",
+                    "浓烟挡住视线的浓度阈值（ppm，0=烟不挡视线）");
             addAgentOpt(agentOpts, "perception", "mason.perception.occlusion", "boolean", "true",
                     "墙/烟是否遮挡视线（关掉只留半径门控）");
             ObjectNode activeOpts = root.putObject("agentOptionsActive");
@@ -2172,10 +2184,11 @@ public final class SimHttpServer {
             }
             try {
                 ScenarioConfig fresh = new ConfigLoader().load(controller.configPath);
-                controller.applyComponentSelection(fresh);
-                // 选项先就位：loadConfig 里的 SimContext 构造会立即用它 init 模块
+                // 选项必须在 applyComponentSelection 之前就位：componentSignature 要把它算进
+                // configHash，否则同一切法不同参数会落到同一个 run 目录
                 controller.pendingAgentOptions.clear();
                 controller.pendingAgentOptions.putAll(opts);
+                controller.applyComponentSelection(fresh);
                 controller.loadConfig(fresh, outRoot);
                 controller.startAuto();
                 resp.put("ok", true);
@@ -2343,3 +2356,4 @@ public final class SimHttpServer {
         }
     }
 }
+
