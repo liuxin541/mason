@@ -113,6 +113,35 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return VERSION;
     }
 
+    /**
+     * 面板可调参数清单（单源真源）：{@code /components} 直接序列化本表，前端据此渲染控件。
+     *
+     * <p>范围与 {@code init} 里的 {@code clamp()} 保持一致，但校验更严格——越界直接拒绝
+     * （CFG-009），不静默截断，避免"看着改了其实是另一个值"。
+     */
+    @Override
+    public java.util.List<AgentOptionSpec> optionSpecs() {
+        return java.util.Arrays.asList(
+                AgentOptionSpec.ofBool("mason.perception.smokeAware", "true",
+                        "烟按局部感知",
+                        "关掉=整场烟真值可见，作全知对照（消融实验用）"),
+                AgentOptionSpec.ofInt("mason.perception.radiusCells", "8", "1", "256", "cell",
+                        "视觉半径",
+                        "0.5 m/cell；8 cell = 4 m。同时门控「看得见哪个出口」与「看得见多远的烟」"),
+                AgentOptionSpec.ofDouble("mason.perception.smokeBlock", "500", "0", "1000000", "ppm",
+                        "浓烟遮挡阈值",
+                        "高于此浓度的烟挡住视线；0 = 烟不挡视线。应与 behavior.smokeAvoidThreshold 同量级"),
+                AgentOptionSpec.ofBool("mason.perception.occlusion", "true",
+                        "墙体/烟遮挡",
+                        "关掉只留半径门控，作消融对照"),
+                AgentOptionSpec.ofBool("mason.perception.perAgentSmoke", "false",
+                        "个体认知烟场",
+                        "每人一张认知烟场 + 一张流场（需烟按局部感知）。开启后「非全知」才真正影响路径；代价是内存与重算时间随人数线性增长"),
+                AgentOptionSpec.ofDouble("mason.perception.smokeMemoryDecay", "0.002", "0", "1", "/step",
+                        "烟记忆衰减",
+                        "每步对未重新观测到的记忆做指数衰减，避免「烟已散、记忆还在挡路」"));
+    }
+
     @Override
     public void init(AgentModuleConfig cfg, SimContext ctx) throws ConfigException, SimException {
         super.init(cfg, ctx);

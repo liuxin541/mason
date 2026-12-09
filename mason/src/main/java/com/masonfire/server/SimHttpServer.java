@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.masonfire.agent.AgentModuleRegistry;
+import com.masonfire.agent.AgentOptionSpec;
 import com.masonfire.agent.AgentOutput;
 import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.bim.Solid3D;
@@ -2039,17 +2040,13 @@ public final class SimHttpServer {
                 n.put("effectType", t.effectType());
                 n.put("unit", t.expectedUnit() == null ? "" : t.expectedUnit());
             }
-            // 智能体模块的可勾选参数：前端据此渲染勾选框，不再硬编码。
-            // 只列"能在面板上安全暴露"的开关，其余仍走 -D。
+            // 智能体模块的可勾选参数：由模块 optionSpecs() 自述，前端据此动态渲染，不再硬编码。
             ArrayNode agentOpts = options.putArray("agentOptions");
-            addAgentOpt(agentOpts, "perception", "mason.perception.smokeAware", "boolean", "true",
-                    "烟也按局部感知（关掉=整场烟可见，作全知对照）");
-            addAgentOpt(agentOpts, "perception", "mason.perception.radiusCells", "int", "8",
-                    "视觉半径（cell，0.5 m/cell）");
-            addAgentOpt(agentOpts, "perception", "mason.perception.smokeBlock", "double", "500",
-                    "浓烟挡住视线的浓度阈值（ppm，0=烟不挡视线）");
-            addAgentOpt(agentOpts, "perception", "mason.perception.occlusion", "boolean", "true",
-                    "墙/烟是否遮挡视线（关掉只留半径门控）");
+            for (String mid : AgentModuleRegistry.ids()) {
+                for (AgentOptionSpec s : AgentModuleRegistry.optionSpecsOf(mid)) {
+                    addAgentOpt(agentOpts, mid, s);
+                }
+            }
             ObjectNode activeOpts = root.putObject("agentOptionsActive");
             for (java.util.Map.Entry<String, String> en : controller.pendingAgentOptions.entrySet()) {
                 activeOpts.put(en.getKey(), en.getValue());
@@ -2068,14 +2065,17 @@ public final class SimHttpServer {
             n.put("description", note);
         }
 
-        private void addAgentOpt(ArrayNode arr, String module, String key, String type,
-                                 String dflt, String label) {
+        private void addAgentOpt(ArrayNode arr, String module, AgentOptionSpec s) {
             ObjectNode n = arr.addObject();
             n.put("module", module);
-            n.put("key", key);
-            n.put("type", type);
-            n.put("default", dflt);
-            n.put("label", label);
+            n.put("key", s.key());
+            n.put("type", s.type());
+            n.put("default", s.dflt());
+            n.put("label", s.label());
+            n.put("min", s.min());
+            n.put("max", s.max());
+            n.put("unit", s.unit());
+            n.put("help", s.help());
         }
     }
 
@@ -2132,6 +2132,40 @@ public final class SimHttpServer {
                 resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
                 sendJson(ex, resp);
                 return;
+            }
+            // 面板参数校验：按目标模块 optionSpecs() 的类型与范围判定，越界直接拒绝（CFG-009）。
+            // 未声明的键不阻断（-D 仍可用），但会在响应里回报，避免"看着改了其实没生效"。
+            if (!opts.isEmpty()) {
+                String targetModule = agents != null ? agents
+                        : (controller.ctx != null && controller.ctx.agentModule != null
+                        ? controller.ctx.agentModule.id() : AgentModuleRegistry.DEFAULT_ID);
+                java.util.Map<String, AgentOptionSpec> idx = AgentModuleRegistry.optionSpecIndex(targetModule);
+                java.util.List<String> ignored = new java.util.ArrayList<String>();
+                // 未声明的键直接丢弃，不写进 pendingAgentOptions：否则它会进 configHash 签名，
+                // 产生"参数没生效但 run 目录变了"的脏记录。
+                java.util.Iterator<java.util.Map.Entry<String, String>> oit = opts.entrySet().iterator();
+                while (oit.hasNext()) {
+                    java.util.Map.Entry<String, String> en = oit.next();
+                    AgentOptionSpec spec = idx.get(en.getKey());
+                    if (spec == null) {
+                        ignored.add(en.getKey());
+                        oit.remove();
+                        continue;
+                    }
+                    try {
+                        spec.check(en.getValue());
+                    } catch (ConfigException ce) {
+                        resp.put("ok", false).put("code", ce.code()).put("error", ce.render());
+                        sendJson(ex, resp);
+                        return;
+                    }
+                }
+                if (!ignored.isEmpty()) {
+                    ArrayNode ig = resp.putArray("ignoredOptions");
+                    for (String k : ignored) {
+                        ig.add(k);
+                    }
+                }
             }
             if (agents != null && AgentModuleRegistry.versionOf(agents) == null) {
                 resp.put("ok", false).put("code", "MOD-001").put("error", "agent module not found: " + agents);

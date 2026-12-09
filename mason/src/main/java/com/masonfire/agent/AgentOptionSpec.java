@@ -1,0 +1,159 @@
+package com.masonfire.agent;
+
+import com.masonfire.config.ConfigException;
+
+/**
+ * 智能体模块的可调参数描述（单源真源）。
+ *
+ * <p>模块通过 {@link AgentModule#optionSpecs()} 自述自己接受哪些 {@code mason.*} 参数、
+ * 类型、默认值、取值范围与单位。{@code /components} 直接把它序列化成面板表单描述，
+ * 前端据此动态渲染控件，不再在 HTML 里硬编码参数清单——新增参数只需改模块一侧。
+ *
+ * <p>{@code type} 取值：{@code boolean} / {@code int} / {@code double}。
+ * {@code min} / {@code max} 对布尔型为空串；{@code unit} 为展示用单位（如 {@code ppm}、
+ * {@code cell}），无非空约束。
+ *
+ * <p>校验口径与模块 {@code init} 里的 {@code clamp()} 一致但更严格：越界直接拒绝，
+ * 不在面板侧静默截断，避免"看着改了其实是另一个值"。
+ *
+ * <p>不可变值对象（项目基线是 Java 8，不使用 record）。
+ */
+public final class AgentOptionSpec {
+
+    public static final String BOOLEAN = "boolean";
+    public static final String INT = "int";
+    public static final String DOUBLE = "double";
+
+    /** 参数越界的稳定错误码（面板侧可据 code 高亮对应行）。 */
+    public static final String CODE_BAD_OPTION = "CFG-009";
+
+    private final String key;
+    private final String type;
+    private final String dflt;
+    private final String label;
+    private final String min;
+    private final String max;
+    private final String unit;
+    private final String help;
+
+    public AgentOptionSpec(String key, String type, String dflt, String label,
+                           String min, String max, String unit, String help) {
+        this.key = key;
+        this.type = type;
+        this.dflt = dflt;
+        this.label = label;
+        this.min = min == null ? "" : min;
+        this.max = max == null ? "" : max;
+        this.unit = unit == null ? "" : unit;
+        this.help = help == null ? "" : help;
+    }
+
+    public static AgentOptionSpec ofBool(String key, String dflt, String label, String help) {
+        return new AgentOptionSpec(key, BOOLEAN, dflt, label, "", "", "", help);
+    }
+
+    public static AgentOptionSpec ofInt(String key, String dflt, String min, String max,
+                                        String unit, String label, String help) {
+        return new AgentOptionSpec(key, INT, dflt, label, min, max, unit, help);
+    }
+
+    public static AgentOptionSpec ofDouble(String key, String dflt, String min, String max,
+                                           String unit, String label, String help) {
+        return new AgentOptionSpec(key, DOUBLE, dflt, label, min, max, unit, help);
+    }
+
+    public String key() {
+        return key;
+    }
+
+    public String type() {
+        return type;
+    }
+
+    public String dflt() {
+        return dflt;
+    }
+
+    public String label() {
+        return label;
+    }
+
+    public String min() {
+        return min;
+    }
+
+    public String max() {
+        return max;
+    }
+
+    public String unit() {
+        return unit;
+    }
+
+    public String help() {
+        return help;
+    }
+
+    /**
+     * 校验一次取值；不合法抛 {@link ConfigException}（{@link #CODE_BAD_OPTION}）。
+     *
+     * <p>布尔型接受 {@code true/false}（忽略大小写）与 {@code 1/0}；数值型按 {@code min}/
+     * {@code max} 闭区间判定，越界报出具体边界，便于面板显示"应在 [a, b]"。
+     */
+    public void check(String raw) throws ConfigException {
+        if (raw == null) {
+            throw new ConfigException(CODE_BAD_OPTION, key, key + " 不能为空");
+        }
+        String v = raw.trim();
+        if (BOOLEAN.equals(type)) {
+            String low = v.toLowerCase(java.util.Locale.ROOT);
+            if (!"true".equals(low) && !"false".equals(low) && !"1".equals(low) && !"0".equals(low)) {
+                throw new ConfigException(CODE_BAD_OPTION, key,
+                        key + " 应为布尔值（true/false），收到 " + v);
+            }
+            return;
+        }
+        double d;
+        try {
+            d = Double.parseDouble(v);
+        } catch (NumberFormatException e) {
+            throw new ConfigException(CODE_BAD_OPTION, key, key + " 应为数值，收到 " + v);
+        }
+        if (INT.equals(type) && d != Math.rint(d)) {
+            throw new ConfigException(CODE_BAD_OPTION, key, key + " 应为整数，收到 " + v);
+        }
+        double lo = parseBound(min, Double.NEGATIVE_INFINITY);
+        double hi = parseBound(max, Double.POSITIVE_INFINITY);
+        if (d < lo || d > hi) {
+            throw new ConfigException(CODE_BAD_OPTION, key,
+                    key + " 超出范围 [" + fmt(lo) + ", " + fmt(hi) + "]，收到 " + v);
+        }
+    }
+
+    /** 默认值的安全解析；默认值写错时回退到 {@code fallback}，不让面板启动失败。 */
+    public double defaultNumber(double fallback) {
+        try {
+            return Double.parseDouble(dflt);
+        } catch (RuntimeException e) {
+            return fallback;
+        }
+    }
+
+    private static double parseBound(String s, double dflt) {
+        if (s == null || s.trim().isEmpty()) {
+            return dflt;
+        }
+        try {
+            return Double.parseDouble(s.trim());
+        } catch (NumberFormatException e) {
+            return dflt;
+        }
+    }
+
+    private static String fmt(double d) {
+        if (d == Double.NEGATIVE_INFINITY || d == Double.POSITIVE_INFINITY) {
+            return d > 0 ? "+Inf" : "-Inf";
+        }
+        return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d);
+    }
+}

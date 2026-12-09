@@ -984,6 +984,66 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-34e: /components 的 agentOptions 由模块自述，带类型/范围/单位/说明")
+    void componentsExposeSelfDescribedAgentOptions() throws Exception {
+        JsonNode opts = json("/components").path("options").path("agentOptions");
+        int perceptionCount = 0;
+        boolean hasPerAgent = false;
+        for (JsonNode o : opts) {
+            if (!"perception".equals(o.path("module").asText())) {
+                continue;
+            }
+            perceptionCount++;
+            assertTrue(o.has("type") && o.has("default") && o.has("label"),
+                    "面板渲染所需字段缺失：" + o);
+            assertTrue(o.has("min") && o.has("max") && o.has("unit") && o.has("help"),
+                    "范围/单位/说明必须一并给出（前端据此渲染区间与悬浮提示）：" + o);
+            if ("mason.perception.perAgentSmoke".equals(o.path("key").asText())) {
+                hasPerAgent = true;
+                assertEquals("boolean", o.path("type").asText());
+                assertEquals("false", o.path("default").asText(), "默认关，保证既有数值不变");
+            }
+        }
+        assertEquals(6, perceptionCount, "六项参数全部来自 PerceptionAgentModule.optionSpecs()");
+        assertTrue(hasPerAgent, "个体认知开关必须出现在面板清单里");
+
+        // 硬编码时代只有四条且无 min/max；自描述后其余模块不声明就一条都不该有
+        for (JsonNode o : opts) {
+            assertFalse("mock".equals(o.path("module").asText()), "mock 不声明参数，不该出现在清单里");
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-34f: /reconfigure 越界参数返回 CFG-009 且不替换正在跑的引擎")
+    void reconfigureRejectsOutOfRangeOption() throws Exception {
+        command("pause");
+        JsonNode before = json("/components").path("current");
+
+        JsonNode bad = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{\"mason.perception.radiusCells\":\"0\"}}");
+        assertFalse(bad.path("ok").asBoolean(), bad.toString());
+        assertEquals("CFG-009", bad.path("code").asText());
+        assertTrue(bad.path("error").asText().contains("radiusCells"), bad.toString());
+
+        JsonNode after = json("/components").path("current");
+        assertEquals(before.path("agents").asText(), after.path("agents").asText(),
+                "校验失败不得切换模块");
+
+        JsonNode badType = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{\"mason.perception.smokeAware\":\"yes\"}}");
+        assertFalse(badType.path("ok").asBoolean());
+        assertEquals("CFG-009", badType.path("code").asText());
+
+        // 未声明的键不阻断，但要在响应里回报，避免"看着改了其实没生效"
+        JsonNode unknown = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"opts\":{\"mason.perception.noSuchKey\":\"1\"}}");
+        assertTrue(unknown.path("ok").asBoolean(), unknown.toString());
+        assertEquals("mason.perception.noSuchKey",
+                unknown.path("ignoredOptions").get(0).asText());
+        command("pause");
+    }
+
+    @Test
     @DisplayName("AC-M1-31: 面板勾选切到 perception 并带参数 → 模块真的按勾选值初始化")
     void reconfigureAppliesAgentOptions() throws Exception {
         command("pause");

@@ -1,0 +1,114 @@
+package com.masonfire.agent;
+
+import com.masonfire.config.ConfigException;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 面板参数自描述（AC-M1-34）：模块声明 → /components 渲染 → /reconfigure 校验，单源真源。
+ */
+class AgentOptionSpecTest {
+
+    @Test
+    @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
+    void perceptionDeclaresAllKeysItReads() {
+        List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
+        assertEquals(6, specs.size(), "perception 的六项可调参数都应自述");
+        java.util.Set<String> keys = new java.util.HashSet<String>();
+        for (AgentOptionSpec s : specs) {
+            assertTrue(s.key().startsWith("mason.perception."), "键名越界：" + s.key());
+            assertTrue(keys.add(s.key()), "重复声明：" + s.key());
+            assertNotNull(s.type());
+            assertNotNull(s.dflt());
+            assertNotNull(s.label());
+            assertFalse(s.label().isEmpty(), "面板没有标签就渲染不出控件：" + s.key());
+        }
+        // init 里 cls 读取的六个属性，一个都不能漏
+        assertTrue(keys.contains("mason.perception.smokeAware"));
+        assertTrue(keys.contains("mason.perception.radiusCells"));
+        assertTrue(keys.contains("mason.perception.smokeBlock"));
+        assertTrue(keys.contains("mason.perception.occlusion"));
+        assertTrue(keys.contains("mason.perception.perAgentSmoke"), "个体认知开关必须能在面板上勾");
+        assertTrue(keys.contains("mason.perception.smokeMemoryDecay"));
+    }
+
+    @Test
+    @DisplayName("AC-M1-34b: 布尔型不带范围，数值型必须给闭区间")
+    void numericSpecsCarryRange() {
+        for (AgentOptionSpec s : new PerceptionAgentModule().optionSpecs()) {
+            if (AgentOptionSpec.BOOLEAN.equals(s.type())) {
+                assertTrue(s.min().isEmpty() && s.max().isEmpty(), "布尔型不该有范围：" + s.key());
+            } else {
+                assertFalse(s.min().isEmpty(), "数值型缺下界：" + s.key());
+                assertFalse(s.max().isEmpty(), "数值型缺上界：" + s.key());
+                assertTrue(Double.parseDouble(s.min()) < Double.parseDouble(s.max()), "区间反了：" + s.key());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("AC-M1-34c: 越界/类型错直接拒绝，不静默截断")
+    void checkRejectsOutOfRange() {
+        AgentOptionSpec radius = findByKey("mason.perception.radiusCells");
+        assertEquals(AgentOptionSpec.INT, radius.type());
+        assertDoesNotThrowConfig(radius, "8");
+        assertDoesNotThrowConfig(radius, "1");
+        assertDoesNotThrowConfig(radius, "256");
+        assertRejects(radius, "0", "低于下界");
+        assertRejects(radius, "257", "高于上界");
+        assertRejects(radius, "8.5", "整数参数不接受小数");
+        assertRejects(radius, "abc", "非数值");
+
+        AgentOptionSpec block = findByKey("mason.perception.smokeBlock");
+        assertEquals(AgentOptionSpec.DOUBLE, block.type());
+        assertDoesNotThrowConfig(block, "500");
+        assertDoesNotThrowConfig(block, "0");
+        assertRejects(block, "1000001", "超过 1e6");
+
+        AgentOptionSpec perAgent = findByKey("mason.perception.perAgentSmoke");
+        assertDoesNotThrowConfig(perAgent, "true");
+        assertDoesNotThrowConfig(perAgent, "0");
+        assertRejects(perAgent, "yes", "布尔只认 true/false/1/0");
+    }
+
+    @Test
+    @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
+    void registryIndexesSpecsPerModule() {
+        Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
+        assertEquals(6, perception.size());
+        assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
+        assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
+        assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
+    }
+
+    private static AgentOptionSpec findByKey(String key) {
+        for (AgentOptionSpec s : new PerceptionAgentModule().optionSpecs()) {
+            if (s.key().equals(key)) {
+                return s;
+            }
+        }
+        throw new AssertionError("未声明的参数：" + key);
+    }
+
+    private static void assertDoesNotThrowConfig(AgentOptionSpec s, String v) {
+        try {
+            s.check(v);
+        } catch (ConfigException e) {
+            throw new AssertionError(s.key() + "=" + v + " 不该被拒：" + e.getMessage());
+        }
+    }
+
+    private static void assertRejects(AgentOptionSpec s, String v, String why) {
+        ConfigException e = assertThrows(ConfigException.class, () -> s.check(v), why);
+        assertEquals(AgentOptionSpec.CODE_BAD_OPTION, e.code());
+    }
+}

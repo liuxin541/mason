@@ -97,4 +97,17 @@ public interface AgentModule {
     default int knowledgeLevel(String agentId) {
         return -1;
     }
+
+    /**
+     * 模块自述的可调参数清单（单源真源），供 {@code /components} 动态渲染面板表单。
+     *
+     * <p>默认空表：不声明即"无面板可调项"，行为与之前一致。声明后，服务端会据此
+     * 校验 {@code /reconfigure} 传入的 {@code opts}，越界直接拒绝（CFG-009），
+     * 不再静默截断。
+     *
+     * <p>键名必须落在 {@code mason.*} 命名空间内，与 {@code -D} 属性同名。
+     */
+    default java.util.List<AgentOptionSpec> optionSpecs() {
+        return java.util.Collections.emptyList();
+    }
 }

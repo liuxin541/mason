@@ -5449,8 +5449,9 @@
         if (applyBtn) applyBtn.disabled = false;
     }
 
-    // 智能体模块的可勾选参数（/components 的 options.agentOptions）。
-    // 勾选不立即生效：点「应用构件」时随 /reconfigure 一起下发，触发一次重建。
+    // 智能体模块的可调参数（/components 的 options.agentOptions，由模块 optionSpecs 自述）。
+    // 控件按 type 生成、范围按 min/max 约束、单位取 unit、说明挂 title，前端不再硬编码任何参数名。
+    // 改动不立即生效：点「应用构件」时随 /reconfigure 一起下发，触发一次重建。
     function engRenderAgentOptions(list, moduleId, active) {
         const items = list.filter(function (o) { return o.module === moduleId; });
         if (!items.length) return '';
@@ -5460,20 +5461,36 @@
             + '<span style="color:#94a3b8;font-size:11px;"> · 勾选后点「应用构件」重建生效</span></div>';
         items.forEach(function (o) {
             const curVal = (active && active[o.key] != null) ? String(active[o.key]) : String(o.default);
+            const tip = o.help ? ' title="' + engEsc(o.help) + '"' : '';
+            const hasRange = (o.min != null && o.min !== '') || (o.max != null && o.max !== '');
+            const rangeTxt = hasRange
+                ? ' <span style="color:#94a3b8;font-size:11px;">['
+                  + engEsc(o.min === '' || o.min == null ? '−∞' : o.min) + ', '
+                  + engEsc(o.max === '' || o.max == null ? '+∞' : o.max) + ']</span>'
+                : '';
+            const unitTxt = o.unit
+                ? ' <span style="color:#94a3b8;font-size:11px;">' + engEsc(o.unit) + '</span>'
+                : '';
             if (o.type === 'boolean') {
-                const on = curVal !== 'false';
-                h += '<label style="display:flex;align-items:center;gap:6px;margin:2px 0;color:#374151;">'
+                const on = String(curVal).toLowerCase() !== 'false' && String(curVal) !== '0';
+                h += '<label style="display:flex;align-items:flex-start;gap:6px;margin:3px 0;color:#374151;"'
+                    + tip + '>'
                     + '<input type="checkbox" data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="boolean"'
-                    + (on ? ' checked' : '') + ' style="accent-color:#0d9488;">'
-                    + engEsc(o.label) + '</label>';
+                    + ' aria-label="' + engEsc(o.label) + '"'
+                    + (on ? ' checked' : '') + ' style="accent-color:#0d9488;margin-top:3px;">'
+                    + '<span>' + engEsc(o.label) + '</span></label>';
             } else {
-                h += '<label style="display:flex;align-items:center;gap:6px;margin:2px 0;color:#374151;">'
-                    + engEsc(o.label)
-                    + '<input type="' + (o.type === 'int' ? 'number' : 'text') + '" step="any"'
+                h += '<label style="display:flex;align-items:center;gap:6px;margin:3px 0;color:#374151;"'
+                    + tip + '>'
+                    + '<span>' + engEsc(o.label) + '</span>'
+                    + '<input type="number" step="' + (o.type === 'int' ? '1' : 'any') + '"'
+                    + (o.min != null && o.min !== '' ? ' min="' + engEsc(o.min) + '"' : '')
+                    + (o.max != null && o.max !== '' ? ' max="' + engEsc(o.max) + '"' : '')
                     + ' data-agentopt="' + engEsc(o.key) + '" data-agentopt-type="' + engEsc(o.type) + '"'
+                    + ' aria-label="' + engEsc(o.label) + '"'
                     + ' value="' + engEsc(curVal) + '"'
-                    + ' style="width:74px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;">'
-                    + '</label>';
+                    + ' style="width:78px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;">'
+                    + unitTxt + rangeTxt + '</label>';
             }
         });
         return h + '</div>';
@@ -5489,25 +5506,41 @@
             (engCompState.agentOptionsActive || {}));
     }
 
-    /** 收集面板上的模型选项；只发改过默认值的（避免每次重建都带一堆默认值）。 */
+    /**
+     * 收集面板上的模型选项：只发改过默认值的；同时按 spec 做本地校验，
+     * 非法值在发请求前就拦下（错误文案带标签与范围），不把无效请求打到后端。
+     */
     function engCollectAgentOptions() {
-        const defs = {};
+        const specs = {};
         const list = (engCompState && engCompState.options && engCompState.options.agentOptions) || [];
-        list.forEach(function (o) { defs[o.key] = String(o.default); });
+        list.forEach(function (o) { specs[o.key] = o; });
         const out = {};
+        const errors = [];
         document.querySelectorAll('[data-agentopt]').forEach(function (el) {
             const key = el.getAttribute('data-agentopt');
             const type = el.getAttribute('data-agentopt-type');
+            const spec = specs[key] || {};
             let v;
             if (type === 'boolean') {
                 v = el.checked ? 'true' : 'false';
             } else {
                 v = (el.value || '').trim();
                 if (v === '') return;
+                const d = Number(v);
+                const label = spec.label || key;
+                if (!isFinite(d)) { errors.push(label + ' 需为数值'); return; }
+                if (type === 'int' && !Number.isInteger(d)) { errors.push(label + ' 需为整数'); return; }
+                const lo = (spec.min != null && spec.min !== '') ? Number(spec.min) : -Infinity;
+                const hi = (spec.max != null && spec.max !== '') ? Number(spec.max) : Infinity;
+                if (d < lo || d > hi) {
+                    errors.push(label + ' 应在 [' + (isFinite(lo) ? lo : '−∞') + ', '
+                        + (isFinite(hi) ? hi : '+∞') + ']，当前 ' + v);
+                    return;
+                }
             }
-            if (defs[key] == null || String(v) !== defs[key]) out[key] = v;
+            if (spec.default == null || String(v) !== String(spec.default)) out[key] = v;
         });
-        return out;
+        return { opts: out, errors: errors };
     }
 
     async function engLoadComponents(engine) {
@@ -5559,7 +5592,13 @@
         if (val('engCompFire')) payload.fire = val('engCompFire');
         if (val('engCompSmoke')) payload.smoke = val('engCompSmoke');
         if (val('engCompEnv')) payload.env = val('engCompEnv');
-        const agentOpts = engCollectAgentOptions();
+        const collected = engCollectAgentOptions();
+        if (collected.errors.length) {
+            msg.style.color = '#dc2626';
+            msg.textContent = '参数不合格：' + collected.errors.join('；');
+            return;
+        }
+        const agentOpts = collected.opts;
         if (Object.keys(agentOpts).length) payload.opts = agentOpts;
         const rendererId = val('engCompEnvRenderer');
         if (rendererId && rendererId !== ENV_RENDERER) setEnvRenderer(rendererId);
@@ -5588,6 +5627,9 @@
                 return;
             }
             const cur = d.current || {};
+            if (d.ignoredOptions && d.ignoredOptions.length) {
+                addLog('⚠ 未识别的参数（已忽略）：' + d.ignoredOptions.join(', '), 'warn');
+            }
             msg.style.color = '#16a34a';
             msg.textContent = cur.environment && !cur.fire
                 ? '环境已切换 · ' + cur.environment + '（只读视图，仿真状态保留）'
