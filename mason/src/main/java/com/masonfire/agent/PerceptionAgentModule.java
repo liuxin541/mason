@@ -156,6 +156,27 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     /** 水平视野角（度）；0 或 360 = 全向（默认）。 */
     private int fovDeg = 0;
 
+    // ------------------------------------------------------------------
+    // 排队感知（queueAware）
+    //
+    // 前三轮（半径、投放节奏、视野）动的都是"危险信息"，而危险信息只能回答"哪个口更安全"，
+    // 改动量被场景的路径分歧度死死限住。排队是另一类信息：它不回答"安不安全"，
+    // 而回答"值不值得挤"——两个口同时可接受时，它才是唯一能改写路径的东西。
+    // ------------------------------------------------------------------
+
+    /** 是否让"门口排队长度"进入出口选择（默认关，关闭时逐位等于既有行为）。 */
+    private boolean queueAware = false;
+    /** 统计排队时，距出口 cell 多少个 cell 以内的人算在排队。 */
+    private int queueRadiusCells = 16;
+    /** 为了少排队，愿意多付的归一化综合评分（0 = 只接受同样好的口）。 */
+    private double queueMargin = 0.15;
+    /** 每个出口此刻的排队人数（queueAware 打开时每步刷新）。 */
+    private int[] exitQueue;
+    /** 排队偏好被提出的次数（观测：用来区分"没提出"与"提出了但被评分拦下"）。 */
+    private int queuePrefHits;
+    /** 本步各出口排队人数的最大值（观测）。 */
+    private int queueMax;
+
     /** 方向码 → 单位向量分量：0=北，2=东，4=南，6=西，奇数为对角。 */
     private static final double[] FACE_X = {0, 1, 1, 1, 0, -1, -1, -1};
     private static final double[] FACE_Y = {-1, -1, 0, 1, 1, 1, 0, -1};
@@ -180,6 +201,74 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         double l1 = Math.sqrt(hx * hx + hy * hy);
         double cos = (hx * dx + hy * dy) / (l1 * l2);
         return cos >= Math.cos(Math.toRadians(fovDeg * 0.5)) - 1e-9;
+    }
+
+    /**
+     * 排队改选判据（纯函数，便于单测）：当前口排 {@code curQ} 人，
+     * 可见口里有比我少至少 2 人的，就返回它；否则 -1。
+     *
+     * <p>为什么要求"至少少 2 人"而不是"少 1 人"：少 1 人属于统计噪声，
+     * 拿它当理由会让人每步来回换口（实测会退化成原地振荡）。
+     *
+     * @param cur     当前选择的出口（-1 表示还没选，直接不动）
+     * @param curQ    当前口的排队人数
+     * @param queue   各出口排队人数
+     * @param mask    bit i = 1 表示第 i 个出口"我看得见"（看不见就不知道它排多长）
+     */
+    public static int queuePick(int cur, int curQ, int[] queue, int mask) {
+        if (cur < 0 || queue == null || cur >= queue.length || curQ < 2) {
+            return -1;
+        }
+        int best = -1;
+        int bestQ = curQ - 1;   // 必须严格少于这个数，即至少少 2 人
+        for (int e = 0; e < queue.length; e++) {
+            if (e == cur || (mask & (1 << e)) == 0) continue;
+            if (queue[e] < bestQ) {
+                bestQ = queue[e];
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    /** 每步刷新各出口的排队人数：出口 cell 周围 {@code queueRadiusCells} 格内的活动人数。 */
+    private void computeQueues() {
+        if (!queueAware || exitCells == null) {
+            return;
+        }
+        AgentRecords rec = records();
+        Grid2D g = gridView();
+        if (rec == null || g == null) {
+            return;
+        }
+        if (exitQueue == null || exitQueue.length != exitCells.length) {
+            exitQueue = new int[exitCells.length];
+        }
+        java.util.Arrays.fill(exitQueue, 0);
+        int r = clamp(queueRadiusCells, 1, 64);
+        for (int i = 0; i < rec.count; i++) {
+            if (!rec.state(i).isActive()) continue;
+            int cell = rec.cellIndex[i];
+            if (cell < 0) continue;
+            int cx = g.ix(cell);
+            int cy = g.iy(cell);
+            for (int e = 0; e < exitCells.length; e++) {
+                int[] cells = exitCells[e];
+                if (cells == null) continue;
+                for (int k = 0; k < cells.length; k++) {
+                    int d = Math.abs(g.ix(cells[k]) - cx) + Math.abs(g.iy(cells[k]) - cy);
+                    if (d <= r) {
+                        exitQueue[e]++;
+                        break;
+                    }
+                }
+            }
+        }
+        int mx = 0;
+        for (int e = 0; e < exitQueue.length; e++) {
+            if (exitQueue[e] > mx) mx = exitQueue[e];
+        }
+        queueMax = mx;
     }
 
     /** 本步真正生效的视觉半径（cell）：fixed 等于 {@link #radiusCells}。 */
@@ -284,6 +373,12 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 revealStableSteps = clamp(Integer.parseInt(v), 1, 500);
             } else if ("mason.perception.fovDeg".equals(key)) {
                 fovDeg = clamp(Integer.parseInt(v), 0, 360);
+            } else if ("mason.perception.queueAware".equals(key)) {
+                queueAware = "true".equalsIgnoreCase(v) || "1".equals(v);
+            } else if ("mason.perception.queueRadiusCells".equals(key)) {
+                queueRadiusCells = clamp(Integer.parseInt(v), 1, 64);
+            } else if ("mason.perception.queueMargin".equals(key)) {
+                queueMargin = clamp(Double.parseDouble(v), 0.0, 2.0);
             } else {
                 return false;
             }
@@ -327,6 +422,12 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             return String.valueOf(revealStableSteps);
         } else if ("mason.perception.fovDeg".equals(key)) {
             return String.valueOf(fovDeg);
+        } else if ("mason.perception.queueAware".equals(key)) {
+            return String.valueOf(queueAware);
+        } else if ("mason.perception.queueRadiusCells".equals(key)) {
+            return String.valueOf(queueRadiusCells);
+        } else if ("mason.perception.queueMargin".equals(key)) {
+            return trimNum(queueMargin);
         } else if ("mason.perception.smokeAware".equals(key)) {
             return String.valueOf(smokeAware);
         } else if ("mason.perception.perAgentSmoke".equals(key)) {
@@ -395,7 +496,16 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                         "出口选择连续这么多步不变才算「已锁」。实测 split-exit 的锁定发生在 70~140 步，30 步判据能分开「犹豫」与「已定」"),
                 AgentOptionSpec.ofIntHot("mason.perception.fovDeg", "0", "0", "360", "°",
                         "水平视野角",
-                        "0 = 全向（默认，只看半径）。设为 90~180 后，人只看得见朝向前方锥内的烟与出口——半径管「看多远」，它管「看哪一边」")));
+                        "0 = 全向（默认，只看半径）。设为 90~180 后，人只看得见朝向前方锥内的烟与出口——半径管「看多远」，它管「看哪一边」"),
+                AgentOptionSpec.ofBoolHot("mason.perception.queueAware", "false",
+                        "看得见排队",
+                        "打开后，出口附近（queueRadiusCells 内）的人数进入出口选择：当前口明显更挤、另一个看得见的口更空时倾向换过去。默认关，关掉时逐位等于既有行为"),
+                AgentOptionSpec.ofIntHot("mason.perception.queueRadiusCells", "16", "1", "64", "cell",
+                        "排队统计半径",
+                        "距出口 cell 多少格以内的人算在排队。实测应不小于视觉半径：6 m 一个人都数不到，8 m 才开始生效——「看得见队伍」才谈得上躲队伍"),
+                AgentOptionSpec.ofDoubleHot("mason.perception.queueMargin", "0.15", "0", "2", "",
+                        "为不排队愿多走多少",
+                        "换口的评分容忍：空口的路程评分比最优点高出这个值以内才换。0 = 只接受评分一样好的口，值越大越愿意绕远")));
         return out;
     }
 
@@ -424,6 +534,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         this.lastStep = 0;
         this.lockedRatio = 0.0;
         this.fovDeg = clamp(intProp(ctx, "mason.perception.fovDeg", 0), 0, 360);
+        this.queueAware = boolProp(ctx, "mason.perception.queueAware", false);
+        this.queueRadiusCells = clamp(intProp(ctx, "mason.perception.queueRadiusCells", 16), 1, 64);
+        this.queueMargin = clamp(doubleProp(ctx, "mason.perception.queueMargin", 0.15), 0.0, 2.0);
+        this.exitQueue = queueAware ? new int[0] : null;
         if (smokeAware) {
             this.knownSmoke = new double[gridView().size()];
         }
@@ -498,7 +612,38 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     @Override
     public void step(SimContext ctx, double dt) throws SimException {
         perceive(ctx);
+        // 队列用"上一步末"的人数：决策发生在本步内部，不能自己看自己
+        computeQueues();
         super.step(ctx, dt);
+    }
+
+    /**
+     * 排队偏好：当前口挤得厉害、且另一个"看得见"的口明显空，就倾向换过去。
+     *
+     * <p>真正的采纳还要过出口评分的容忍度（{@link #preferenceMargin()}）——排队少但绕远太多，
+     * 评分会把它拦下来，人不会为了不排队去钻烟。
+     */
+    @Override
+    protected int preferredExitFor(int agent, int cell) {
+        if (!queueAware || exitQueue == null || sighted == null
+                || agent < 0 || agent >= sighted.length) {
+            return -1;
+        }
+        int cur = records().chosenExit[agent];
+        if (cur < 0 || cur >= exitQueue.length) {
+            return -1;
+        }
+        int pick = queuePick(cur, exitQueue[cur], exitQueue, sighted[agent]);
+        if (pick >= 0) {
+            queuePrefHits++;
+        }
+        return pick;
+    }
+
+    /** 排队偏好的评分容忍：只有打开 queueAware 才非 0，不影响从众那条路径（它用自己的 herdingMargin）。 */
+    @Override
+    protected double preferenceMargin() {
+        return queueAware ? queueMargin : 0.0;
     }
 
     /**
@@ -888,6 +1033,15 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("perceptionLockedRatio", Math.round(lockedRatio * 1000.0) / 1000.0);
         m.put("perceptionRevealFrozenStep", revealFrozenStep);
         m.put("perceptionFovDeg", fovDeg);
+        m.put("perceptionQueueAware", queueAware);
+        m.put("perceptionQueueMargin", queueMargin);
+        if (exitQueue != null && exitQueue.length > 0) {
+            int total = 0;
+            for (int q : exitQueue) total += q;
+            m.put("perceptionQueueTotal", total);
+            m.put("perceptionQueueMax", queueMax);
+            m.put("perceptionQueuePrefHits", queuePrefHits);
+        }
         return m;
     }
 
@@ -999,5 +1153,9 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return System.getProperty(key);
     }
 }
+
+
+
+
 
 

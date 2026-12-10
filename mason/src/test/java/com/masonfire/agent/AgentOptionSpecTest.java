@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(15, specs.size(), "perception 十三项 + 父类策略零件 + 从众容忍度都应自述");
+        assertEquals(18, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -47,6 +47,9 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.revealLockRatio"));
         assertTrue(keys.contains("mason.perception.revealStableSteps"));
         assertTrue(keys.contains("mason.perception.fovDeg"));
+        assertTrue(keys.contains("mason.perception.queueAware"));
+        assertTrue(keys.contains("mason.perception.queueRadiusCells"));
+        assertTrue(keys.contains("mason.perception.queueMargin"));
         assertTrue(keys.contains("mason.behavior.layers"), "策略零件多选必须能在面板上组合");
     }
 
@@ -113,6 +116,29 @@ class AgentOptionSpecTest {
         // 对角朝向也按真实单位向量算，不是按分量比
         assertTrue(PerceptionAgentModule.inCone(3, 1, 1, 60), "facing=3 是东南，目标同向");
         assertFalse(PerceptionAgentModule.inCone(3, 1, -1, 60), "东北与东南差 90°");
+    }
+
+    @Test
+    @DisplayName("AC-M1-42c: 排队改选只在「明显更空」且「看得见」时发生")
+    void queuePickRule() {
+        AgentOptionSpec qa = findByKey("mason.perception.queueAware");
+        assertEquals(AgentOptionSpec.BOOLEAN, qa.type());
+        assertEquals("false", qa.dflt(), "默认必须关，否则所有既有基线都会动");
+        assertTrue(qa.hot(), "开关是标量，下一步就生效");
+        assertEquals("0.15", findByKey("mason.perception.queueMargin").dflt());
+        assertEquals("16", findByKey("mason.perception.queueRadiusCells").dflt());
+
+        int[] q = {5, 1, 4};
+        int all = 7;   // 三个口都看得见
+        assertEquals(1, PerceptionAgentModule.queuePick(0, 5, q, all), "别处只排 1 人：换过去");
+        assertEquals(-1, PerceptionAgentModule.queuePick(1, 1, q, all), "自己已经最空：不动");
+        assertEquals(-1, PerceptionAgentModule.queuePick(0, 5, q, 1), "看不见 1 号口就不能拿它的排队当理由");
+        assertEquals(-1, PerceptionAgentModule.queuePick(0, 2, q, all), "自己只排 2 人：不值得折腾");
+
+        int[] close = {4, 3};
+        assertEquals(-1, PerceptionAgentModule.queuePick(0, 4, close, 3), "只少 1 人是噪声，不换");
+        assertEquals(-1, PerceptionAgentModule.queuePick(-1, 0, q, all), "还没选口时不动");
+        assertEquals(-1, PerceptionAgentModule.queuePick(0, 5, null, all), "没有队列数据时不动");
     }
 
     @Test
@@ -205,7 +231,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(13, hotKeys.size(), "六项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
+        assertEquals(16, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -213,7 +239,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(15, perception.size());
+        assertEquals(18, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
@@ -241,5 +267,8 @@ class AgentOptionSpecTest {
         assertEquals(AgentOptionSpec.CODE_BAD_OPTION, e.code());
     }
 }
+
+
+
 
 
