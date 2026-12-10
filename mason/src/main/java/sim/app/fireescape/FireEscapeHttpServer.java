@@ -1218,20 +1218,10 @@ public class FireEscapeHttpServer {
     }
 
     private void loadHtmlContent() throws IOException {
-        String customPath = System.getProperty("fireescape.webpage");
-        if (customPath != null && !customPath.isEmpty()) { File f = new File(customPath); if (f.exists()) { htmlContent = readFile(f); return; } }
-        File local = new File("fireescape.html");
-        if (local.exists()) { htmlContent = readFile(local); return; }
-        try (InputStream is = getClass().getResourceAsStream("/fireescape.html")) {
-            if (is != null) { htmlContent = readStream(is); return; }
-        }
-        // 页面已于 88348f0a 收敛到 classpath 单一来源（com/masonfire/server/fireescape.html，
-        // 由 com.masonfire.server.SimHttpServer 使用）。本启动类是历史原型，原先只认 classpath 根，
-        // 于是那次收敛之后它必然抛 FileNotFoundException。这里补一条 fallback，让老入口继续可用。
-        try (InputStream is = getClass().getResourceAsStream("/com/masonfire/server/fireescape.html")) {
-            if (is != null) { htmlContent = readStream(is); return; }
-        }
-        throw new FileNotFoundException("未找到 fireescape.html（可用 -Dfireescape.webpage=<路径> 指定）");
+        // 查找顺序统一交给 com.masonfire.server.WebAssets（与主入口 SimHttpServer 同一套）：
+        // -Dfireescape.webpage → classpath /com/masonfire/server/ → classpath 根 → 工作目录副本。
+        // 本类原先自己维护一份顺序、且只认 classpath 根，页面在 88348f0a 收敛后必然找不到。
+        htmlContent = com.masonfire.server.WebAssets.loadText("fireescape.html");
     }
     private String readFile(File f) throws IOException { try (FileInputStream fis = new FileInputStream(f)) { return readStream(fis); } }
     private String readStream(InputStream is) throws IOException {

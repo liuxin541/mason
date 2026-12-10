@@ -1201,34 +1201,16 @@ public final class SimHttpServer {
     /**
      * 复用原 fireescape.html：**classpath 资源是唯一生效来源**。
      *
-     * <p>顺序：{@code -Dfireescape.webpage} → classpath → 工作目录同名文件（兜底，仅当 classpath 缺失）。
+     * <p>查找顺序统一由 {@link WebAssets} 负责：{@code -Dfireescape.webpage} → classpath 规范目录
+     * （{@code /com/masonfire/server/}）→ classpath 根 → 工作目录同名文件（兜底，仅当 classpath 缺失）。
      * 早期实现把工作目录副本排在 classpath 之前，导致「改了 resources 里的页面但浏览器毫无变化」——
      * 因为仓库里同时存在多份同名副本。现行顺序配合启动日志（打印实际来源）消除该隐患。
+     *
+     * <p>顺序同时被历史原型 {@code sim.app.fireescape.FireEscapeHttpServer} 复用，
+     * 避免两处各自维护一套查找逻辑（那是 88348f0a 之后原型起不来的直接原因）。
      */
     private static byte[] loadHtml() throws IOException {
-        String custom = System.getProperty("fireescape.webpage");
-        if (custom != null && !custom.isEmpty()) {
-            File f = new File(custom);
-            if (f.exists()) {
-                System.out.println("[web] fireescape.html 来源: -Dfireescape.webpage = " + f.getAbsolutePath());
-                return Files.readAllBytes(f.toPath());
-            }
-            System.out.println("[web] 警告: -Dfireescape.webpage 指向的文件不存在，回退 classpath: " + custom);
-        }
-        try (InputStream is = SimHttpServer.class.getResourceAsStream(
-                "/com/masonfire/server/fireescape.html")) {
-            if (is != null) {
-                System.out.println("[web] fireescape.html 来源: classpath /com/masonfire/server/fireescape.html");
-                return readAll(is);
-            }
-        }
-        File local = new File("fireescape.html");
-        if (local.exists()) {
-            System.out.println("[web] 警告: classpath 缺失，回退工作目录副本 " + local.getAbsolutePath()
-                    + "（内容可能已过期）");
-            return Files.readAllBytes(local.toPath());
-        }
-        throw new FileNotFoundException("未找到 fireescape.html（classpath / 文件 / -Dfireescape.webpage）");
+        return WebAssets.load("fireescape.html");
     }
 
     final class StateHandler implements HttpHandler {

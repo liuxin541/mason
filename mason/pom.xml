@@ -66,8 +66,15 @@
 
 	<build>
 		<resources>
+			<!-- MASON 的历史布局把资源（*.html / *.params / *.png …）与源码混放在 src/main/java 下，
+			     所以这个目录必须继续作为 resource。但必须排除 *.java：否则源码会被原样复制进
+			     target/classes，一旦增量编译判断"无需重编"，目录里看着"有东西"、实际一个 .class 都没有，
+			     排查时极易误判（曾出现 ClassNotFoundException 而 classes 目录看似完整）。 -->
 			<resource>
 				<directory>src/main/java</directory>
+				<excludes>
+					<exclude>**/*.java</exclude>
+				</excludes>
 			</resource>
 			<resource>
 				<directory>src/main/resources</directory>
