@@ -33,6 +33,35 @@ public final class MovementResolver {
     /** 出口通行模型；null = V1.0 行为（出口 cell 按容量占用，终态后永久占用）。 */
     private ExitFlowModel exitFlow;
 
+    /**
+     * 就地避险的最长等待步数（0 = 关闭，逐位等于既有行为）。
+     *
+     * <p>语义：当前进方向被烟挡住时，不是硬闯也不是绕行，而是「就地等一下」。
+     * 这是疏散里唯一一个「不动」的动作——前 47 节全部在决定「往哪走」，这一节决定「走不走」。
+     */
+    private int holdSteps;
+    /** 每个 agent 已经就地等了多少步（不借用 {@code waitingStreak}，否则会污染 stuck 统计与重算触发）。 */
+    private int[] holdStreak;
+    /** 本步有多少人选择就地等待（观测）。 */
+    private int holdWaits;
+    /** 累计等待的「人·步」（观测，比人数更能说明代价）。 */
+    private long holdAgentSteps;
+
+    /** 运行中热改就地避险步数（{@code mason.behavior.holdSteps}）。 */
+    public void setHoldSteps(int steps) {
+        this.holdSteps = steps < 0 ? 0 : steps;
+    }
+
+    /** 本步就地等待的人数。 */
+    public int holdWaits() {
+        return holdWaits;
+    }
+
+    /** 累计等待的人·步。 */
+    public long holdAgentSteps() {
+        return holdAgentSteps;
+    }
+
     /** 运行中开关侧向避让（{@code mason.behavior.layers} 去掉 {@code lateral} 时置 false）。 */
     public void setLateralAvoidEnabled(boolean enabled) {
         this.lateralAvoidEnabled = enabled;
@@ -107,12 +136,36 @@ public final class MovementResolver {
     public void resolve(double[] currentSmoke, double smokeAvoidThresholdOverride,
                         int step, double dt) {
         int n = records.count;
+        holdWaits = 0;
+        if (holdSteps > 0 && (holdStreak == null || holdStreak.length < n)) {
+            holdStreak = new int[n];
+        }
         for (int i = 0; i < n; i++) {
             AgentState st = records.state(i);
             if (!st.isActive()) continue;
 
             int cellIdx = records.cellIndex[i];
             double smokeHere = (currentSmoke != null) ? currentSmoke[cellIdx] : 0.0;
+
+            // 就地避险：前方一格过不去（烟超阈值），就不闯也不绕，原地等最多 holdSteps 步。
+            // 这是唯一一个「不动」的动作；代价由剂量累积自然收取，不需要额外惩罚项。
+            if (holdSteps > 0 && currentSmoke != null) {
+                int[] d0 = deltaFromFacing(records.facing[i] & 7);
+                int ax = grid.ix(cellIdx) + d0[0];
+                int ay = grid.iy(cellIdx) + d0[1];
+                boolean aheadSmoky = grid.inBounds(ax, ay)
+                        && currentSmoke[grid.index(ax, ay)] > this.smokeAvoidThreshold;
+                if (aheadSmoky && holdStreak[i] < holdSteps) {
+                    holdStreak[i]++;
+                    holdWaits++;
+                    holdAgentSteps++;
+                    continue;
+                }
+                if (!aheadSmoky && holdStreak[i] > 0) {
+                    holdStreak[i] = 0;          // 前方通了，等待状态清零
+                }
+            }
+
             double smokeRatio = Math.min(1.0, smokeHere / Math.max(1e-9, this.smokeAvoidThreshold));
             int effectiveMilli = (int) Math.rint(baseSpeedMilli * (1.0 - smokeSpeedPenalty * smokeRatio));
 

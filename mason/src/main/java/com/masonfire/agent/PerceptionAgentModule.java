@@ -331,7 +331,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         String v = value.trim();
         try {
             if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)
-                    || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)) {
+                    || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)
+                    || KEY_HOLD_STEPS.equals(key)) {
                 // 策略零件与其容忍度是父类的，转发；热改后立即对下一步生效
                 return super.applyOption(key, v);
             }
@@ -402,7 +403,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         if ("mason.perception.radiusCells".equals(key)) {
             return String.valueOf(radiusCells);
         } else if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)
-                || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)) {
+                || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)
+                    || KEY_HOLD_STEPS.equals(key)) {
             return super.optionValue(key);
         } else if ("mason.perception.smokeBlock".equals(key)) {
             return trimNum(smokeBlock);

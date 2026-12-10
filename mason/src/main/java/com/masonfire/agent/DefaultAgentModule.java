@@ -58,6 +58,14 @@ public class DefaultAgentModule implements AgentModule {
      */
     public static final String KEY_AUTHORITY = "mason.behavior.authorityStrength";
     /**
+     * 就地避险步数的键：前进方向被烟挡住时，允许原地等待多久（0 = 关闭）。
+     *
+     * <p>此前所有机制都在决定「往哪走」，这一条决定「走不走」。它是疏散里唯一一个
+     * 不移动的动作，也是「时间站在我这边」这个假设的可证伪入口——等待不花别的成本，
+     * 只按真值收剂量。
+     */
+    public static final String KEY_HOLD_STEPS = "mason.behavior.holdSteps";
+    /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
      * <p>注意：真正运行时的初值由场景 JSON 的原开关决定（见 {@link #init}），
@@ -122,6 +130,8 @@ public class DefaultAgentModule implements AgentModule {
     private int commitReleaseNaNs;
     /** 权威信任度（0..1），0 = 只信自己的评分。 */
     private double authorityStrength = 0.0;
+    /** 就地避险步数（0 = 关闭），热改时同步给 {@link MovementResolver}。 */
+    private int holdSteps = 0;
     /** 信任度换算成评分容忍度的尺度（评分是 α·F+β·S+γ·C 的归一化和，2.0 已足以压过任何差值）。 */
     private static final double AUTHORITY_MARGIN_SCALE = 2.0;
     /** 因信任权威而采纳「评分上更差」的出口的次数（观测）。 */
@@ -204,6 +214,9 @@ public class DefaultAgentModule implements AgentModule {
         out.add(AgentOptionSpec.ofDoubleHot(KEY_AUTHORITY, "0", "0", "1", "",
                 "指挥广播的信任度",
                 "被指定的出口允许比自算最优差多少（0=完全不信，只把它当建议却仍在评分里被推翻；1=完全信任，指定即执行）。这是「广播无效」与「广播生效」之间的唯一开关：它决定消息是只改目标，还是连信念一起改"));
+        out.add(AgentOptionSpec.ofIntHot(KEY_HOLD_STEPS, "0", "0", "30", "step",
+                "就地避险（原地等待）",
+                "前方一格被烟挡住时，不闯也不绕，原地等最多这么多步。0=关闭（默认，逐位不变）。它是唯一一个「不动」的动作：等不等于安全，取决于烟在扩散还是在消散——这条参数就是把这个问题问出来"));
         return out;
     }
 
@@ -250,6 +263,18 @@ public class DefaultAgentModule implements AgentModule {
                 return false;
             }
         }
+        if (KEY_HOLD_STEPS.equals(key)) {
+            try {
+                int v = Integer.parseInt(value.trim());
+                holdSteps = v < 0 ? 0 : (v > 30 ? 30 : v);
+                if (mover != null) {
+                    mover.setHoldSteps(holdSteps);
+                }
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return false;
     }
 
@@ -273,6 +298,9 @@ public class DefaultAgentModule implements AgentModule {
             return authorityStrength == Math.rint(authorityStrength)
                     ? String.valueOf((long) authorityStrength) : String.valueOf(authorityStrength);
         }
+        if (KEY_HOLD_STEPS.equals(key)) {
+            return String.valueOf(holdSteps);
+        }
         return null;
     }
 
@@ -289,6 +317,11 @@ public class DefaultAgentModule implements AgentModule {
         m.put("commitReleaseNaNs", commitReleaseNaNs);
         m.put("authorityStrength", authorityStrength);
         m.put("authorityOverrides", authorityOverrides);
+        m.put("holdSteps", holdSteps);
+        if (mover != null) {
+            m.put("holdWaits", mover.holdWaits());
+            m.put("holdAgentSteps", mover.holdAgentSteps());
+        }
         return m;
     }
 
@@ -403,6 +436,10 @@ public class DefaultAgentModule implements AgentModule {
         String declaredAuthority = prop(ctx, KEY_AUTHORITY);
         if (declaredAuthority != null) {
             applyOption(KEY_AUTHORITY, declaredAuthority);
+        }
+        String declaredHold = prop(ctx, KEY_HOLD_STEPS);
+        if (declaredHold != null) {
+            applyOption(KEY_HOLD_STEPS, declaredHold);
         }
         applyLayerSwitches();
 

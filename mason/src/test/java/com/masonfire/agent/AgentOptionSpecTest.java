@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(21, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期/解除阈值都应自述");
+        assertEquals(22, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期/解除阈值都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -164,6 +164,17 @@ class AgentOptionSpecTest {
     }
 
     @Test
+    @DisplayName("AC-M1-48: 就地避险默认必须关闭，否则所有既有基线都会漂移")
+    void holdStepsDefaultsToOff() {
+        AgentOptionSpec h = findByKey("mason.behavior.holdSteps");
+        assertEquals(AgentOptionSpec.INT, h.type());
+        assertEquals("0", h.dflt(), "默认 0 = 不等待，此时 resolve 里的分支整段跳过");
+        assertTrue(h.hot(), "步数是标量，改了下一步就生效");
+        assertRejects(h, "31", "上界 30：再长就不是「暂避」而是「住下」");
+        assertRejects(h, "-1", "负值没有语义");
+    }
+
+    @Test
     @DisplayName("AC-M1-36a: 多选型接受任意子集（含空=全关），拒绝未知零件")
     void layerSpecAcceptsSubsets() {
         AgentOptionSpec layers = findByKey("mason.behavior.layers");
@@ -253,7 +264,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(19, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期与解除阈值可热改");
+        assertEquals(20, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期与解除阈值可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -261,7 +272,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(21, perception.size());
+        assertEquals(22, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
