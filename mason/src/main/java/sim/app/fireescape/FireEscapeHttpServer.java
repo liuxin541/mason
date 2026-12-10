@@ -1225,7 +1225,13 @@ public class FireEscapeHttpServer {
         try (InputStream is = getClass().getResourceAsStream("/fireescape.html")) {
             if (is != null) { htmlContent = readStream(is); return; }
         }
-        throw new FileNotFoundException("未找到 fireescape.html");
+        // 页面已于 88348f0a 收敛到 classpath 单一来源（com/masonfire/server/fireescape.html，
+        // 由 com.masonfire.server.SimHttpServer 使用）。本启动类是历史原型，原先只认 classpath 根，
+        // 于是那次收敛之后它必然抛 FileNotFoundException。这里补一条 fallback，让老入口继续可用。
+        try (InputStream is = getClass().getResourceAsStream("/com/masonfire/server/fireescape.html")) {
+            if (is != null) { htmlContent = readStream(is); return; }
+        }
+        throw new FileNotFoundException("未找到 fireescape.html（可用 -Dfireescape.webpage=<路径> 指定）");
     }
     private String readFile(File f) throws IOException { try (FileInputStream fis = new FileInputStream(f)) { return readStream(fis); } }
     private String readStream(InputStream is) throws IOException {
