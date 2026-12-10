@@ -849,6 +849,33 @@
                 <button id="gdBlockBtn" style="color:#f88;">封堵该出口</button>
                 <span id="gdStatus" style="font-size:12px; color:#9cf;">无指引</span>
             </div>
+            <!-- 就地避险：POST /hold?steps&scope&period&stagger。
+                 period=0 是一次性停令；period>0 变成占空比（每 period 步停 steps 步），
+                 stagger 只在占空比下有意义：0 全员同相、1 按序号错相位。 -->
+            <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #333; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="font-size:12px; color:#f3b;">就地避险</span>
+                <label style="font-size:12px;" title="停多少步；0 = 解除停令">停
+                    <input id="hdSteps" type="number" min="0" max="200" step="1" value="5"
+                           style="width:56px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
+                <label style="font-size:12px;" title="对谁停：全员 / 奇偶序号 / 烟区内外 / 排队中 / 流动中">范围
+                    <select id="hdScope" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;">
+                        <option value="all">全员</option>
+                        <option value="odd">奇数号</option>
+                        <option value="even">偶数号</option>
+                        <option value="smoky">烟区内</option>
+                        <option value="clean">烟区外</option>
+                        <option value="queue">排队中</option>
+                        <option value="flow">流动中</option>
+                    </select></label>
+                <label style="font-size:12px;" title="0 = 只停一次；N&gt;0 = 每 N 步停一次，循环到结束">周期
+                    <input id="hdPeriod" type="number" min="0" max="200" step="1" value="0"
+                           style="width:56px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
+                <label style="font-size:12px; display:inline-flex; align-items:center; gap:4px;" title="仅占空比模式：按序号错开相位，避免全员一起走停">
+                    <input id="hdStagger" type="checkbox" style="accent-color:#0d9488;">错峰</label>
+                <button id="hdApplyBtn">下发停令</button>
+                <button id="hdClearBtn">解除停令</button>
+                <span id="hdStatus" style="font-size:12px; color:#9cf;">未下发</span>
+            </div>
             <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
                 人员颜色表示「知道往哪走」：<span style="color:#fff;">白</span> 还没打听到出口、
                 <span style="color:#50a0ff;">蓝</span> 已知道可用出口、
@@ -5173,16 +5200,22 @@
     //     API_BASE 由 fetch 劫持统一改写，故切换引擎无需改动任何业务请求。
     const ENG_LS_CUSTOM = 'mason.engines.custom.v1';
     const ENG_LS_ACTIVE = 'mason.engines.active.v1';
+    // 新引擎地址按「当前页面的主机名 + 8089」自适应：同机换端口也能连，不再写死 localhost
+    // （写死会让卡片一点就"连不上"，很容易被误判成"新引擎没有功能"）。
+    const ENG_NEW_PORT = 8089;
+    function engDefaultNewBase() {
+        return location.protocol + '//' + location.hostname + ':' + ENG_NEW_PORT;
+    }
     const ENG_BUILTIN = [
         {
             id: 'legacy', name: 'MASON（旧）', base: '',
-            note: 'FireEscapeHttpServer + MASON 20',
+            note: 'FireEscapeHttpServer + MASON 20（无智能体参数 / 无干预接口）',
             tags: ['3D 多楼层', '可编辑边界/火源']
         },
         {
-            id: 'new', name: 'SimEngine（新）', base: 'http://localhost:8089',
-            note: 'SimHttpServer + 自研 SimEngine',
-            tags: ['2D 单层', '只读']
+            id: 'new', name: 'SimEngine（新）', base: engDefaultNewBase(),
+            note: 'SimHttpServer + 自研 SimEngine（同机 :' + ENG_NEW_PORT + '；单层平面，无 3D 楼体）',
+            tags: ['参数热改', '三件干预 + 停令']
         }
     ];
     let engCustom = [];          // 自定义引擎（localStorage 持久化）
@@ -5890,6 +5923,16 @@
     // 页面加载：恢复上次选中的引擎（只认持久化里存在的 id）
     function engRestore() {
         engLoad();
+        // ?engine=new|legacy|<自定义id> 直接指定引擎：省掉"先点弹窗再选"这一步，
+        // 也方便把「打开就是实验入口」的链接贴给别人。
+        try {
+            const want = new URLSearchParams(location.search).get('engine');
+            if (want && engById(want) && want !== engActiveId) {
+                engPickId = want;
+                engApply(want);
+                return;
+            }
+        } catch (e) { /* 老浏览器不支持 URLSearchParams 时忽略 */ }
         const e = engById(engActiveId);
         if (e && e.base) API_BASE = String(e.base).replace(/\/+$/, '');
         engUpdateBtn();
@@ -6093,6 +6136,8 @@
                 parts.push(`平均习得步 ${info.avgLearnStep}`);
             }
             parts.push(`发现≤${info.discoverCells} · 半径 ${info.shareRadius} · 阈值 ${info.trustMargin}`);
+            const hd = holdReadings(info);
+            if (hd) parts.push(hd);
             box.textContent = `协同模块（${cur.agents || ''}）：${parts.join(' ｜ ')}`;
         }).catch(() => {});
     }
@@ -6161,6 +6206,59 @@
                 gdExitsReady = false;      // 出口集合变了，下次刷新重建下拉
                 fetchState();
             }).catch(e => addLog('封堵请求失败: ' + e, 'error'));
+    }
+
+    // 停令与停×慢读数（/components 的 current.moduleInfo）。
+    // 三个数分别对应三条通道：就地停（holdSteps）、参数化停（stopDuty）、拥挤减速（crowdSteps 是本步值）。
+    // 累计量只在有值时展示，避免面板被一堆 0 撑长。
+    function holdReadings(info) {
+        if (!info) return '';
+        const bits = [];
+        if (typeof info.holdSteps === 'number' && info.holdSteps > 0) bits.push('就地停 ' + info.holdSteps + ' 步');
+        if (typeof info.stopDuty === 'number' && info.stopDuty > 0) {
+            bits.push('参数停 ' + Math.round(info.stopDuty * 100) + '%');
+        }
+        if (typeof info.orderHoldPeriod === 'number' && info.orderHoldPeriod > 0) {
+            bits.push('占空比 每 ' + info.orderHoldPeriod + ' 步' + (info.orderHoldStagger ? '（错峰）' : ''));
+        }
+        if (typeof info.orderHoldWaits === 'number') bits.push('指令停累计 ' + info.orderHoldWaits + ' 人·步');
+        if (typeof info.holdWaits === 'number') bits.push('就地停累计 ' + info.holdWaits + ' 人·步');
+        if (typeof info.stopDutyWaits === 'number') bits.push('参数停累计 ' + info.stopDutyWaits + ' 人·步');
+        if (typeof info.crowdSteps === 'number' && info.crowdSteps > 0) bits.push('本步拥挤 ' + info.crowdSteps + ' 人');
+        return bits.join(' · ');
+    }
+
+    // 就地避险（停令）：POST /hold?steps&scope&period&stagger。
+    // clear=true 时 steps=0（服务端按 hold_clear 记账，等于解除）。
+    function holdCommand(clear) {
+        const stepsEl = document.getElementById('hdSteps');
+        const scopeEl = document.getElementById('hdScope');
+        const periodEl = document.getElementById('hdPeriod');
+        const stagEl = document.getElementById('hdStagger');
+        const steps = clear ? 0 : parseInt((stepsEl && stepsEl.value) || '0', 10);
+        if (!clear && (!isFinite(steps) || steps <= 0)) { addLog('停令步数必须大于 0（解除请点「解除停令」）', 'warn'); return; }
+        const period = clear ? 0 : parseInt((periodEl && periodEl.value) || '0', 10);
+        if (!isFinite(period) || period < 0) { addLog('周期必须是非负整数', 'warn'); return; }
+        if (period > 0 && steps > period) { addLog('停的步数不能大于周期（那样等于常停）', 'warn'); return; }
+        const scope = (scopeEl && scopeEl.value) || 'all';
+        let q = '/hold?steps=' + steps + '&scope=' + encodeURIComponent(scope);
+        if (period > 0) {
+            q += '&period=' + period;
+            if (stagEl && stagEl.checked) q += '&stagger=1';
+        }
+        fetch(q, { method: 'POST' }).then(r => r.json()).then(d => {
+            if (!d.ok) { addLog('停令失败：' + (d.error || ''), 'error'); return; }
+            const on = (d.orderHoldSteps || 0) > 0;
+            const txt = on
+                ? `停 ${d.orderHoldSteps} 步 · ${d.orderHoldScope}`
+                    + (d.orderHoldPeriod > 0 ? ` · 每 ${d.orderHoldPeriod} 步` + (d.orderHoldStagger ? '（错峰）' : '') : '')
+                : '未下发';
+            addLog((on ? '已下发停令：' : '已解除停令：') + txt, 'warn');
+            const st = document.getElementById('hdStatus');
+            if (st) st.textContent = txt;
+            refreshModuleInfo();
+            fetchState();
+        }).catch(e => addLog('停令请求失败: ' + e, 'error'));
     }
 
     function loadCompareScenarios() {
@@ -6433,6 +6531,10 @@
     if (gdClearBtn) gdClearBtn.onclick = function() { guidanceCommand('clear'); };
     const gdBlockBtn = document.getElementById('gdBlockBtn');
     if (gdBlockBtn) gdBlockBtn.onclick = blockExit;
+    const hdApplyBtn = document.getElementById('hdApplyBtn');
+    if (hdApplyBtn) hdApplyBtn.onclick = function () { holdCommand(false); };
+    const hdClearBtn = document.getElementById('hdClearBtn');
+    if (hdClearBtn) hdClearBtn.onclick = function () { holdCommand(true); };
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];
