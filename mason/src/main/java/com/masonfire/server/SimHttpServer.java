@@ -735,8 +735,12 @@ public final class SimHttpServer {
                 scopeCode = 3;
             } else if ("clean".equals(scope)) {
                 scopeCode = 4;
+            } else if ("queue".equals(scope)) {
+                scopeCode = 5;
+            } else if ("flow".equals(scope)) {
+                scopeCode = 6;
             } else {
-                return "CFG-001: scope 必须是 all|odd|even|smoky|clean";
+                return "CFG-001: scope 必须是 all|odd|even|smoky|clean|queue|flow";
             }
             int stagger = 0;
             if (staggerRaw != null && !staggerRaw.trim().isEmpty()) {

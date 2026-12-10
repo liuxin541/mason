@@ -126,6 +126,35 @@ public final class MovementResolver {
         }
         int assigned = 0;
 
+        // 按「通行状态」的两档：5 = 正在排队（前方一格已满），6 = 正在通行（前方未满）。
+        // 与按浓度分人（3/4）的区别在于判据不是"站得脏不脏"，而是"走不动没"：
+        // §53.2 里 BIM 25% 档变快 16%，机制是门口排队被打断；这两档就是把这个机制
+        // 直接做成一条可下发的规则——停"能走的人"（6）等于给闸门限流，让队列排空；
+        // 停"走不动的人"（5）等于让队尾先在浓烟里等着。
+        if (scope == 5 || scope == 6) {
+            for (int i = 0; i < n; i++) {
+                if (!records.state(i).isActive()) {
+                    continue;
+                }
+                int from = records.cellIndex[i];
+                int[] df = deltaFromFacing(records.facing[i] & 7);
+                int fx = grid.ix(from) + df[0];
+                int fy = grid.iy(from) + df[1];
+                boolean blocked = true;
+                if (grid.inBounds(fx, fy)) {
+                    int fi = grid.index(fx, fy);
+                    blocked = records.occupancy(fi) >= capAt(fi);
+                }
+                boolean sel = (scope == 5) == blocked;
+                if (sel) {
+                    assignHold(i, steps);
+                    assigned++;
+                }
+            }
+            orderHoldAssigned = assigned;
+            return;
+        }
+
         // 按浓度的两档：以「在场者的中位数浓度」为界，把人分成"浓的一半"和"淡的一半"。
         // 用中位数而不是绝对阈值，是因为仿真里浓度量级随场景变化（m1 常见 100~300，
         // BIM 更低），固定阈值 500 会让「烟里根本没人」——第一次实测就是 0 人命中。

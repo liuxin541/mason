@@ -603,6 +603,14 @@ class SimHttpServerTest {
         assertTrue(clean.path("ok").asBoolean(), clean.toString());
         assertEquals(4, clean.path("orderHoldScope").asInt(), "clean=停淡的一半");
 
+        JsonNode queue = M.readTree(text("/hold?steps=20&scope=queue"));
+        assertTrue(queue.path("ok").asBoolean(), queue.toString());
+        assertEquals(5, queue.path("orderHoldScope").asInt(), "queue=只停正在排队的人");
+
+        JsonNode flow = M.readTree(text("/hold?steps=20&scope=flow"));
+        assertTrue(flow.path("ok").asBoolean(), flow.toString());
+        assertEquals(6, flow.path("orderHoldScope").asInt(), "flow=只停正在通行的人（计量放行）");
+
         JsonNode badScope = M.readTree(text("/hold?steps=15&scope=half"));
         assertFalse(badScope.path("ok").asBoolean());
         assertTrue(badScope.path("error").asText().contains("scope"), badScope.toString());
