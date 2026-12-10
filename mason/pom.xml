@@ -35,6 +35,9 @@
 		<logback.version>1.2.13</logback.version>
 		<slf4j.version>1.7.36</slf4j.version>
 		<surefire.version>3.2.5</surefire.version>
+		<!-- 由 jacoco prepare-agent 在构建期写入（propertyName=surefireArgLine）。这里给一个空默认值，
+		     只是让 IDE 的静态检查能解析到符号——不改变构建行为：未跑覆盖率时 argLine 本来就是空的。 -->
+		<surefireArgLine></surefireArgLine>
 		<jacoco.version>0.8.13</jacoco.version>
 	</properties>
 
@@ -297,8 +300,12 @@
 			<artifactId>bsh</artifactId>
 			<version>2.0b4</version>
 		</dependency>
+		<!-- iText 1.2.3 的旧坐标 itext:itext 在中央仓只剩一个 relocation 空壳（有 POM、无 jar），
+		     Maven 命令行会顺着 relocation 跳到 com.lowagie，但 IDEA 的导入器在这里解析失败，
+		     并连带把整个模块的依赖模型判为不完整（表现为 jackson/j3d 等 100 个"包不存在"）。
+		     直接写规范化坐标，两边行为一致，jar 也仍在本地仓库（com/lowagie/itext/1.2.3）。 -->
 		<dependency>
-			<groupId>itext</groupId>
+			<groupId>com.lowagie</groupId>
 			<artifactId>itext</artifactId>
 			<version>1.2.3</version>
 		</dependency>
