@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(9, specs.size(), "perception 七项 + 父类策略零件 + 从众容忍度都应自述");
+        assertEquals(14, specs.size(), "perception 十二项 + 父类策略零件 + 从众容忍度都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -41,6 +41,11 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.perAgentSmoke"), "个体认知开关必须能在面板上勾");
         assertTrue(keys.contains("mason.perception.smokeMemoryDecay"));
         assertTrue(keys.contains("mason.perception.fallback"), "摸黑策略是枚举参数，必须能选");
+        assertTrue(keys.contains("mason.perception.revealPolicy"), "信息投放节奏必须能在面板上切");
+        assertTrue(keys.contains("mason.perception.revealMaxCells"));
+        assertTrue(keys.contains("mason.perception.revealStepCells"));
+        assertTrue(keys.contains("mason.perception.revealLockRatio"));
+        assertTrue(keys.contains("mason.perception.revealStableSteps"));
         assertTrue(keys.contains("mason.behavior.layers"), "策略零件多选必须能在面板上组合");
     }
 
@@ -58,6 +63,25 @@ class AgentOptionSpecTest {
         assertDoesNotThrowConfig(fb, "GLOBAL");   // 大小写不敏感
         assertRejects(fb, "stay", "未声明的候选值");
         assertRejects(fb, "", "空值不属于候选");
+    }
+
+    @Test
+    @DisplayName("AC-M1-42a: 信息投放节奏是枚举参数，ramp 曲线是纯函数、可单测")
+    void revealPolicyAndRampCurve() {
+        AgentOptionSpec rp = findByKey("mason.perception.revealPolicy");
+        assertEquals(AgentOptionSpec.ENUM, rp.type());
+        assertEquals("fixed", rp.dflt(), "默认必须是固定半径，否则所有既有基线都会动");
+        assertEquals(3, rp.optionValues().size());
+        assertTrue(rp.hot(), "换节奏只改一个标量，下一步就生效");
+        assertDoesNotThrowConfig(rp, "ramp");
+        assertDoesNotThrowConfig(rp, "adaptive");
+        assertRejects(rp, "smooth", "未声明的候选值");
+
+        assertEquals(8, PerceptionAgentModule.rampRadius(8, 64, 0.5, 0), "第 0 步等于基数");
+        assertEquals(13, PerceptionAgentModule.rampRadius(8, 64, 0.5, 10), "线性增长");
+        assertEquals(64, PerceptionAgentModule.rampRadius(8, 64, 0.5, 1000), "必须封顶在 revealMaxCells");
+        assertEquals(8, PerceptionAgentModule.rampRadius(8, 64, 0.0, 100), "perStep=0 = 不放宽");
+        assertEquals(1, PerceptionAgentModule.rampRadius(0, 64, 0.5, 0), "半径下界是 1");
     }
 
     @Test
@@ -150,7 +174,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(7, hotKeys.size(), "五项感知标量 + 零件组合 + 从众容忍度可热改");
+        assertEquals(12, hotKeys.size(), "五项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -158,7 +182,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(9, perception.size());
+        assertEquals(14, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
@@ -186,3 +210,4 @@ class AgentOptionSpecTest {
         assertEquals(AgentOptionSpec.CODE_BAD_OPTION, e.code());
     }
 }
+

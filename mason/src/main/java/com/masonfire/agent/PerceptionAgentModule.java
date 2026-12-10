@@ -105,6 +105,70 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     /** agent → 自己的流场（perAgentSmoke 打开时才有）。 */
     private FlowFieldSet[] agentField;
 
+    // ------------------------------------------------------------------
+    // 信息投放节奏（§39~§41 的实验结论产品化）
+    //
+    // 实测：同样的感知半径，"早给"与"晚给"能把结局改写成两个极端，而且**信息越全、
+    // 决策锁得越早、后续越改不动**（split-exit 8 m 起步 55 步就锁死；16 m 起步要到 107 步）。
+    // 所以半径不该是一个常数，而应该是一条"随人还在不在犹豫"曲线。
+    // ------------------------------------------------------------------
+
+    /** 投放策略：固定半径（默认，与既有行为逐位相同）。 */
+    public static final String REVEAL_FIXED = "fixed";
+    /** 投放策略：半径随步数线性放大到上限（曲线式公开）。 */
+    public static final String REVEAL_RAMP = "ramp";
+    /** 投放策略：线性放大，但"已锁人数"到阈值立即冻结（保住剩余人的可指挥性）。 */
+    public static final String REVEAL_ADAPTIVE = "adaptive";
+
+    /** 投放策略（枚举，默认 {@link #REVEAL_FIXED}）。 */
+    private String revealPolicy = REVEAL_FIXED;
+    /** ramp/adaptive 的半径上限（cell）。 */
+    private int revealMaxCells = 64;
+    /** ramp/adaptive 每步放大多少 cell。 */
+    private double revealStepCells = 0.5;
+    /** adaptive 的冻结阈值：已锁人数 / 活动人数。 */
+    private double revealLockRatio = 0.5;
+    /** 出口选择连续多少步不变才算"已锁"。 */
+    private int revealStableSteps = 30;
+    /** 当前有效半径（浮点，floor 后使用）。fixed 下恒等于 radiusCells。 */
+    private double revealRadius = 8.0;
+    /** 放大曲线的计时起点（热改策略或半径时重置）。 */
+    private int revealStartStep;
+    /** 冻结发生的步号；-1 = 未冻结。 */
+    private int revealFrozenStep = -1;
+    /** 最近一次 perceive 的步号（热改时用来定位曲线起点）。 */
+    private int lastStep;
+    /** agent → 上一步的出口选择（判"还在不在犹豫"）。 */
+    private short[] lastChosen;
+    /** agent → 出口选择连续未变的步数。 */
+    private int[] chosenStable;
+    /** 已锁人数 / 活动人数（0~1）。 */
+    private double lockedRatio;
+
+    /** 本步真正生效的视觉半径（cell）：fixed 等于 {@link #radiusCells}。 */
+    public int effectiveRadius() {
+        return clamp((int) Math.floor(revealRadius), 1, 256);
+    }
+
+    /** 已锁人数占比（0~1），观测用。 */
+    public double lockedRatio() {
+        return lockedRatio;
+    }
+
+    /**
+     * 放大曲线的纯函数形式（便于单测）：{@code base + perStep × elapsed}，夹在 [1, max]。
+     *
+     * <p>抽成静态是为了让"曲线本身"可被单测覆盖，而不必拖起整个仿真。
+     */
+    public static int rampRadius(int base, int max, double perStep, int elapsedSteps) {
+        int b = clamp(base, 1, 256);
+        if (perStep <= 0.0 || elapsedSteps <= 0) {
+            return b;
+        }
+        int r = (int) Math.floor(b + perStep * elapsedSteps);
+        return clamp(r, 1, Math.max(1, max));
+    }
+
     /** 某 agent 是不是走"独立认知"这条路（观测 / 测试用）。 */
     public boolean perAgentSmoke() {
         return perAgentSmoke && agentField != null;
@@ -146,6 +210,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             }
             if ("mason.perception.radiusCells".equals(key)) {
                 radiusCells = clamp(Integer.parseInt(v), 1, 256);
+                // 基数变了，曲线要跟着重算，否则 fixed 档热改半径会不生效
+                revealRadius = radiusCells;
+                revealStartStep = lastStep;
+                revealFrozenStep = -1;
             } else if ("mason.perception.smokeBlock".equals(key)) {
                 smokeBlock = clamp(Double.parseDouble(v), 0.0, 1.0e6);
             } else if ("mason.perception.occlusion".equals(key)) {
@@ -158,6 +226,25 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                     return false;
                 }
                 fallbackStrategy = s;
+            } else if ("mason.perception.revealPolicy".equals(key)) {
+                String s = v.toLowerCase(java.util.Locale.ROOT);
+                if (!REVEAL_FIXED.equals(s) && !REVEAL_RAMP.equals(s)
+                        && !REVEAL_ADAPTIVE.equals(s)) {
+                    return false;
+                }
+                revealPolicy = s;
+                // 换策略等于换一条曲线：从当前步重新起算，并把冻结状态清掉
+                revealStartStep = lastStep;
+                revealFrozenStep = -1;
+                revealRadius = radiusCells;
+            } else if ("mason.perception.revealMaxCells".equals(key)) {
+                revealMaxCells = clamp(Integer.parseInt(v), 1, 256);
+            } else if ("mason.perception.revealStepCells".equals(key)) {
+                revealStepCells = clamp(Double.parseDouble(v), 0.0, 8.0);
+            } else if ("mason.perception.revealLockRatio".equals(key)) {
+                revealLockRatio = clamp(Double.parseDouble(v), 0.0, 1.0);
+            } else if ("mason.perception.revealStableSteps".equals(key)) {
+                revealStableSteps = clamp(Integer.parseInt(v), 1, 500);
             } else {
                 return false;
             }
@@ -189,6 +276,16 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             return trimNum(smokeMemoryDecay);
         } else if ("mason.perception.fallback".equals(key)) {
             return fallbackStrategy;
+        } else if ("mason.perception.revealPolicy".equals(key)) {
+            return revealPolicy;
+        } else if ("mason.perception.revealMaxCells".equals(key)) {
+            return String.valueOf(revealMaxCells);
+        } else if ("mason.perception.revealStepCells".equals(key)) {
+            return trimNum(revealStepCells);
+        } else if ("mason.perception.revealLockRatio".equals(key)) {
+            return trimNum(revealLockRatio);
+        } else if ("mason.perception.revealStableSteps".equals(key)) {
+            return String.valueOf(revealStableSteps);
         } else if ("mason.perception.smokeAware".equals(key)) {
             return String.valueOf(smokeAware);
         } else if ("mason.perception.perAgentSmoke".equals(key)) {
@@ -238,7 +335,23 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 AgentOptionSpec.ofEnumHot("mason.perception.fallback", FALLBACK_GLOBAL,
                         FALLBACK_GLOBAL + "," + FALLBACK_NEAREST,
                         "看不见门时怎么走",
-                        "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论")));
+                        "global=退回全局最优流场（默认）；nearest=凭本能朝最近的出口走。这是「信息不完备时的行为假定」，会直接改变结论"),
+                AgentOptionSpec.ofEnumHot("mason.perception.revealPolicy", REVEAL_FIXED,
+                        REVEAL_FIXED + "," + REVEAL_RAMP + "," + REVEAL_ADAPTIVE,
+                        "信息投放节奏",
+                        "fixed=半径恒定（默认，与原行为逐位相同）；ramp=半径随步数放大到上限；adaptive=放大到「已锁人数」达阈值即冻结，把可指挥性留给剩下的人"),
+                AgentOptionSpec.ofIntHot("mason.perception.revealMaxCells", "64", "1", "256", "cell",
+                        "投放大到多大",
+                        "ramp/adaptive 的半径上限。32 m = 覆盖整层，等于全知"),
+                AgentOptionSpec.ofDoubleHot("mason.perception.revealStepCells", "0.5", "0", "8", "cell/step",
+                        "每步放大多少",
+                        "0 = 只按上限一次性放开；0.5 ≈ 每 2 步多 1 格（0.5 m）"),
+                AgentOptionSpec.ofDoubleHot("mason.perception.revealLockRatio", "0.5", "0", "1", "",
+                        "冻结阈值（已锁比例）",
+                        "adaptive 专用：出口选择连续稳定的人占比达到此值即停止放大。0 = 立刻冻，1 = 永不冻"),
+                AgentOptionSpec.ofIntHot("mason.perception.revealStableSteps", "30", "1", "500", "step",
+                        "锁定判据：连续稳定步数",
+                        "出口选择连续这么多步不变才算「已锁」。实测 split-exit 的锁定发生在 70~140 步，30 步判据能分开「犹豫」与「已定」")));
         return out;
     }
 
@@ -253,6 +366,19 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 doubleProp(ctx, "mason.perception.smokeMemoryDecay", 0.002), 0.0, 0.5);
         this.perAgentSmoke = boolProp(ctx, "mason.perception.perAgentSmoke", false);
         this.fallbackStrategy = strProp(ctx, "mason.perception.fallback", FALLBACK_GLOBAL);
+        this.revealPolicy = revealProp(ctx, "mason.perception.revealPolicy", REVEAL_FIXED);
+        this.revealMaxCells = clamp(intProp(ctx, "mason.perception.revealMaxCells", 64), 1, 256);
+        this.revealStepCells = clamp(
+                doubleProp(ctx, "mason.perception.revealStepCells", 0.5), 0.0, 8.0);
+        this.revealLockRatio = clamp(
+                doubleProp(ctx, "mason.perception.revealLockRatio", 0.5), 0.0, 1.0);
+        this.revealStableSteps = clamp(
+                intProp(ctx, "mason.perception.revealStableSteps", 30), 1, 500);
+        this.revealRadius = radiusCells;
+        this.revealStartStep = 0;
+        this.revealFrozenStep = -1;
+        this.lastStep = 0;
+        this.lockedRatio = 0.0;
         if (smokeAware) {
             this.knownSmoke = new double[gridView().size()];
         }
@@ -279,6 +405,11 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         this.firstSightStep = new int[n];
         for (int i = 0; i < n; i++) {
             firstSightStep[i] = -1;
+        }
+        this.lastChosen = new short[n];
+        this.chosenStable = new int[n];
+        for (int i = 0; i < n; i++) {
+            this.lastChosen[i] = -1;
         }
         if (perAgentSmoke && smokeAware) {
             int cells = g.size();
@@ -423,6 +554,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         double[] smoke = ctx.smoke == null ? null : ctx.smoke.field();
         int e = exitCells.length;
         int fullMask = (e >= 31) ? -1 : ((1 << e) - 1);
+        // 信息投放节奏：先判"还有几个人在犹豫"，再决定这一步该放开多大半径
+        this.lastStep = ctx.step;
+        updateChoiceStability(rec);
+        advanceReveal();
         if (smokeAware) {
             decayKnownSmoke();
         }
@@ -450,9 +585,57 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
     }
 
+    /**
+     * 统计"还有几个人在犹豫"：出口选择连续 {@code revealStableSteps} 步不变的人算已锁。
+     *
+     * <p>为什么用"选择是否在变"而不是"是否看见门"：实测看见门发生得很晚（split-exit 要到
+     * 400 步），而决策锁定发生在 70~140 步——两者差一个数量级，拿看见门当判据会把窗口判没。
+     */
+    private void updateChoiceStability(AgentRecords rec) {
+        if (chosenStable == null || lastChosen == null || chosenStable.length < rec.count) {
+            return;
+        }
+        int active = 0;
+        int locked = 0;
+        for (int i = 0; i < rec.count; i++) {
+            if (!rec.state(i).isActive()) {
+                lastChosen[i] = -1;
+                chosenStable[i] = 0;
+                continue;
+            }
+            short c = rec.chosenExit[i];
+            if (c >= 0 && c == lastChosen[i]) {
+                chosenStable[i]++;
+            } else {
+                chosenStable[i] = 0;
+            }
+            lastChosen[i] = c;
+            active++;
+            if (chosenStable[i] >= revealStableSteps) {
+                locked++;
+            }
+        }
+        lockedRatio = active == 0 ? 0.0 : (double) locked / active;
+    }
+
+    /** 按策略推进"有效半径"：fixed 恒等于基数，ramp 线性放大，adaptive 到阈值即冻结。 */
+    private void advanceReveal() {
+        if (!REVEAL_RAMP.equals(revealPolicy) && !REVEAL_ADAPTIVE.equals(revealPolicy)) {
+            revealRadius = radiusCells;
+            return;
+        }
+        if (revealFrozenStep >= 0) {
+            return;   // 已冻结：半径停在冻结那一刻，后来的信息只给没锁的人
+        }
+        revealRadius = rampRadius(radiusCells, revealMaxCells, revealStepCells,
+                lastStep - revealStartStep);
+        if (REVEAL_ADAPTIVE.equals(revealPolicy) && lockedRatio >= revealLockRatio) {
+            revealFrozenStep = lastStep;
+        }
+    }
+
     /** 记忆衰减：没人再看见的烟慢慢淡出认知（避免"烟散了、记忆还挡路"）。 */
-    private void decayKnownSmoke() {
-        if (smokeMemoryDecay <= 0 || knownSmoke == null) {
+    private void decayKnownSmoke() {        if (smokeMemoryDecay <= 0 || knownSmoke == null) {
             return;
         }
         double keep = 1.0 - smokeMemoryDecay;
@@ -487,7 +670,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         double[] mine = (agentSmoke != null && agent >= 0 && agent < agentSmoke.length)
                 ? agentSmoke[agent] : null;
-        int r = radiusCells;
+        int r = effectiveRadius();
         int x0 = Math.max(0, cx - r);
         int x1 = Math.min(g.nx() - 1, cx + r);
         int y0 = Math.max(0, cy - r);
@@ -578,11 +761,12 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     /** 出口是否可见：距离 + Bresenham 视线（墙 / 浓烟都算遮挡）。 */
     private boolean visible(Grid2D g, double[] smoke, int cx, int cy, int[] cells) {
         if (cells == null) return false;
+        int r = effectiveRadius();
         for (int k = 0; k < cells.length; k++) {
             int ec = cells[k];
             int ex = g.ix(ec);
             int ey = g.iy(ec);
-            if (Math.abs(ex - cx) > radiusCells || Math.abs(ey - cy) > radiusCells) continue;
+            if (Math.abs(ex - cx) > r || Math.abs(ey - cy) > r) continue;
             if (lineClear(g, smoke, cx, cy, ex, ey)) return true;
         }
         return false;
@@ -648,6 +832,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("sighted", sightedCount());
         m.put("avgFirstSightStep", Math.round(averageFirstSightStep() * 10.0) / 10.0);
         m.put("fallbackAgentSteps", fallbackAgentSteps);
+        m.put("perceptionRevealPolicy", revealPolicy);
+        m.put("perceptionEffectiveRadius", effectiveRadius());
+        m.put("perceptionLockedRatio", Math.round(lockedRatio * 1000.0) / 1000.0);
+        m.put("perceptionRevealFrozenStep", revealFrozenStep);
         return m;
     }
 
@@ -720,6 +908,12 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return s == null ? dflt : !"false".equalsIgnoreCase(s.trim());
     }
 
+    /**
+     * 摸黑策略专用：只认 global / nearest，其余一律退回 global。
+     *
+     * <p>注意它**不能**拿来读别的枚举——它会把任何非 nearest 的值都映射成 global
+     * （第一版拿它读 revealPolicy，ramp/adaptive 全被吞成 global，参数"生效"但结果逐位不变）。
+     */
     private static String strProp(SimContext ctx, String key, String dflt) {
         String s = raw(ctx, key);
         if (s == null || s.trim().isEmpty()) {
@@ -727,6 +921,19 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         String v = s.trim().toLowerCase(java.util.Locale.ROOT);
         return FALLBACK_NEAREST.equals(v) ? FALLBACK_NEAREST : FALLBACK_GLOBAL;
+    }
+
+    /** 投放策略专用：三个候选之一才认，拼错退回默认值（而不是静默变成 fixed）。 */
+    private static String revealProp(SimContext ctx, String key, String dflt) {
+        String s = raw(ctx, key);
+        if (s == null || s.trim().isEmpty()) {
+            return dflt;
+        }
+        String v = s.trim().toLowerCase(java.util.Locale.ROOT);
+        if (REVEAL_FIXED.equals(v) || REVEAL_RAMP.equals(v) || REVEAL_ADAPTIVE.equals(v)) {
+            return v;
+        }
+        return dflt;
     }
 
     /** 运行期选项优先，其次 {@code -D}，都没有才用默认。 */
