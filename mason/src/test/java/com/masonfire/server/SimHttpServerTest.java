@@ -1013,7 +1013,7 @@ class SimHttpServerTest {
                 assertEquals("global", o.path("values").get(0).asText());
             }
         }
-        assertEquals(18, perceptionCount, "十六项感知参数 + 策略零件多选，全部来自 optionSpecs()");
+        assertEquals(19, perceptionCount, "十六项感知参数 + 策略零件多选 + 承诺期，全部来自 optionSpecs()");
         assertTrue(hasPerAgent, "个体认知开关必须出现在面板清单里");
         assertTrue(hasEnum, "枚举参数要带 values 数组，前端才能出下拉框");
 
@@ -1193,6 +1193,7 @@ class SimHttpServerTest {
         command("pause");
     }
 }
+
 
 
 

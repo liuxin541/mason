@@ -37,6 +37,8 @@ public class DefaultAgentModule implements AgentModule {
     public static final String KEY_LAYERS = "mason.behavior.layers";
     /** 从众容忍度的键。 */
     public static final String KEY_HERDING_MARGIN = "mason.behavior.herdingMargin";
+    /** 承诺期的键：换完出口后多少步内不再改口。 */
+    public static final String KEY_COMMIT_STEPS = "mason.behavior.commitSteps";
     /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
@@ -88,6 +90,12 @@ public class DefaultAgentModule implements AgentModule {
      * 这保持了无参数时的既有行为。调大后才可能出现"为了随大流走更差的口"，正是要观察的风险。
      */
     private double herdingMargin = 0.0;
+    /** 承诺期（step）：改口冷却，0 = 随时可改（默认，逐位等于既有行为）。 */
+    private int commitSteps = 0;
+    /** agent → 距上次改口的步数。 */
+    private int[] stepsSinceChoose;
+    /** 承诺期拦下的改选次数（观测）。 */
+    private int commitHolds;
 
     @Override
     public String id() { return ID; }
@@ -157,6 +165,9 @@ public class DefaultAgentModule implements AgentModule {
         out.add(AgentOptionSpec.ofDoubleHot(KEY_HERDING_MARGIN, "0", "0", "2", "",
                 "从众的容忍度",
                 "跟随多数出口时允许多大的评分劣势。0=只有不劣于最优才跟随（默认，从众不改变结论）；调大才会出现「为了随大流走更差的口」，用来观察从众的风险"));
+        out.add(AgentOptionSpec.ofIntHot(KEY_COMMIT_STEPS, "0", "0", "200", "step",
+                "承诺期（改口冷却）",
+                "换完出口后这么多步内不再改口。0=随时可改（默认，逐位不变）。调大即模拟「路已走了一半、不愿折返」，用来量任何一条消息的有效期究竟有多短"));
         return out;
     }
 
@@ -176,6 +187,15 @@ public class DefaultAgentModule implements AgentModule {
                 return false;
             }
         }
+        if (KEY_COMMIT_STEPS.equals(key)) {
+            try {
+                int v = Integer.parseInt(value.trim());
+                commitSteps = v < 0 ? 0 : (v > 200 ? 200 : v);
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return false;
     }
 
@@ -188,6 +208,9 @@ public class DefaultAgentModule implements AgentModule {
             return herdingMargin == Math.rint(herdingMargin)
                     ? String.valueOf((long) herdingMargin) : String.valueOf(herdingMargin);
         }
+        if (KEY_COMMIT_STEPS.equals(key)) {
+            return String.valueOf(commitSteps);
+        }
         return null;
     }
 
@@ -197,6 +220,8 @@ public class DefaultAgentModule implements AgentModule {
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
         m.put("behaviorLayers", layersCsv());
         m.put("herdingMargin", herdingMargin);
+        m.put("commitSteps", commitSteps);
+        m.put("commitHolds", commitHolds);
         return m;
     }
 
@@ -228,6 +253,7 @@ public class DefaultAgentModule implements AgentModule {
                 ctx.spawnSeed, cellCapacity);
 
         this.records = new AgentRecords(count, grid.size());
+        this.stepsSinceChoose = new int[count];
         this.evacuatedEventSent = new boolean[count];
         this.stepCellCount = new int[grid.size()];
         this.peakActiveByCell = new int[grid.size()];
@@ -298,6 +324,10 @@ public class DefaultAgentModule implements AgentModule {
         String declaredMargin = prop(ctx, KEY_HERDING_MARGIN);
         if (declaredMargin != null) {
             applyOption(KEY_HERDING_MARGIN, declaredMargin);
+        }
+        String declaredCommit = prop(ctx, KEY_COMMIT_STEPS);
+        if (declaredCommit != null) {
+            applyOption(KEY_COMMIT_STEPS, declaredCommit);
         }
         applyLayerSwitches();
 
@@ -523,10 +553,26 @@ public class DefaultAgentModule implements AgentModule {
             } else {
                 chosen = exitChooser.choose(myFlow, cell);
             }
+            // 承诺期：刚定下的口，头 commitSteps 步内不因别人的消息或更优评分而改口。
+            // 前提是旧口仍然可达——门被烟封死了还硬撑，等于原地不动。
+            if (chosen >= 0 && before >= 0 && chosen != before && commitSteps > 0
+                    && stepsSinceChoose != null && stepsSinceChoose[i] < commitSteps
+                    && before < myFlow.exitCount()
+                    && myFlow.field(before).isReachable(cell)) {
+                chosen = before;
+                commitHolds++;
+            }
             if (chosen >= 0) {
                 records.chosenExit[i] = (short) chosen;
                 int d = myFlow.field(chosen).directionAt(cell);
                 if (d >= 0) records.facing[i] = (byte) d;
+            }
+            if (stepsSinceChoose != null) {
+                if (chosen == before) {
+                    if (stepsSinceChoose[i] < Integer.MAX_VALUE) stepsSinceChoose[i]++;
+                } else {
+                    stepsSinceChoose[i] = 0;
+                }
             }
             countReroute(i, before);
         }
@@ -781,3 +827,4 @@ public class DefaultAgentModule implements AgentModule {
         else return bestDy >= 0 ? 4 : 0;
     }
 }
+

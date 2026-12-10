@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(18, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度都应自述");
+        assertEquals(19, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -50,6 +50,7 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.queueAware"));
         assertTrue(keys.contains("mason.perception.queueRadiusCells"));
         assertTrue(keys.contains("mason.perception.queueMargin"));
+        assertTrue(keys.contains("mason.behavior.commitSteps"));
         assertTrue(keys.contains("mason.behavior.layers"), "策略零件多选必须能在面板上组合");
     }
 
@@ -231,7 +232,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(16, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
+        assertEquals(17, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -239,7 +240,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(18, perception.size());
+        assertEquals(19, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
@@ -267,6 +268,7 @@ class AgentOptionSpecTest {
         assertEquals(AgentOptionSpec.CODE_BAD_OPTION, e.code());
     }
 }
+
 
 
 
