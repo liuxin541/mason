@@ -49,6 +49,62 @@ public final class MovementResolver {
     /** 本步有多少人被拥挤减速过（观测，用来确认参数真的触发了）。 */
     private int crowdSteps;
 
+    /** 每人还剩多少步停令（0 = 无停令或已用完）。外部下发，一次用完自动解除。 */
+    private int[] orderHoldLeft;
+    /** 本步有多少人因停令原地不动（观测）。 */
+    private int orderHoldWaits;
+    /** 累计因停令停下的人·步（观测）。 */
+    private long orderHoldAgentSteps;
+    /** 本轮停令覆盖到的人数（观测，用来区分「指令没人收到」和「收到了没用」）。 */
+    private int orderHoldAssigned;
+
+    /**
+     * 下发一次停令：{@code steps} 为每人最多停多少步，{@code scope} 为 0 全员 / 1 奇数序号 / 2 偶数序号。
+     *
+     * <p>停令是**消耗式**的：每个被选中的智能体各自递减，用完即恢复行动，
+     * 而不是所有人锁到同一个绝对步号。这样先到先走，不会把停令变成一次全局暂停。
+     */
+    public void setOrderHold(int steps, int scope) {
+        int n = records.count;
+        if (orderHoldLeft == null || orderHoldLeft.length < n) {
+            orderHoldLeft = new int[n];
+        }
+        int assigned = 0;
+        for (int i = 0; i < n; i++) {
+            boolean sel = scope == 0
+                    || (scope == 1 && (i & 1) == 1)
+                    || (scope == 2 && (i & 1) == 0);
+            orderHoldLeft[i] = sel ? (steps < 0 ? 0 : steps) : 0;
+            if (sel) assigned++;
+        }
+        orderHoldAssigned = assigned;
+    }
+
+    /** 清除停令（不在本轮范围内的人也一并清零）。 */
+    public void clearOrderHold() {
+        if (orderHoldLeft != null) {
+            for (int i = 0; i < orderHoldLeft.length; i++) {
+                orderHoldLeft[i] = 0;
+            }
+        }
+        orderHoldAssigned = 0;
+    }
+
+    /** 本步因停令原地不动的人数。 */
+    public int orderHoldWaits() {
+        return orderHoldWaits;
+    }
+
+    /** 累计因停令停下的人·步。 */
+    public long orderHoldAgentSteps() {
+        return orderHoldAgentSteps;
+    }
+
+    /** 本轮停令覆盖到的人数。 */
+    public int orderHoldAssigned() {
+        return orderHoldAssigned;
+    }
+
     /**
      * 拥挤减速强度（0 = 关闭，逐位等于既有行为）。
      *
@@ -165,6 +221,7 @@ public final class MovementResolver {
         int n = records.count;
         holdWaits = 0;
         crowdSteps = 0;
+        orderHoldWaits = 0;
         if (holdSteps > 0 && (holdStreak == null || holdStreak.length < n)) {
             holdStreak = new int[n];
         }
@@ -174,6 +231,15 @@ public final class MovementResolver {
 
             int cellIdx = records.cellIndex[i];
             double smokeHere = (currentSmoke != null) ? currentSmoke[cellIdx] : 0.0;
+
+            // 指挥停令：优先于一切自动行为。它没有烟条件——指挥说停就停，
+            // 这正是它和 holdSteps 的区别：后者是「看到烟才停」，前者是「被叫停」。
+            if (orderHoldLeft != null && i < orderHoldLeft.length && orderHoldLeft[i] > 0) {
+                orderHoldLeft[i]--;
+                orderHoldWaits++;
+                orderHoldAgentSteps++;
+                continue;
+            }
 
             // 就地避险：前方一格过不去（烟超阈值），就不闯也不绕，原地等最多 holdSteps 步。
             // 这是唯一一个「不动」的动作；代价由剂量累积自然收取，不需要额外惩罚项。

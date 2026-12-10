@@ -134,6 +134,8 @@ public class DefaultAgentModule implements AgentModule {
     private double authorityStrength = 0.0;
     /** 就地避险步数（0 = 关闭），热改时同步给 {@link MovementResolver}。 */
     private int holdSteps = 0;
+    /** 已消费的停令版本号（-1 = 从未消费）。 */
+    private int consumedOrderHoldVersion = -1;
     /** 拥挤减速强度：0=关闭（默认，逐位不变）。 */
     private double crowdSlowdown = 0.0;
     /** 信任度换算成评分容忍度的尺度（评分是 α·F+β·S+γ·C 的归一化和，2.0 已足以压过任何差值）。 */
@@ -346,6 +348,9 @@ public class DefaultAgentModule implements AgentModule {
             m.put("holdWaits", mover.holdWaits());
             m.put("holdAgentSteps", mover.holdAgentSteps());
             m.put("crowdSteps", mover.crowdSteps());
+            m.put("orderHoldWaits", mover.orderHoldWaits());
+            m.put("orderHoldAgentSteps", mover.orderHoldAgentSteps());
+            m.put("orderHoldAssigned", mover.orderHoldAssigned());
         }
         return m;
     }
@@ -594,6 +599,16 @@ public class DefaultAgentModule implements AgentModule {
 
         if (trigger.shouldRecompute(step, smoke)) {
             recomputeFieldSet(smoke, step);
+        }
+
+        // 指挥停令：只在版本号变化时下发一次，避免每步重填（也避免把「已消耗」冲掉）
+        if (ctx.orderHoldVersion != consumedOrderHoldVersion) {
+            consumedOrderHoldVersion = ctx.orderHoldVersion;
+            if (ctx.orderHoldSteps > 0) {
+                mover.setOrderHold(ctx.orderHoldSteps, ctx.orderHoldScope);
+            } else {
+                mover.clearOrderHold();
+            }
         }
 
         int stuckWaiters = 0;

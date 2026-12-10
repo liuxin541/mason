@@ -231,6 +231,7 @@ public final class SimHttpServer {
         server.createContext("/cancelMatrix", cors(new CancelMatrixHandler()));
         server.createContext("/guidance", cors(new GuidanceHandler()));
         server.createContext("/blockExit", cors(new BlockExitHandler()));
+        server.createContext("/hold", cors(new HoldHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
@@ -655,6 +656,52 @@ public final class SimHttpServer {
             ctx.guidanceVersion++;
             appendIntervention(clear ? "guidance_clear" : (idx2 >= 0 ? "guidance_split" : "guidance_set"),
                     exitId, idx);
+            return null;
+        }
+
+        /**
+         * 指挥停令：{@code /hold?steps=N&scope=all|odd|even}（{@code steps=0} 表示撤销）。
+         *
+         * <p>与 {@code mason.behavior.holdSteps} 是同一动作、不同决定者：后者由智能体
+         * 自己看着前方烟浓度决定要不要等，前者由外部一次下发、没有烟条件。
+         * 把两者放在一起比，才能分清「停」这个动作本身有害，还是「自己判断该不该停」
+         * 这件事做不好。
+         *
+         * <p>只写 {@link SimContext} 的停令字段和版本号，不直接改任何 agent——
+         * 由模块在下一帧转发给 {@code MovementResolver}，与既有指令通道保持同一收口方式。
+         *
+         * @return {@code null} 表示成功，否则返回错误码
+         */
+        String applyHold(String stepsRaw, String scopeRaw) {
+            if (ctx == null) {
+                return "SIM-002: 仿真未加载";
+            }
+            int steps;
+            try {
+                steps = Integer.parseInt(stepsRaw == null ? "" : stepsRaw.trim());
+            } catch (NumberFormatException e) {
+                return "CFG-001: steps 必须是整数";
+            }
+            if (steps < 0 || steps > 200) {
+                return "CFG-001: steps 必须在 0..200";
+            }
+            String scope = scopeRaw == null ? "all" : scopeRaw.trim().toLowerCase(java.util.Locale.ROOT);
+            int scopeCode;
+            if ("all".equals(scope) || scope.isEmpty()) {
+                scopeCode = 0;
+            } else if ("odd".equals(scope)) {
+                scopeCode = 1;
+            } else if ("even".equals(scope)) {
+                scopeCode = 2;
+            } else {
+                return "CFG-001: scope 必须是 all|odd|even";
+            }
+            ctx.orderHoldSteps = steps;
+            ctx.orderHoldScope = scopeCode;
+            ctx.orderHoldStep = ctx.step;
+            ctx.orderHoldVersion++;
+            appendIntervention(steps == 0 ? "hold_clear" : "hold_order",
+                    scope + ":" + steps, -1);
             return null;
         }
 
@@ -1555,6 +1602,38 @@ public final class SimHttpServer {
                 resp.put("quota", c.guidanceQuota);
             }
             resp.put("consumedByModule", c.agentModule != null && c.agentModule.consumesGuidance());
+            resp.put("interventions", "interventions.jsonl");
+            sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * 停令端点：{@code GET/POST /hold?steps=15&scope=all|odd|even}。
+     *
+     * <p>这是第三个"指挥动作"，与广播（改终点）、封堵（改可通行）并列，但它改的是**时间**：
+     * 前两者动的是"往哪走"，这个动的是"走不走"。语义上它是命令而非宣布——
+     * 指令一旦下发，每个被选中的智能体各自消耗步数，用完自动恢复，不需要第二次交互。
+     */
+    final class HoldHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String steps = queryParam(q, "steps");
+            String scope = queryParam(q, "scope");
+            ObjectNode resp = mapper.createObjectNode();
+            String err = controller.applyHold(steps, scope);
+            if (err != null) {
+                resp.put("ok", false).put("error", err);
+                sendJson(ex, resp);
+                return;
+            }
+            SimContext c = controller.ctx;
+            resp.put("ok", true);
+            resp.put("step", c.step);
+            resp.put("orderHoldSteps", c.orderHoldSteps);
+            resp.put("orderHoldScope", c.orderHoldScope);
+            resp.put("orderHoldStep", c.orderHoldStep);
+            resp.put("consumedByModule", c.agentModule != null);
             resp.put("interventions", "interventions.jsonl");
             sendJson(ex, resp);
         }

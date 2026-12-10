@@ -126,6 +126,34 @@ public final class SimContext implements AutoCloseable {
     public volatile boolean pendingExitChange;
 
     /**
+     * 指挥下发的「就地停令」步数（0 = 无停令）。
+     *
+     * <p>与 {@code mason.behavior.holdSteps} 的区别是**谁做的决定**：后者是每个智能体
+     * 看到前方一格烟超阈值后自主选择等待，有触发条件、有上限、不需要外部输入；
+     * 停令是外部一次性下发的，没有烟条件——指挥说停就停，停满这么多步自动解除。
+     *
+     * <p>这条参数存在的意义是把「停」和「判断」拆开：如果自主等待亏，是因为
+     * 「停」这个动作本身亏，还是因为「谁来定该不该停」的能力不足？
+     * 停令给出的答案与自主等待一致时，说明问题在动作；不一致时，说明问题在判断。
+     */
+    public volatile int orderHoldSteps = 0;
+
+    /**
+     * 停令的作用范围：0 = 全员，1 = 奇数序号，2 = 偶数序号。
+     *
+     * <p>只停一半人不是「削弱指令」，是**用指令制造错峰**：全员同停只会整体后移，
+     * 而分波次停能让先走的那一半拉开间距，效果应当接近 §49 里那点自然拥挤
+     * （{@code crowdSlowdown=0.03} 的 −20.1%）——如果成立，「错峰」就是可以指挥的。
+     */
+    public volatile int orderHoldScope = 0;
+
+    /** 停令下发时的步号（-1 = 无停令），用于报告与前端回显。 */
+    public volatile int orderHoldStep = -1;
+
+    /** 停令版本号：每次下发/清除 +1，模块据此判断「新指令」。 */
+    public volatile int orderHoldVersion = 0;
+
+    /**
      * 智能体模块的运行期选项（构件切换时由 {@code /components} 传入，形如
      * {@code mason.perception.smokeAware=false}）。
      *

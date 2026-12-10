@@ -575,6 +575,42 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-50: /hold 停令下发、范围校验、清除，且默认不改任何轨迹")
+    void holdEndpoint() throws Exception {
+        JsonNode off = M.readTree(text("/hold?steps=0"));
+        assertTrue(off.path("ok").asBoolean(), off.toString());
+        assertEquals(0, off.path("orderHoldSteps").asInt(), "steps=0 等价于清除停令");
+
+        JsonNode all = M.readTree(text("/hold?steps=15&scope=all"));
+        assertTrue(all.path("ok").asBoolean(), all.toString());
+        assertEquals(15, all.path("orderHoldSteps").asInt());
+        assertEquals(0, all.path("orderHoldScope").asInt());
+        assertTrue(all.path("step").asInt() >= 0);
+
+        JsonNode odd = M.readTree(text("/hold?steps=20&scope=odd"));
+        assertTrue(odd.path("ok").asBoolean(), odd.toString());
+        assertEquals(1, odd.path("orderHoldScope").asInt(), "odd 编码为 1；只停一半人是「人为错峰」而非「削弱指令」");
+
+        JsonNode even = M.readTree(text("/hold?steps=20&scope=even"));
+        assertTrue(even.path("ok").asBoolean(), even.toString());
+        assertEquals(2, even.path("orderHoldScope").asInt(), "even 编码为 2，且必须与 odd 可区分");
+
+        JsonNode badScope = M.readTree(text("/hold?steps=15&scope=half"));
+        assertFalse(badScope.path("ok").asBoolean());
+        assertTrue(badScope.path("error").asText().contains("scope"), badScope.toString());
+
+        JsonNode badSteps = M.readTree(text("/hold?steps=201"));
+        assertFalse(badSteps.path("ok").asBoolean(), "上限 200：停令是「暂避」不是「停摆」");
+        assertTrue(badSteps.path("error").asText().contains("steps"), badSteps.toString());
+
+        JsonNode badNum = M.readTree(text("/hold?steps=abc"));
+        assertFalse(badNum.path("ok").asBoolean());
+
+        JsonNode cleared = M.readTree(text("/hold?steps=0"));
+        assertTrue(cleared.path("ok").asBoolean(), cleared.toString());
+        assertEquals(0, cleared.path("orderHoldSteps").asInt(), "清除后停令步数归零");
+    }
+
     @DisplayName("AC-M1-20c: /guidance 下发与撤销、/state 回显、干预写盘，且 default 模块不消费")
     void guidanceEndpoint() throws Exception {
         JsonNode on = M.readTree(text("/guidance?exitId=exit-north"));
