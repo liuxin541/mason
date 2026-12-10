@@ -59,6 +59,18 @@ public final class MovementResolver {
     private int orderHoldPeriod;
     /** 占空比相位：0 = 全员同相，1 = 按序号错开。 */
     private int orderHoldStagger;
+
+    /** 参数化停的占空比（0 = 关闭）与其换算出的周期内停步数。 */
+    private double stopDuty;
+    private int stopDutySteps;
+    /** 参数化停的每人相位（每步自增，取模得到相位）。 */
+    private int[] stopDutyPhase;
+    /** 本步因参数化停原地不动的人数 / 累计人·步（观测）。 */
+    private int stopDutyWaits;
+    private long stopDutyAgentSteps;
+
+    /** 参数化停的固定周期（步）。固定值而不是参数，是为了让它只剩一个可扫的维度。 */
+    public static final int STOP_DUTY_PERIOD = 20;
     /** 本步有多少人因停令原地不动（观测）。 */
     private int orderHoldWaits;
     /** 累计因停令停下的人·步（观测）。 */
@@ -231,6 +243,51 @@ public final class MovementResolver {
         return orderHoldStagger;
     }
 
+    /**
+     * 参数化的「停」：把停的占空比做成一个连续参数，而不是一次派发的指令。
+     *
+     * <p>§55 的结论是「参数型干预可复现、指令型干预在窗口内不可复现」——
+     * 差别不在机制，而在指令多了一个**派发时刻**（±4 步的轮询抖动足以让剂量差 1.8 倍）。
+     * 这条参数用同一个占空比机制，但周期固定、相位按序号错开、下发后逐步生效，
+     * 于是它是可扫描的：同样的 40% 停，参数形式只该有一个值，指令形式却有 +48%~+194% 一串。
+     *
+     * <p>把它和 §49 的 {@code crowdSlowdown} 放在一起比较，还能算出「停」与「慢」的换算率：
+     * 两者都是把速度乘以一个系数，区别只是"连续乘"还是"周期性地乘 0"。
+     */
+    public void setStopDuty(double duty) {
+        double v = duty < 0.0 ? 0.0 : (duty > 1.0 ? 1.0 : duty);
+        this.stopDuty = v;
+        this.stopDutySteps = (int) Math.round(v * STOP_DUTY_PERIOD);
+        if (stopDutySteps > 0) {
+            int n = records.count;
+            if (stopDutyPhase == null || stopDutyPhase.length < n) {
+                int[] ph = new int[n];
+                // 相位按序号错开：全员的停窗不落在同一步上。
+                // 否则「40% 停」会变成「每 20 步里全员一起站 8 步」，
+                // 那正是 §53 里最坏的那种形态（形成静止团块），而不是"每个人慢了两成"。
+                for (int i = 0; i < n; i++) {
+                    ph[i] = i % STOP_DUTY_PERIOD;
+                }
+                stopDutyPhase = ph;
+            }
+        }
+    }
+
+    /** 当前参数化停的占空比。 */
+    public double stopDuty() {
+        return stopDuty;
+    }
+
+    /** 本步因参数化停令原地不动的人数。 */
+    public int stopDutyWaits() {
+        return stopDutyWaits;
+    }
+
+    /** 累计因参数化停令停下的人·步。 */
+    public long stopDutyAgentSteps() {
+        return stopDutyAgentSteps;
+    }
+
     /** 清除停令（不在本轮范围内的人也一并清零）。 */
     public void clearOrderHold() {
         if (orderHoldLeft != null) {
@@ -384,8 +441,19 @@ public final class MovementResolver {
         holdWaits = 0;
         crowdSteps = 0;
         orderHoldWaits = 0;
+        stopDutyWaits = 0;
         if (holdSteps > 0 && (holdStreak == null || holdStreak.length < n)) {
             holdStreak = new int[n];
+        }
+        if (stopDutySteps > 0 && (stopDutyPhase == null || stopDutyPhase.length < n)) {
+            int[] ph = new int[n];
+            if (stopDutyPhase != null) {
+                System.arraycopy(stopDutyPhase, 0, ph, 0, stopDutyPhase.length);
+            }
+            for (int i = (stopDutyPhase == null ? 0 : stopDutyPhase.length); i < n; i++) {
+                ph[i] = i % STOP_DUTY_PERIOD;
+            }
+            stopDutyPhase = ph;
         }
         for (int i = 0; i < n; i++) {
             AgentState st = records.state(i);
@@ -396,6 +464,17 @@ public final class MovementResolver {
 
             // 指挥停令：优先于一切自动行为。它没有烟条件——指挥说停就停，
             // 这正是它和 holdSteps 的区别：后者是「看到烟才停」，前者是「被叫停」。
+            // 参数化停（stopDuty）走同一个占空比机制，但没有派发时刻：
+            // 周期固定、相位按序号错开，逐步生效，所以它可以被扫描、可以被复现。
+            if (stopDutySteps > 0 && stopDutyPhase != null && i < stopDutyPhase.length) {
+                int dutyPhase = stopDutyPhase[i] % STOP_DUTY_PERIOD;
+                stopDutyPhase[i]++;
+                if (dutyPhase < stopDutySteps) {
+                    stopDutyWaits++;
+                    stopDutyAgentSteps++;
+                    continue;
+                }
+            }
             if (orderHoldPeriod > 0
                     && orderHoldStop != null && i < orderHoldStop.length && orderHoldStop[i] > 0) {
                 // 占空比：只有每个周期的前 steps 步停，其余照走。相位按人各自累计，

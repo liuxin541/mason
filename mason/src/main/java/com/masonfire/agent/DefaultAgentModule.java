@@ -67,6 +67,7 @@ public class DefaultAgentModule implements AgentModule {
     public static final String KEY_HOLD_STEPS = "mason.behavior.holdSteps";
     /** 拥挤减速强度（0-1，默认 0）。 */
     public static final String KEY_CROWD_SLOWDOWN = "mason.behavior.crowdSlowdown";
+    public static final String KEY_STOP_DUTY = "mason.behavior.stopDuty";
     /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
@@ -138,6 +139,8 @@ public class DefaultAgentModule implements AgentModule {
     private int consumedOrderHoldVersion = -1;
     /** 拥挤减速强度：0=关闭（默认，逐位不变）。 */
     private double crowdSlowdown = 0.0;
+    /** 参数化停的占空比：0=关闭（默认，逐位不变）。 */
+    private double stopDuty = 0.0;
     /** 信任度换算成评分容忍度的尺度（评分是 α·F+β·S+γ·C 的归一化和，2.0 已足以压过任何差值）。 */
     private static final double AUTHORITY_MARGIN_SCALE = 2.0;
     /** 因信任权威而采纳「评分上更差」的出口的次数（观测）。 */
@@ -226,6 +229,9 @@ public class DefaultAgentModule implements AgentModule {
         out.add(AgentOptionSpec.ofDoubleHot(KEY_CROWD_SLOWDOWN, "0", "0", "1", "",
                 "拥挤减速强度",
                 "速度按前方一格的占用率线性下降：0=容量仍是硬台阶（默认，逐位不变），1=占满即降到原速的十分之一。真实疏散里人挡人，这条参数把「互相挡路」这个物理事实接进模型——也是判断「分流指挥是否有用」的前置条件：若人不互相挡路，把人群分到两个门确实不该有收益"));
+        out.add(AgentOptionSpec.ofDoubleHot(KEY_STOP_DUTY, "0", "0", "1", "",
+                "参数化停（占空比）",
+                "把「停」做成连续参数：每 20 步里停这么比例的时间，相位按序号错开，下发即逐步生效。0=关闭（默认，逐位不变）。它与 /hold 的占空比是同一个机制，唯一区别是没有派发时刻——这正是 §55 的结论：指令型干预在窗口内被 ±4 步抖动放大 1.8 倍，参数型不会，所以这条是唯一能把「停」画成一条可复现曲线的形式"));
         return out;
     }
 
@@ -284,6 +290,18 @@ public class DefaultAgentModule implements AgentModule {
                 return false;
             }
         }
+        if (KEY_STOP_DUTY.equals(key)) {
+            try {
+                double v = Double.parseDouble(value.trim());
+                stopDuty = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                if (mover != null) {
+                    mover.setStopDuty(stopDuty);
+                }
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         if (KEY_CROWD_SLOWDOWN.equals(key)) {
             try {
                 double v = Double.parseDouble(value.trim());
@@ -322,6 +340,10 @@ public class DefaultAgentModule implements AgentModule {
         if (KEY_HOLD_STEPS.equals(key)) {
             return String.valueOf(holdSteps);
         }
+        if (KEY_STOP_DUTY.equals(key)) {
+            return stopDuty == Math.rint(stopDuty)
+                    ? String.valueOf((long) stopDuty) : String.valueOf(stopDuty);
+        }
         if (KEY_CROWD_SLOWDOWN.equals(key)) {
             return crowdSlowdown == Math.rint(crowdSlowdown)
                     ? String.valueOf((long) crowdSlowdown) : String.valueOf(crowdSlowdown);
@@ -344,10 +366,13 @@ public class DefaultAgentModule implements AgentModule {
         m.put("authorityOverrides", authorityOverrides);
         m.put("holdSteps", holdSteps);
         m.put("crowdSlowdown", crowdSlowdown);
+        m.put("stopDuty", stopDuty);
         if (mover != null) {
             m.put("holdWaits", mover.holdWaits());
             m.put("holdAgentSteps", mover.holdAgentSteps());
             m.put("crowdSteps", mover.crowdSteps());
+            m.put("stopDutyWaits", mover.stopDutyWaits());
+            m.put("stopDutyAgentSteps", mover.stopDutyAgentSteps());
             m.put("orderHoldWaits", mover.orderHoldWaits());
             m.put("orderHoldAgentSteps", mover.orderHoldAgentSteps());
             m.put("orderHoldAssigned", mover.orderHoldAssigned());
@@ -476,6 +501,10 @@ public class DefaultAgentModule implements AgentModule {
         String declaredHold = prop(ctx, KEY_HOLD_STEPS);
         if (declaredHold != null) {
             applyOption(KEY_HOLD_STEPS, declaredHold);
+        }
+        String declaredStopDuty = prop(ctx, KEY_STOP_DUTY);
+        if (declaredStopDuty != null) {
+            applyOption(KEY_STOP_DUTY, declaredStopDuty);
         }
         applyLayerSwitches();
 

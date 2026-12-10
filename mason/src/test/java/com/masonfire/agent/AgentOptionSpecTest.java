@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(23, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期/解除/信任/就地避险/拥挤减速都应自述");
+        assertEquals(24, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期/解除/信任/就地避险/拥挤减速/参数化停都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -275,7 +275,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(21, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期/解除/信任/就地避险/拥挤减速可热改");
+        assertEquals(22, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期/解除/信任/就地避险/拥挤减速/参数化停可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -283,7 +283,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(23, perception.size());
+        assertEquals(24, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");

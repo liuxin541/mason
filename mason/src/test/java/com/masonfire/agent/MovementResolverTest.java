@@ -175,4 +175,50 @@ class MovementResolverTest {
         }
         assertEquals(0, m.orderHoldAgentSteps(), "清除后不应再有停令人·步");
     }
+
+    @Test
+    @DisplayName("AC-M1-52: 参数化停按占空比累计人·步，且周期固定 20")
+    void stopDuty_accumulatesByDutyRatio() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        assertEquals(0.0, m.stopDuty(), 1e-9, "默认关闭");
+        m.setStopDuty(0.4);
+        assertEquals(8, Math.round(0.4 * MovementResolver.STOP_DUTY_PERIOD), 1e-9);
+        // 跑 100 步 = 5 个周期，40% 应恰好停 40 步
+        for (int s = 1; s <= 100; s++) {
+            m.resolve(new double[g.size()], 500.0, s, 0.5);
+        }
+        assertEquals(40, m.stopDutyAgentSteps(), "100 步 × 0.4 = 40 个人·步");
+    }
+
+    @Test
+    @DisplayName("AC-M1-52: 参数化停与指令停令叠加时参数化优先，且两者观测分开计数")
+    void stopDuty_takesPrecedenceOverOrderHold() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        m.setOrderHold(5, 0, null, 500.0, 0);
+        m.setStopDuty(1.0);
+        for (int s = 1; s <= 10; s++) {
+            m.resolve(new double[g.size()], 500.0, s, 0.5);
+        }
+        assertEquals(10, m.stopDutyAgentSteps(), "占空比 1.0 = 全程停");
+        assertEquals(0, m.orderHoldAgentSteps(), "参数化停先消费，指令停令不再计一次");
+    }
+
+    @Test
+    @DisplayName("AC-M1-52: 清零占空比后逐步恢复通行")
+    void stopDuty_zeroRestoresMovement() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        m.setStopDuty(1.0);
+        m.resolve(new double[g.size()], 500.0, 1, 0.5);
+        assertEquals(1, m.stopDutyAgentSteps());
+        m.setStopDuty(0.0);
+        m.resolve(new double[g.size()], 500.0, 2, 0.5);
+        assertEquals(1, m.stopDutyAgentSteps(), "关闭后不再增加");
+        assertEquals(0, m.stopDutyWaits(), "本步无人被停");
+    }
 }
