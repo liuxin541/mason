@@ -1,6 +1,7 @@
 package com.masonfire.agent;
 
 import com.masonfire.grid.Grid2D;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -118,5 +119,60 @@ class MovementResolverTest {
         assertEquals(g.index(2, 3), r.cellIndex[0]);
         // 剩余累加器应保留
         assertEquals(0, r.moveAccumulatorMilli[0]); // 1000 - 1000 = 0
+    }
+
+    /** 一格朝墙的智能体：走不动，但停令计数与移动无关，便于精确数「停了几步」。 */
+    private MovementResolver stuckFacingWall(AgentRecords r, Grid2D g) {
+        int start = g.index(1, 1);
+        r.cellIndex[0] = start;
+        r.facing[0] = 6;
+        r.occupy(start);
+        return new MovementResolver(g, r, 2, 2, 1.0, 0.0);
+    }
+
+    @Test
+    @DisplayName("AC-M1-51: 占空比停令每 period 步只停 steps 步，其余照走")
+    void orderHoldDuty_stopsOnlyFractionOfSteps() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        // 每 5 步停 2 步：跑 3 个完整周期，恰好停 6 步
+        m.setOrderHold(2, 0, null, 500.0, 5);
+        assertEquals(5, m.orderHoldPeriod());
+        assertEquals(1, m.orderHoldAssigned());
+        for (int s = 1; s <= 15; s++) {
+            m.resolve(new double[g.size()], 500.0, s, 0.5);
+        }
+        assertEquals(6, m.orderHoldAgentSteps(), "15 步 × 2/5 占空比 = 6 个人·步");
+    }
+
+    @Test
+    @DisplayName("AC-M1-51: period=0 逐位等于一次性停令")
+    void orderHoldDuty_zeroPeriodKeepsOneShot() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        m.setOrderHold(3, 0, null, 500.0, 0);
+        assertEquals(0, m.orderHoldPeriod());
+        for (int s = 1; s <= 10; s++) {
+            m.resolve(new double[g.size()], 500.0, s, 0.5);
+        }
+        assertEquals(3, m.orderHoldAgentSteps(), "一次性停令用完就恢复，不会循环");
+    }
+
+    @Test
+    @DisplayName("AC-M1-51: 清除后占空比也一起归零")
+    void orderHoldDuty_clearedByClear() {
+        Grid2D g = exitCorridor();
+        AgentRecords r = new AgentRecords(1, g.size());
+        MovementResolver m = stuckFacingWall(r, g);
+        m.setOrderHold(2, 0, null, 500.0, 5);
+        m.clearOrderHold();
+        assertEquals(0, m.orderHoldPeriod());
+        assertEquals(0, m.orderHoldAssigned());
+        for (int s = 1; s <= 10; s++) {
+            m.resolve(new double[g.size()], 500.0, s, 0.5);
+        }
+        assertEquals(0, m.orderHoldAgentSteps(), "清除后不应再有停令人·步");
     }
 }

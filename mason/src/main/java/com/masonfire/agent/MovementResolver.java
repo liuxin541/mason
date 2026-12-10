@@ -51,6 +51,14 @@ public final class MovementResolver {
 
     /** 每人还剩多少步停令（0 = 无停令或已用完）。外部下发，一次用完自动解除。 */
     private int[] orderHoldLeft;
+    /** 占空比停令：每人每个周期里停几步（0 = 不参与）。 */
+    private int[] orderHoldStop;
+    /** 占空比停令：每人自下发以来走了多少步（取模得到相位）。 */
+    private int[] orderHoldPhase;
+    /** 停令周期长度（0 = 一次性停令）。 */
+    private int orderHoldPeriod;
+    /** 占空比相位：0 = 全员同相，1 = 按序号错开。 */
+    private int orderHoldStagger;
     /** 本步有多少人因停令原地不动（观测）。 */
     private int orderHoldWaits;
     /** 累计因停令停下的人·步（观测）。 */
@@ -73,12 +81,48 @@ public final class MovementResolver {
      * 而不是所有人锁到同一个绝对步号。这样先到先走，不会把停令变成一次全局暂停。
      */
     public void setOrderHold(int steps, int scope, double[] smoke, double smokeThreshold) {
+        setOrderHold(steps, scope, smoke, smokeThreshold, 0);
+    }
+
+    /**
+     * 下发一次停令，带占空比：{@code period>0} 时每 {@code period} 步停 {@code steps} 步并循环。
+     *
+     * <p>占空比是对「停令为什么只会变坏」的直接检验。§50/§51 的所有停法都是**常驻**的——
+     * 一旦停下就一直停到步数用完，人群在烟里积成一个静止的堵点。若把停令改成"走 N 步、
+     * 停 M 步"的节拍，它就退化成一种**可下发的错峰**，与 §49 里 {@code crowdSlowdown=0.03}
+     * 那种"轻度减速但绝不放弃前进"的物理错峰同构。两者的差别只剩一个：谁来决定错峰的相位。
+     *
+     * <p>{@code period=0} 时逐位等于既有的一次性停令，旧调用与旧实验全部不受影响。
+     */
+    public void setOrderHold(int steps, int scope, double[] smoke, double smokeThreshold, int period) {
+        setOrderHold(steps, scope, smoke, smokeThreshold, period, 0);
+    }
+
+    /**
+     * 下发一次停令，带占空比与相位。
+     *
+     * <p>{@code stagger=1} 时按序号把相位错开（{@code i % period}），同一时刻总有一部分人在走、
+     * 一部分人停着——这才是"错峰"；{@code stagger=0} 则是全员同相的节拍式暂停。
+     * 两者只差一个相位，可以直接隔离出"错峰"本身的效果。
+     */
+    public void setOrderHold(int steps, int scope, double[] smoke, double smokeThreshold,
+                             int period, int stagger) {
         int n = records.count;
         if (orderHoldLeft == null || orderHoldLeft.length < n) {
             orderHoldLeft = new int[n];
         }
+        if (orderHoldStop == null || orderHoldStop.length < n) {
+            orderHoldStop = new int[n];
+        }
+        if (orderHoldPhase == null || orderHoldPhase.length < n) {
+            orderHoldPhase = new int[n];
+        }
+        this.orderHoldPeriod = period < 0 ? 0 : period;
+        this.orderHoldStagger = stagger > 0 ? 1 : 0;
         for (int i = 0; i < n; i++) {
             orderHoldLeft[i] = 0;
+            orderHoldStop[i] = 0;
+            orderHoldPhase[i] = 0;
         }
         int assigned = 0;
 
@@ -112,7 +156,7 @@ public final class MovementResolver {
                 boolean dirty = smoke[records.cellIndex[i]] > median;
                 boolean sel = (scope == 3) == dirty;
                 if (sel) {
-                    orderHoldLeft[i] = steps < 0 ? 0 : steps;
+                    assignHold(i, steps);
                     assigned++;
                 }
             }
@@ -131,10 +175,31 @@ public final class MovementResolver {
             } else {
                 sel = false;
             }
-            orderHoldLeft[i] = sel ? (steps < 0 ? 0 : steps) : 0;
+            assignHold(i, sel ? steps : 0);
             if (sel) assigned++;
         }
         orderHoldAssigned = assigned;
+    }
+
+    /** 停令的落点：一次性模式写剩余步数，占空比模式写「每周期停几步」。 */
+    private void assignHold(int i, int steps) {
+        int v = steps < 0 ? 0 : steps;
+        if (orderHoldPeriod > 0) {
+            orderHoldStop[i] = v;
+            orderHoldPhase[i] = (orderHoldStagger > 0) ? (i % orderHoldPeriod) : 0;
+        } else {
+            orderHoldLeft[i] = v;
+        }
+    }
+
+    /** 当前停令的周期长度（0 = 一次性）。 */
+    public int orderHoldPeriod() {
+        return orderHoldPeriod;
+    }
+
+    /** 占空比相位模式：0 = 同相，1 = 错相。 */
+    public int orderHoldStagger() {
+        return orderHoldStagger;
     }
 
     /** 清除停令（不在本轮范围内的人也一并清零）。 */
@@ -144,6 +209,17 @@ public final class MovementResolver {
                 orderHoldLeft[i] = 0;
             }
         }
+        if (orderHoldStop != null) {
+            for (int i = 0; i < orderHoldStop.length; i++) {
+                orderHoldStop[i] = 0;
+            }
+        }
+        if (orderHoldPhase != null) {
+            for (int i = 0; i < orderHoldPhase.length; i++) {
+                orderHoldPhase[i] = 0;
+            }
+        }
+        orderHoldPeriod = 0;
         orderHoldAssigned = 0;
     }
 
@@ -291,7 +367,18 @@ public final class MovementResolver {
 
             // 指挥停令：优先于一切自动行为。它没有烟条件——指挥说停就停，
             // 这正是它和 holdSteps 的区别：后者是「看到烟才停」，前者是「被叫停」。
-            if (orderHoldLeft != null && i < orderHoldLeft.length && orderHoldLeft[i] > 0) {
+            if (orderHoldPeriod > 0
+                    && orderHoldStop != null && i < orderHoldStop.length && orderHoldStop[i] > 0) {
+                // 占空比：只有每个周期的前 steps 步停，其余照走。相位按人各自累计，
+                // 于是同一个周期长度下不同人被停的时刻并不对齐——这正是"错峰"。
+                int phase = orderHoldPhase[i] % orderHoldPeriod;
+                orderHoldPhase[i]++;
+                if (phase < orderHoldStop[i]) {
+                    orderHoldWaits++;
+                    orderHoldAgentSteps++;
+                    continue;
+                }
+            } else if (orderHoldLeft != null && i < orderHoldLeft.length && orderHoldLeft[i] > 0) {
                 orderHoldLeft[i]--;
                 orderHoldWaits++;
                 orderHoldAgentSteps++;

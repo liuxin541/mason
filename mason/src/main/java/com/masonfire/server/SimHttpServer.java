@@ -673,6 +673,30 @@ public final class SimHttpServer {
          * @return {@code null} 表示成功，否则返回错误码
          */
         String applyHold(String stepsRaw, String scopeRaw) {
+            return applyHold(stepsRaw, scopeRaw, null);
+        }
+
+        /**
+         * 停令的完整形态：{@code /hold?steps=N&scope=...&period=M}。
+         *
+         * <p>{@code period} 省略或 0 是一次性停令（§50 语义）；非零则变成**占空比**——
+         * 每 {@code period} 步停 {@code steps} 步、循环到结束。这条通道的意义是：
+         * §50/§51 测到的「停令只会变坏」很可能不是"停"本身有害，而是"停"被做成了常驻状态。
+         * 把它做成节拍，它就与 §49 那种自然错峰同构，且相位可以被指挥指定。
+         *
+         * @return {@code null} 表示成功，否则返回错误码
+         */
+        String applyHold(String stepsRaw, String scopeRaw, String periodRaw) {
+            return applyHold(stepsRaw, scopeRaw, periodRaw, null);
+        }
+
+        /**
+         * 停令的完整形态：{@code /hold?steps=N&scope=...&period=M&stagger=0|1}。
+         *
+         * <p>{@code stagger} 只在占空比模式下有意义：0 = 全员同相（一起走走停停），
+         * 1 = 按序号错开相位（各停各的节拍）。两者只差一个相位，正好隔离出「错峰」本身。
+         */
+        String applyHold(String stepsRaw, String scopeRaw, String periodRaw, String staggerRaw) {
             if (ctx == null) {
                 return "SIM-002: 仿真未加载";
             }
@@ -684,6 +708,20 @@ public final class SimHttpServer {
             }
             if (steps < 0 || steps > 200) {
                 return "CFG-001: steps 必须在 0..200";
+            }
+            int period = 0;
+            if (periodRaw != null && !periodRaw.trim().isEmpty()) {
+                try {
+                    period = Integer.parseInt(periodRaw.trim());
+                } catch (NumberFormatException e) {
+                    return "CFG-001: period 必须是整数";
+                }
+                if (period < 0 || period > 200) {
+                    return "CFG-001: period 必须在 0..200";
+                }
+                if (period > 0 && steps > period) {
+                    return "CFG-001: steps 不能大于 period";
+                }
             }
             String scope = scopeRaw == null ? "all" : scopeRaw.trim().toLowerCase(java.util.Locale.ROOT);
             int scopeCode;
@@ -700,12 +738,29 @@ public final class SimHttpServer {
             } else {
                 return "CFG-001: scope 必须是 all|odd|even|smoky|clean";
             }
+            int stagger = 0;
+            if (staggerRaw != null && !staggerRaw.trim().isEmpty()) {
+                try {
+                    stagger = Integer.parseInt(staggerRaw.trim());
+                } catch (NumberFormatException e) {
+                    return "CFG-001: stagger 必须是 0 或 1";
+                }
+                if (stagger != 0 && stagger != 1) {
+                    return "CFG-001: stagger 必须是 0 或 1";
+                }
+                if (period == 0) {
+                    return "CFG-001: stagger 只用于占空比（period>0）";
+                }
+            }
             ctx.orderHoldSteps = steps;
             ctx.orderHoldScope = scopeCode;
+            ctx.orderHoldPeriod = period;
+            ctx.orderHoldStagger = stagger;
             ctx.orderHoldStep = ctx.step;
             ctx.orderHoldVersion++;
-            appendIntervention(steps == 0 ? "hold_clear" : "hold_order",
-                    scope + ":" + steps, -1);
+            appendIntervention(steps == 0 ? "hold_clear" : (period > 0 ? "hold_duty" : "hold_order"),
+                    scope + ":" + steps + (period > 0 ? "/" + period + (stagger > 0 ? "@stagger" : "") : ""),
+                    -1);
             return null;
         }
 
@@ -1624,8 +1679,10 @@ public final class SimHttpServer {
             String q = ex.getRequestURI().getQuery();
             String steps = queryParam(q, "steps");
             String scope = queryParam(q, "scope");
+            String period = queryParam(q, "period");
+            String stagger = queryParam(q, "stagger");
             ObjectNode resp = mapper.createObjectNode();
-            String err = controller.applyHold(steps, scope);
+            String err = controller.applyHold(steps, scope, period, stagger);
             if (err != null) {
                 resp.put("ok", false).put("error", err);
                 sendJson(ex, resp);
@@ -1636,6 +1693,8 @@ public final class SimHttpServer {
             resp.put("step", c.step);
             resp.put("orderHoldSteps", c.orderHoldSteps);
             resp.put("orderHoldScope", c.orderHoldScope);
+            resp.put("orderHoldPeriod", c.orderHoldPeriod);
+            resp.put("orderHoldStagger", c.orderHoldStagger);
             resp.put("orderHoldStep", c.orderHoldStep);
             resp.put("consumedByModule", c.agentModule != null);
             resp.put("interventions", "interventions.jsonl");

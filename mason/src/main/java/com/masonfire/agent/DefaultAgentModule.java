@@ -351,6 +351,8 @@ public class DefaultAgentModule implements AgentModule {
             m.put("orderHoldWaits", mover.orderHoldWaits());
             m.put("orderHoldAgentSteps", mover.orderHoldAgentSteps());
             m.put("orderHoldAssigned", mover.orderHoldAssigned());
+            m.put("orderHoldPeriod", mover.orderHoldPeriod());
+            m.put("orderHoldStagger", mover.orderHoldStagger());
         }
         return m;
     }
@@ -606,7 +608,8 @@ public class DefaultAgentModule implements AgentModule {
             consumedOrderHoldVersion = ctx.orderHoldVersion;
             if (ctx.orderHoldSteps > 0) {
                 // 位置条件用真值（指挥看得见火场），不用每个 agent 自己的认知烟场
-                mover.setOrderHold(ctx.orderHoldSteps, ctx.orderHoldScope, truth, smokeAvoidThreshold);
+                mover.setOrderHold(ctx.orderHoldSteps, ctx.orderHoldScope, truth,
+                        smokeAvoidThreshold, ctx.orderHoldPeriod, ctx.orderHoldStagger);
             } else {
                 mover.clearOrderHold();
             }

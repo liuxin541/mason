@@ -614,6 +614,31 @@ class SimHttpServerTest {
         JsonNode badNum = M.readTree(text("/hold?steps=abc"));
         assertFalse(badNum.path("ok").asBoolean());
 
+        // 占空比：每 period 步停 steps 步，循环。省略 period 必须退回一次性停令。
+        JsonNode duty = M.readTree(text("/hold?steps=5&scope=all&period=20"));
+        assertTrue(duty.path("ok").asBoolean(), duty.toString());
+        assertEquals(5, duty.path("orderHoldSteps").asInt());
+        assertEquals(20, duty.path("orderHoldPeriod").asInt(), "占空比要能回显，否则实验分不清「常驻」和「错峰」");
+
+        JsonNode once = M.readTree(text("/hold?steps=15&scope=all"));
+        assertTrue(once.path("ok").asBoolean(), once.toString());
+        assertEquals(0, once.path("orderHoldPeriod").asInt(), "不带 period 时必须回到 §50 的一次性停令");
+
+        JsonNode badDuty = M.readTree(text("/hold?steps=25&period=20"));
+        assertFalse(badDuty.path("ok").asBoolean(), "steps 大于 period 等于全员常驻停，必须拒绝");
+        assertTrue(badDuty.path("error").asText().contains("period"), badDuty.toString());
+
+        JsonNode badPeriod = M.readTree(text("/hold?steps=5&period=201"));
+        assertFalse(badPeriod.path("ok").asBoolean());
+
+        JsonNode stagger = M.readTree(text("/hold?steps=5&period=20&stagger=1"));
+        assertTrue(stagger.path("ok").asBoolean(), stagger.toString());
+        assertEquals(1, stagger.path("orderHoldStagger").asInt(), "错相是占空比之外的第二自由度");
+
+        JsonNode badStagger = M.readTree(text("/hold?steps=5&stagger=1"));
+        assertFalse(badStagger.path("ok").asBoolean(), "没有 period 时相位毫无意义，必须拒绝");
+        assertTrue(badStagger.path("error").asText().contains("stagger"), badStagger.toString());
+
         JsonNode cleared = M.readTree(text("/hold?steps=0"));
         assertTrue(cleared.path("ok").asBoolean(), cleared.toString());
         assertEquals(0, cleared.path("orderHoldSteps").asInt(), "清除后停令步数归零");
