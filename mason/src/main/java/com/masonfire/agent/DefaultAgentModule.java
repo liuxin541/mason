@@ -40,6 +40,24 @@ public class DefaultAgentModule implements AgentModule {
     /** 承诺期的键：换完出口后多少步内不再改口。 */
     public static final String KEY_COMMIT_STEPS = "mason.behavior.commitSteps";
     /**
+     * 承诺期提前解除阈值的键。
+     *
+     * <p>承诺期的语义是「路已走了一半、不愿折返」，它是按时钟算的；但一条消息值不值得
+     * 让人折返，本质上看的是「新口比旧口好多少」。这个参数把承诺期从「按时钟锁定」
+     * 改成「按评分优势锁定」：冷却期内如果新口的 F/S/C 评分比旧口优出该阈值，就允许
+     * 提前改口。0=永不提前解除（与只有 {@link #KEY_COMMIT_STEPS} 时逐位一致）。
+     */
+    public static final String KEY_COMMIT_RELEASE = "mason.behavior.commitRelease";
+    /**
+     * 权威信任度的键。
+     *
+     * <p>指挥广播只改变了「我要去哪」，没有改变「我认为那条路有多危险」，于是一到评分环节
+     * 就被 F/S/C 打回来——这正是「广播到远净口反而 +69%」的机制。这个参数把「去哪儿」
+     * 换成「我信多少」：值越大，允许被指定的出口在评分上比自算最优差得越多，等价于
+     * 把广播从「改目标」升级成「改信念」。0=只信自己的评分（默认，逐位不变）。
+     */
+    public static final String KEY_AUTHORITY = "mason.behavior.authorityStrength";
+    /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
      * <p>注意：真正运行时的初值由场景 JSON 的原开关决定（见 {@link #init}），
@@ -96,6 +114,18 @@ public class DefaultAgentModule implements AgentModule {
     private int[] stepsSinceChoose;
     /** 承诺期拦下的改选次数（观测）。 */
     private int commitHolds;
+    /** 承诺期提前解除阈值（评分单位），0 = 永不提前解除。 */
+    private double commitRelease = 0.0;
+    /** 冷却期内被评分优势提前放行的改选次数（观测）。 */
+    private int commitReleases;
+    /** 冷却期内评分算不出来（NaN）而没能提前放行的次数（观测，用于区分「阈值太大」与「没数据」）。 */
+    private int commitReleaseNaNs;
+    /** 权威信任度（0..1），0 = 只信自己的评分。 */
+    private double authorityStrength = 0.0;
+    /** 信任度换算成评分容忍度的尺度（评分是 α·F+β·S+γ·C 的归一化和，2.0 已足以压过任何差值）。 */
+    private static final double AUTHORITY_MARGIN_SCALE = 2.0;
+    /** 因信任权威而采纳「评分上更差」的出口的次数（观测）。 */
+    private int authorityOverrides;
 
     @Override
     public String id() { return ID; }
@@ -168,6 +198,12 @@ public class DefaultAgentModule implements AgentModule {
         out.add(AgentOptionSpec.ofIntHot(KEY_COMMIT_STEPS, "0", "0", "200", "step",
                 "承诺期（改口冷却）",
                 "换完出口后这么多步内不再改口。0=随时可改（默认，逐位不变）。调大即模拟「路已走了一半、不愿折返」，用来量任何一条消息的有效期究竟有多短"));
+        out.add(AgentOptionSpec.ofDoubleHot(KEY_COMMIT_RELEASE, "0", "0", "1", "",
+                "承诺可提前解除的评分优势",
+                "冷却期内，若新出口的 F/S/C 评分比旧出口优出这个量，就允许立刻改口。0=一律等满承诺期（默认）。它把承诺期从「按时钟锁定」改成「按信息强度锁定」——早到的正确消息之所以白费，正是因为在冷却期里它没有这条通道"));
+        out.add(AgentOptionSpec.ofDoubleHot(KEY_AUTHORITY, "0", "0", "1", "",
+                "指挥广播的信任度",
+                "被指定的出口允许比自算最优差多少（0=完全不信，只把它当建议却仍在评分里被推翻；1=完全信任，指定即执行）。这是「广播无效」与「广播生效」之间的唯一开关：它决定消息是只改目标，还是连信念一起改"));
         return out;
     }
 
@@ -196,6 +232,24 @@ public class DefaultAgentModule implements AgentModule {
                 return false;
             }
         }
+        if (KEY_COMMIT_RELEASE.equals(key)) {
+            try {
+                double v = Double.parseDouble(value.trim());
+                commitRelease = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+        if (KEY_AUTHORITY.equals(key)) {
+            try {
+                double v = Double.parseDouble(value.trim());
+                authorityStrength = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return false;
     }
 
@@ -211,6 +265,14 @@ public class DefaultAgentModule implements AgentModule {
         if (KEY_COMMIT_STEPS.equals(key)) {
             return String.valueOf(commitSteps);
         }
+        if (KEY_COMMIT_RELEASE.equals(key)) {
+            return commitRelease == Math.rint(commitRelease)
+                    ? String.valueOf((long) commitRelease) : String.valueOf(commitRelease);
+        }
+        if (KEY_AUTHORITY.equals(key)) {
+            return authorityStrength == Math.rint(authorityStrength)
+                    ? String.valueOf((long) authorityStrength) : String.valueOf(authorityStrength);
+        }
         return null;
     }
 
@@ -222,6 +284,11 @@ public class DefaultAgentModule implements AgentModule {
         m.put("herdingMargin", herdingMargin);
         m.put("commitSteps", commitSteps);
         m.put("commitHolds", commitHolds);
+        m.put("commitRelease", commitRelease);
+        m.put("commitReleases", commitReleases);
+        m.put("commitReleaseNaNs", commitReleaseNaNs);
+        m.put("authorityStrength", authorityStrength);
+        m.put("authorityOverrides", authorityOverrides);
         return m;
     }
 
@@ -328,6 +395,14 @@ public class DefaultAgentModule implements AgentModule {
         String declaredCommit = prop(ctx, KEY_COMMIT_STEPS);
         if (declaredCommit != null) {
             applyOption(KEY_COMMIT_STEPS, declaredCommit);
+        }
+        String declaredRelease = prop(ctx, KEY_COMMIT_RELEASE);
+        if (declaredRelease != null) {
+            applyOption(KEY_COMMIT_RELEASE, declaredRelease);
+        }
+        String declaredAuthority = prop(ctx, KEY_AUTHORITY);
+        if (declaredAuthority != null) {
+            applyOption(KEY_AUTHORITY, declaredAuthority);
         }
         applyLayerSwitches();
 
@@ -540,6 +615,11 @@ public class DefaultAgentModule implements AgentModule {
             int chosen;
             int pref = preferredExitFor(i, cell);
             double prefMargin = preferenceMargin();
+            boolean authorityPref = pref >= 0 && authorityStrength > 0.0;
+            if (authorityPref) {
+                double am = authorityStrength * AUTHORITY_MARGIN_SCALE;
+                if (am > prefMargin) prefMargin = am;
+            }
             if (pref < 0 && herdExit >= 0) {
                 pref = herdExit;          // 显式偏好（指挥广播/知识传播）优先于从众
                 prefMargin = herdingMargin;
@@ -555,14 +635,39 @@ public class DefaultAgentModule implements AgentModule {
             }
             // 承诺期：刚定下的口，头 commitSteps 步内不因别人的消息或更优评分而改口。
             // 前提是旧口仍然可达——门被烟封死了还硬撑，等于原地不动。
+            // commitRelease > 0 时改为「按信息强度解锁」：新口的 F/S/C 评分比旧口优出阈值
+            // 才提前放行，否则仍然等满冷却期。0 时逐位等于纯时钟承诺期。
             if (chosen >= 0 && before >= 0 && chosen != before && commitSteps > 0
                     && stepsSinceChoose != null && stepsSinceChoose[i] < commitSteps
                     && before < myFlow.exitCount()
                     && myFlow.field(before).isReachable(cell)) {
-                chosen = before;
-                commitHolds++;
+                boolean release = false;
+                if (authorityPref) {
+                    // 信任权威：被指定的口在冷却期内也能改过去。承诺期防的是「自己摇摆」，
+                    // 不是防上级改主意——把两者混为一谈，就会出现「广播已采纳 4764 步、
+                    // 却仍被按回 576 次」这种自相矛盾的状态。
+                    release = true;
+                } else if (commitRelease > 0.0) {
+                    double scoreOld = exitChooser.scoreOf(myFlow, cell, before);
+                    double scoreNew = exitChooser.scoreOf(myFlow, cell, chosen);
+                    if (!Double.isNaN(scoreOld) && !Double.isNaN(scoreNew)
+                            && scoreOld - scoreNew >= commitRelease) {
+                        release = true;
+                    } else if (Double.isNaN(scoreOld) || Double.isNaN(scoreNew)) {
+                        commitReleaseNaNs++;
+                    }
+                }
+                if (release) {
+                    commitReleases++;
+                } else {
+                    chosen = before;
+                    commitHolds++;
+                }
             }
             if (chosen >= 0) {
+                if (authorityPref && chosen == pref) {
+                    authorityOverrides++;
+                }
                 records.chosenExit[i] = (short) chosen;
                 int d = myFlow.field(chosen).directionAt(cell);
                 if (d >= 0) records.facing[i] = (byte) d;
@@ -596,6 +701,11 @@ public class DefaultAgentModule implements AgentModule {
     /** 偏好出口的容忍阈值（评分单位，0 表示只有不劣于最优才采纳）；默认 0。 */
     protected double preferenceMargin() {
         return 0.0;
+    }
+
+    /** 当前权威信任度（子类需要把"被指定的出口"当偏好注入时读它）。 */
+    protected final double authorityStrength() {
+        return authorityStrength;
     }
 
     /**

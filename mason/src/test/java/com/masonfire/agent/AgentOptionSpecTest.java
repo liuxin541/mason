@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(19, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期都应自述");
+        assertEquals(21, specs.size(), "perception 十六项 + 父类策略零件 + 从众容忍度 + 承诺期/解除阈值都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -143,6 +143,27 @@ class AgentOptionSpecTest {
     }
 
     @Test
+    @DisplayName("AC-M1-46a: 承诺解除阈值的默认值必须是「永不提前解除」")
+    void commitReleaseDefaultsToDisabled() {
+        AgentOptionSpec rel = findByKey("mason.behavior.commitRelease");
+        assertEquals(AgentOptionSpec.DOUBLE, rel.type());
+        assertEquals("0", rel.dflt(), "默认 0，否则纯承诺期的既有结论全部失效");
+        assertTrue(rel.hot(), "阈值是标量，改了下一步就生效");
+        assertRejects(rel, "1.5", "上界 1：评分是 α·F+β·S+γ·C 的归一化和");
+        assertRejects(rel, "-0.1", "负阈值等于无条件解除，语义会退化成关掉承诺期");
+        assertEquals("0", findByKey("mason.behavior.commitSteps").dflt(),
+                "承诺期本身默认仍为 0（随时可改），与解除阈值互不影响");
+    }
+
+    @Test
+    @DisplayName("AC-M1-46b: 单口评分算不出来时必须返回 NaN，不能被当成「很好」")
+    void scoreOfRejectsUnscorable() {
+        ExitChooser chooser = new ExitChooser(0.5, 0.5, 0.0, 1e-9, 100.0, 1.0);
+        assertTrue(Double.isNaN(chooser.scoreOf(null, 0, 0)), "没有流场就没有评分");
+        assertTrue(Double.isNaN(chooser.scoreOf(null, 0, -1)), "负下标不是出口");
+    }
+
+    @Test
     @DisplayName("AC-M1-36a: 多选型接受任意子集（含空=全关），拒绝未知零件")
     void layerSpecAcceptsSubsets() {
         AgentOptionSpec layers = findByKey("mason.behavior.layers");
@@ -232,7 +253,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(17, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期可热改");
+        assertEquals(19, hotKeys.size(), "九项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度 + 承诺期与解除阈值可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -240,7 +261,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(19, perception.size());
+        assertEquals(21, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");

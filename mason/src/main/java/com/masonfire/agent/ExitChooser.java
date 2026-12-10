@@ -42,6 +42,46 @@ public final class ExitChooser {
     }
 
     /**
+     * 单个出口在当前 cell 的 F/S/C 评分，供外部比较「新旧两个口差多少」用。
+     *
+     * <p>归一化基准与 {@link #choose(FlowFieldSet, int, int, double)} 完全一致（全程 maxCost，
+     * 即只在全局可见出口里取最大而不是候选集合内取最大），这样它算出来的差值与
+     * {@code choose} 内部的排序是同一把尺子。不可达、剂量 NaN、下标越界一律返回
+     * {@link Double#NaN}，调用方必须自己判 NaN——「算不出评分」不能被当成「评分很好」。
+     *
+     * @param set     出口流场集合
+     * @param cellIdx 当前 cell 索引
+     * @param exitIdx 出口序号
+     * @return 该出口的评分；无法评分时 NaN
+     */
+    public double scoreOf(FlowFieldSet set, int cellIdx, int exitIdx) {
+        if (set == null || exitIdx < 0 || exitIdx >= set.exitCount()) {
+            return Double.NaN;
+        }
+        float maxCost = 1.0f;
+        int e = set.exitCount();
+        for (int i = 0; i < e; i++) {
+            float c = set.field(i).costAt(cellIdx);
+            if (c != FlowField.INF && c > maxCost) {
+                maxCost = c;
+            }
+        }
+        FlowField ff = set.field(exitIdx);
+        if (!ff.isReachable(cellIdx)) {
+            return Double.NaN;
+        }
+        float rawFlow = ff.costAt(cellIdx);
+        float rawDose = set.dose(exitIdx).doseAt(cellIdx);
+        if (Float.isNaN(rawDose)) {
+            return Double.NaN;
+        }
+        double f = rawFlow / maxCost;
+        double s = Math.min(1.0, (rawDose * dtCell) / Math.max(1e-9, incapacitationDose));
+        double c = (crowd != null) ? crowd.pathCrowdAt(exitIdx, cellIdx) : 0.0;
+        return alpha * f + beta * s + gamma * c;
+    }
+
+    /**
      * 带「偏好出口」的选择，供协同类模块注入集体信息（社会传播得到的出口）。
      *
      * <p>语义：先按 F/S/C 求出最优出口与最优评分；若 {@code preferredExit} 可用（可达且剂量有限）

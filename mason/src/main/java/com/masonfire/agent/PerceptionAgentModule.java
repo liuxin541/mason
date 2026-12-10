@@ -330,7 +330,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         String v = value.trim();
         try {
-            if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)) {
+            if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)
+                    || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)) {
                 // 策略零件与其容忍度是父类的，转发；热改后立即对下一步生效
                 return super.applyOption(key, v);
             }
@@ -400,7 +401,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         }
         if ("mason.perception.radiusCells".equals(key)) {
             return String.valueOf(radiusCells);
-        } else if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)) {
+        } else if (KEY_LAYERS.equals(key) || KEY_HERDING_MARGIN.equals(key) || KEY_COMMIT_STEPS.equals(key)
+                || KEY_COMMIT_RELEASE.equals(key) || KEY_AUTHORITY.equals(key)) {
             return super.optionValue(key);
         } else if ("mason.perception.smokeBlock".equals(key)) {
             return trimNum(smokeBlock);
@@ -625,6 +627,15 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
      */
     @Override
     protected int preferredExitFor(int agent, int cell) {
+        // 权威广播：信任度 > 0 时把广播口当「偏好」注入。广播原本只进候选集合，
+        // 一旦评分发现它更差就被推翻（guidanceRejected）——这正是「消息只改目标、
+        // 没改信念」的表现。信任度给的就是那点「明知它更远也认」的容忍度。
+        if (authorityStrength() > 0.0) {
+            int g = guidanceExitIndex();
+            if (g >= 0 && g < flowFor(agent).exitCount()) {
+                return g;
+            }
+        }
         if (!queueAware || exitQueue == null || sighted == null
                 || agent < 0 || agent >= sighted.length) {
             return -1;
