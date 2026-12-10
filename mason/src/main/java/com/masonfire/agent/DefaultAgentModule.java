@@ -65,6 +65,8 @@ public class DefaultAgentModule implements AgentModule {
      * 只按真值收剂量。
      */
     public static final String KEY_HOLD_STEPS = "mason.behavior.holdSteps";
+    /** 拥挤减速强度（0-1，默认 0）。 */
+    public static final String KEY_CROWD_SLOWDOWN = "mason.behavior.crowdSlowdown";
     /**
      * 面板展示用的默认层组合（框架能力全集）。
      *
@@ -132,6 +134,8 @@ public class DefaultAgentModule implements AgentModule {
     private double authorityStrength = 0.0;
     /** 就地避险步数（0 = 关闭），热改时同步给 {@link MovementResolver}。 */
     private int holdSteps = 0;
+    /** 拥挤减速强度：0=关闭（默认，逐位不变）。 */
+    private double crowdSlowdown = 0.0;
     /** 信任度换算成评分容忍度的尺度（评分是 α·F+β·S+γ·C 的归一化和，2.0 已足以压过任何差值）。 */
     private static final double AUTHORITY_MARGIN_SCALE = 2.0;
     /** 因信任权威而采纳「评分上更差」的出口的次数（观测）。 */
@@ -217,6 +221,9 @@ public class DefaultAgentModule implements AgentModule {
         out.add(AgentOptionSpec.ofIntHot(KEY_HOLD_STEPS, "0", "0", "30", "step",
                 "就地避险（原地等待）",
                 "前方一格被烟挡住时，不闯也不绕，原地等最多这么多步。0=关闭（默认，逐位不变）。它是唯一一个「不动」的动作：等不等于安全，取决于烟在扩散还是在消散——这条参数就是把这个问题问出来"));
+        out.add(AgentOptionSpec.ofDoubleHot(KEY_CROWD_SLOWDOWN, "0", "0", "1", "",
+                "拥挤减速强度",
+                "速度按前方一格的占用率线性下降：0=容量仍是硬台阶（默认，逐位不变），1=占满即降到原速的十分之一。真实疏散里人挡人，这条参数把「互相挡路」这个物理事实接进模型——也是判断「分流指挥是否有用」的前置条件：若人不互相挡路，把人群分到两个门确实不该有收益"));
         return out;
     }
 
@@ -275,6 +282,18 @@ public class DefaultAgentModule implements AgentModule {
                 return false;
             }
         }
+        if (KEY_CROWD_SLOWDOWN.equals(key)) {
+            try {
+                double v = Double.parseDouble(value.trim());
+                crowdSlowdown = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+                if (mover != null) {
+                    mover.setCrowdSlowdown(crowdSlowdown);
+                }
+                return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return false;
     }
 
@@ -301,6 +320,10 @@ public class DefaultAgentModule implements AgentModule {
         if (KEY_HOLD_STEPS.equals(key)) {
             return String.valueOf(holdSteps);
         }
+        if (KEY_CROWD_SLOWDOWN.equals(key)) {
+            return crowdSlowdown == Math.rint(crowdSlowdown)
+                    ? String.valueOf((long) crowdSlowdown) : String.valueOf(crowdSlowdown);
+        }
         return null;
     }
 
@@ -318,9 +341,11 @@ public class DefaultAgentModule implements AgentModule {
         m.put("authorityStrength", authorityStrength);
         m.put("authorityOverrides", authorityOverrides);
         m.put("holdSteps", holdSteps);
+        m.put("crowdSlowdown", crowdSlowdown);
         if (mover != null) {
             m.put("holdWaits", mover.holdWaits());
             m.put("holdAgentSteps", mover.holdAgentSteps());
+            m.put("crowdSteps", mover.crowdSteps());
         }
         return m;
     }
@@ -436,6 +461,10 @@ public class DefaultAgentModule implements AgentModule {
         String declaredAuthority = prop(ctx, KEY_AUTHORITY);
         if (declaredAuthority != null) {
             applyOption(KEY_AUTHORITY, declaredAuthority);
+        }
+        String declaredCrowd = prop(ctx, KEY_CROWD_SLOWDOWN);
+        if (declaredCrowd != null) {
+            applyOption(KEY_CROWD_SLOWDOWN, declaredCrowd);
         }
         String declaredHold = prop(ctx, KEY_HOLD_STEPS);
         if (declaredHold != null) {

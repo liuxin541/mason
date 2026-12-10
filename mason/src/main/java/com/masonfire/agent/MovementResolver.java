@@ -46,6 +46,28 @@ public final class MovementResolver {
     private int holdWaits;
     /** 累计等待的「人·步」（观测，比人数更能说明代价）。 */
     private long holdAgentSteps;
+    /** 本步有多少人被拥挤减速过（观测，用来确认参数真的触发了）。 */
+    private int crowdSteps;
+
+    /**
+     * 拥挤减速强度（0 = 关闭，逐位等于既有行为）。
+     *
+     * <p>既有模型里容量是个硬台阶：{@code occupancy < cap} 全速进，满了就完全进不去。
+     * 真实疏散不是台阶——人越多越挤、越挤越慢。这条参数把台阶换成斜率：
+     * 速度按前方一格的占用率线性下降。它也是「分流指挥为什么没用」的直接嫌疑：
+     * 如果互相不挡路，把人分到两个门确实没有任何收益。
+     */
+    private double crowdSlowdown;
+
+    /** 运行中热改拥挤减速（{@code mason.behavior.crowdSlowdown}）。 */
+    public void setCrowdSlowdown(double v) {
+        this.crowdSlowdown = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+    }
+
+    /** 当前拥挤减速强度。 */
+    public double crowdSlowdown() {
+        return crowdSlowdown;
+    }
 
     /** 运行中热改就地避险步数（{@code mason.behavior.holdSteps}）。 */
     public void setHoldSteps(int steps) {
@@ -60,6 +82,11 @@ public final class MovementResolver {
     /** 累计等待的人·步。 */
     public long holdAgentSteps() {
         return holdAgentSteps;
+    }
+
+    /** 本步被拥挤减速的人数。 */
+    public int crowdSteps() {
+        return crowdSteps;
     }
 
     /** 运行中开关侧向避让（{@code mason.behavior.layers} 去掉 {@code lateral} 时置 false）。 */
@@ -137,6 +164,7 @@ public final class MovementResolver {
                         int step, double dt) {
         int n = records.count;
         holdWaits = 0;
+        crowdSteps = 0;
         if (holdSteps > 0 && (holdStreak == null || holdStreak.length < n)) {
             holdStreak = new int[n];
         }
@@ -168,6 +196,22 @@ public final class MovementResolver {
 
             double smokeRatio = Math.min(1.0, smokeHere / Math.max(1e-9, this.smokeAvoidThreshold));
             int effectiveMilli = (int) Math.rint(baseSpeedMilli * (1.0 - smokeSpeedPenalty * smokeRatio));
+
+            // 拥挤减速：容器能力不是台阶而是斜率——前方一格越满，走进去越慢。
+            // 下限锁在 baseSpeed 的 1/10：没有这条下限，满占用 + 强度 1.0 会让速度归零，
+            // 而容量已满时主方向本来就会被拦，两者叠加会造出无法解除的死锁。
+            if (crowdSlowdown > 0.0) {
+                int[] df = deltaFromFacing(records.facing[i] & 7);
+                int fx = grid.ix(cellIdx) + df[0];
+                int fy = grid.iy(cellIdx) + df[1];
+                if (grid.inBounds(fx, fy)) {
+                    int fi = grid.index(fx, fy);
+                    double load = Math.min(1.0, (double) records.occupancy(fi) / Math.max(1, capAt(fi)));
+                    int slowed = (int) Math.rint(effectiveMilli * (1.0 - crowdSlowdown * load));
+                    effectiveMilli = Math.max(baseSpeedMilli / 10, slowed);
+                    crowdSteps++;
+                }
+            }
 
             records.moveAccumulatorMilli[i] += (int) Math.rint(effectiveMilli * dt);
 
