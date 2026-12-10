@@ -22,7 +22,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34a: perception 自述覆盖代码里读的全部参数，且键名都在 mason. 命名空间")
     void perceptionDeclaresAllKeysItReads() {
         List<AgentOptionSpec> specs = new PerceptionAgentModule().optionSpecs();
-        assertEquals(14, specs.size(), "perception 十二项 + 父类策略零件 + 从众容忍度都应自述");
+        assertEquals(15, specs.size(), "perception 十三项 + 父类策略零件 + 从众容忍度都应自述");
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (AgentOptionSpec s : specs) {
             assertTrue(s.key().startsWith("mason.perception.") || s.key().startsWith("mason.behavior."),
@@ -46,6 +46,7 @@ class AgentOptionSpecTest {
         assertTrue(keys.contains("mason.perception.revealStepCells"));
         assertTrue(keys.contains("mason.perception.revealLockRatio"));
         assertTrue(keys.contains("mason.perception.revealStableSteps"));
+        assertTrue(keys.contains("mason.perception.fovDeg"));
         assertTrue(keys.contains("mason.behavior.layers"), "策略零件多选必须能在面板上组合");
     }
 
@@ -82,6 +83,36 @@ class AgentOptionSpecTest {
         assertEquals(64, PerceptionAgentModule.rampRadius(8, 64, 0.5, 1000), "必须封顶在 revealMaxCells");
         assertEquals(8, PerceptionAgentModule.rampRadius(8, 64, 0.0, 100), "perStep=0 = 不放宽");
         assertEquals(1, PerceptionAgentModule.rampRadius(0, 64, 0.5, 0), "半径下界是 1");
+    }
+
+    @Test
+    @DisplayName("AC-M1-42b: 视野角是纯几何判据，0=全向不改变任何既有行为")
+    void fovConeGeometry() {
+        AgentOptionSpec fov = findByKey("mason.perception.fovDeg");
+        assertEquals(AgentOptionSpec.INT, fov.type());
+        assertEquals("0", fov.dflt(), "默认必须全向，否则既有基线全部漂移");
+        assertTrue(fov.hot(), "视野角是标量，改了下一步就生效");
+        assertRejects(fov, "400", "上界 360");
+
+        // 0 与 360 都是全向：任何方向都放行（默认零漂移的唯一保证）
+        assertTrue(PerceptionAgentModule.inCone(2, 0, 1, 0), "全向时背对也放行");
+        assertTrue(PerceptionAgentModule.inCone(2, 0, 1, 360), "360° 等价于全向");
+
+        // facing=2 是正东。90° 锥：正东放行，正南/正北都刚好在边界上
+        assertTrue(PerceptionAgentModule.inCone(2, 10, 0, 90), "正前方");
+        assertTrue(PerceptionAgentModule.inCone(2, 1, 1, 90), "45° 恰好是边界（含）");
+        assertFalse(PerceptionAgentModule.inCone(2, 0, 5, 90), "正侧方在 90° 锥外");
+        assertFalse(PerceptionAgentModule.inCone(2, -10, 0, 90), "正后方看不见");
+
+        // 180° 锥：整个前半平面，侧方与后方分开
+        assertTrue(PerceptionAgentModule.inCone(2, 5, 0, 180), "正前方");
+        assertTrue(PerceptionAgentModule.inCone(2, 5, 5, 180), "斜前 45°");
+        assertTrue(PerceptionAgentModule.inCone(2, 2, 5, 180), "侧前方（角度 < 90°）");
+        assertFalse(PerceptionAgentModule.inCone(2, -1, 0, 180), "正后方仍在锥外");
+
+        // 对角朝向也按真实单位向量算，不是按分量比
+        assertTrue(PerceptionAgentModule.inCone(3, 1, 1, 60), "facing=3 是东南，目标同向");
+        assertFalse(PerceptionAgentModule.inCone(3, 1, -1, 60), "东北与东南差 90°");
     }
 
     @Test
@@ -174,7 +205,7 @@ class AgentOptionSpecTest {
                 "smokeAware 要重建认知烟场数组，必须走重建");
         assertFalse(hotKeys.contains("mason.perception.perAgentSmoke"),
                 "perAgentSmoke 要重建 per-agent 流场数组，必须走重建");
-        assertEquals(12, hotKeys.size(), "五项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
+        assertEquals(13, hotKeys.size(), "六项感知标量 + 五项投放节奏 + 零件组合 + 从众容忍度可热改");
         assertTrue(hotKeys.contains("mason.behavior.layers"), "零件组合改了下一步就生效，可热改");
     }
 
@@ -182,7 +213,7 @@ class AgentOptionSpecTest {
     @DisplayName("AC-M1-34d: 注册表按模块建索引；未声明的模块得到空表")
     void registryIndexesSpecsPerModule() {
         Map<String, AgentOptionSpec> perception = AgentModuleRegistry.optionSpecIndex("perception");
-        assertEquals(14, perception.size());
+        assertEquals(15, perception.size());
         assertTrue(perception.containsKey("mason.perception.perAgentSmoke"));
         assertTrue(AgentModuleRegistry.optionSpecIndex("mock").isEmpty(), "mock 不声明参数");
         assertTrue(AgentModuleRegistry.optionSpecsOf("no-such-module").isEmpty(), "未注册返回空表");
@@ -210,4 +241,5 @@ class AgentOptionSpecTest {
         assertEquals(AgentOptionSpec.CODE_BAD_OPTION, e.code());
     }
 }
+
 

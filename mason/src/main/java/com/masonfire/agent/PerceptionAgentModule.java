@@ -145,6 +145,43 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
     /** 已锁人数 / 活动人数（0~1）。 */
     private double lockedRatio;
 
+    // ------------------------------------------------------------------
+    // 视野方向性（fovDeg）
+    //
+    // 半径决定"能看多远"，方向决定"看得见哪一边"。这两件事此前被当成同一件事（全向圆）。
+    // 打开方向后会出现回音室：朝哪边走 → 只看得见那个方向的烟和门 → 更坚定朝那边走。
+    // 默认 0 = 全向，逐位等于既有行为。
+    // ------------------------------------------------------------------
+
+    /** 水平视野角（度）；0 或 360 = 全向（默认）。 */
+    private int fovDeg = 0;
+
+    /** 方向码 → 单位向量分量：0=北，2=东，4=南，6=西，奇数为对角。 */
+    private static final double[] FACE_X = {0, 1, 1, 1, 0, -1, -1, -1};
+    private static final double[] FACE_Y = {-1, -1, 0, 1, 1, 1, 0, -1};
+
+    /**
+     * 目标向量是否落在以 {@code facing} 为轴、张角 {@code fovDeg} 的锥内。
+     *
+     * <p>纯几何，抽成静态：为了测这条判据不该拖起整个仿真。{@code fovDeg} 为 0 或 ≥360
+     * 一律放行（全向），这是默认零漂移的关键。
+     */
+    public static boolean inCone(int facing, double dx, double dy, int fovDeg) {
+        if (fovDeg <= 0 || fovDeg >= 360) {
+            return true;
+        }
+        double l2 = Math.sqrt(dx * dx + dy * dy);
+        if (l2 < 1e-9) {
+            return true;   // 目标就在脚下：方向无意义
+        }
+        int f = facing & 7;
+        double hx = FACE_X[f];
+        double hy = FACE_Y[f];
+        double l1 = Math.sqrt(hx * hx + hy * hy);
+        double cos = (hx * dx + hy * dy) / (l1 * l2);
+        return cos >= Math.cos(Math.toRadians(fovDeg * 0.5)) - 1e-9;
+    }
+
     /** 本步真正生效的视觉半径（cell）：fixed 等于 {@link #radiusCells}。 */
     public int effectiveRadius() {
         return clamp((int) Math.floor(revealRadius), 1, 256);
@@ -245,6 +282,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 revealLockRatio = clamp(Double.parseDouble(v), 0.0, 1.0);
             } else if ("mason.perception.revealStableSteps".equals(key)) {
                 revealStableSteps = clamp(Integer.parseInt(v), 1, 500);
+            } else if ("mason.perception.fovDeg".equals(key)) {
+                fovDeg = clamp(Integer.parseInt(v), 0, 360);
             } else {
                 return false;
             }
@@ -286,6 +325,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             return trimNum(revealLockRatio);
         } else if ("mason.perception.revealStableSteps".equals(key)) {
             return String.valueOf(revealStableSteps);
+        } else if ("mason.perception.fovDeg".equals(key)) {
+            return String.valueOf(fovDeg);
         } else if ("mason.perception.smokeAware".equals(key)) {
             return String.valueOf(smokeAware);
         } else if ("mason.perception.perAgentSmoke".equals(key)) {
@@ -351,7 +392,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                         "adaptive 专用：出口选择连续稳定的人占比达到此值即停止放大。0 = 立刻冻，1 = 永不冻"),
                 AgentOptionSpec.ofIntHot("mason.perception.revealStableSteps", "30", "1", "500", "step",
                         "锁定判据：连续稳定步数",
-                        "出口选择连续这么多步不变才算「已锁」。实测 split-exit 的锁定发生在 70~140 步，30 步判据能分开「犹豫」与「已定」")));
+                        "出口选择连续这么多步不变才算「已锁」。实测 split-exit 的锁定发生在 70~140 步，30 步判据能分开「犹豫」与「已定」"),
+                AgentOptionSpec.ofIntHot("mason.perception.fovDeg", "0", "0", "360", "°",
+                        "水平视野角",
+                        "0 = 全向（默认，只看半径）。设为 90~180 后，人只看得见朝向前方锥内的烟与出口——半径管「看多远」，它管「看哪一边」")));
         return out;
     }
 
@@ -379,6 +423,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         this.revealFrozenStep = -1;
         this.lastStep = 0;
         this.lockedRatio = 0.0;
+        this.fovDeg = clamp(intProp(ctx, "mason.perception.fovDeg", 0), 0, 360);
         if (smokeAware) {
             this.knownSmoke = new double[gridView().size()];
         }
@@ -567,14 +612,15 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             if (cell < 0) continue;
             int cx = g.ix(cell);
             int cy = g.iy(cell);
+            int facing = rec.facing[i] & 7;
             // 烟感知与"出口是否看全"无关：出口都看全了也照样只看得见身边的烟
             if (smokeAware) {
-                observeSmoke(g, smoke, cx, cy, i);
+                observeSmoke(g, smoke, cx, cy, i, facing);
             }
             if (fullMask >= 0 && sighted[i] == fullMask) continue;   // 全都看见过，跳过
             for (int x = 0; x < e; x++) {
                 if ((sighted[i] & (1 << x)) != 0) continue;
-                if (visible(g, smoke, cx, cy, exitCells[x])) {
+                if (visible(g, smoke, cx, cy, exitCells[x], facing)) {
                     sighted[i] |= (1 << x);
                     if (firstSightStep[i] < 0) firstSightStep[i] = ctx.step;
                 }
@@ -664,7 +710,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
      * <p>只处理"真的有烟"的 cell（其余按 0 = 未见即无烟），因此代价与烟区面积成正比，
      * 不随网格面积涨。
      */
-    private void observeSmoke(Grid2D g, double[] truth, int cx, int cy, int agent) {
+    private void observeSmoke(Grid2D g, double[] truth, int cx, int cy, int agent, int facing) {
         if (truth == null || knownSmoke == null) {
             return;
         }
@@ -683,6 +729,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
                 boolean newForShared = v > 1e-6 && v > knownSmoke[idx];
                 boolean newForMine = mine != null && v > 1e-6 && v > mine[idx];
                 if (!newForShared && !newForMine) {
+                    continue;
+                }
+                // 视野角：先判方向再判遮挡，Bresenham 最贵所以放最后
+                if (!inCone(facing, x - cx, y - cy, fovDeg)) {
                     continue;
                 }
                 if (occlusion && !lineOfSight(g, cx, cy, x, y)) {
@@ -758,8 +808,8 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return false;
     }
 
-    /** 出口是否可见：距离 + Bresenham 视线（墙 / 浓烟都算遮挡）。 */
-    private boolean visible(Grid2D g, double[] smoke, int cx, int cy, int[] cells) {
+    /** 出口是否可见：距离 + 视野锥 + Bresenham 视线（墙 / 浓烟都算遮挡）。 */
+    private boolean visible(Grid2D g, double[] smoke, int cx, int cy, int[] cells, int facing) {
         if (cells == null) return false;
         int r = effectiveRadius();
         for (int k = 0; k < cells.length; k++) {
@@ -767,6 +817,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
             int ex = g.ix(ec);
             int ey = g.iy(ec);
             if (Math.abs(ex - cx) > r || Math.abs(ey - cy) > r) continue;
+            if (!inCone(facing, ex - cx, ey - cy, fovDeg)) continue;
             if (lineClear(g, smoke, cx, cy, ex, ey)) return true;
         }
         return false;
@@ -836,6 +887,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         m.put("perceptionEffectiveRadius", effectiveRadius());
         m.put("perceptionLockedRatio", Math.round(lockedRatio * 1000.0) / 1000.0);
         m.put("perceptionRevealFrozenStep", revealFrozenStep);
+        m.put("perceptionFovDeg", fovDeg);
         return m;
     }
 
@@ -947,4 +999,5 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         return System.getProperty(key);
     }
 }
+
 
