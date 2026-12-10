@@ -24,6 +24,7 @@ import com.masonfire.fire.FireModelRegistry;
 import com.masonfire.fire.SmokeModelRegistry;
 import com.masonfire.grid.Grid2D;
 import com.masonfire.output.RunManifest;
+import com.masonfire.util.TextFiles;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -823,7 +824,7 @@ public final class SimHttpServer {
                 o.put("exitIndex", exitIndex);
                 o.put("module", ctx.agentModule == null ? "" : ctx.agentModule.id());
                 o.put("applied", ctx.agentModule != null && ctx.agentModule.consumesGuidance());
-                Files.writeString(ctx.runDir.resolve("interventions.jsonl"),
+                TextFiles.write(ctx.runDir.resolve("interventions.jsonl"),
                         mapper.writeValueAsString(o) + System.lineSeparator(),
                         java.nio.charset.StandardCharsets.UTF_8,
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
@@ -1803,7 +1804,7 @@ public final class SimHttpServer {
                 }
                 try {
                     com.fasterxml.jackson.databind.JsonNode o =
-                            mapper.readTree(Files.readString(jf, StandardCharsets.UTF_8));
+                            mapper.readTree(TextFiles.read(jf, StandardCharsets.UTF_8));
                     List<Long> seeds = new ArrayList<Long>();
                     for (com.fasterxml.jackson.databind.JsonNode n : o.path("seeds")) {
                         seeds.add(n.asLong());
@@ -1992,10 +1993,10 @@ public final class SimHttpServer {
     private ObjectNode runModuleVariant(Path src, String module, String seedText, Path runRoot) throws Exception {
         Path variant = materializeVariant(src, module);
         if (seedText != null && !seedText.isEmpty()) {
-            ObjectNode cfg = (ObjectNode) mapper.readTree(Files.readString(variant, StandardCharsets.UTF_8));
+            ObjectNode cfg = (ObjectNode) mapper.readTree(TextFiles.read(variant, StandardCharsets.UTF_8));
             cfg.with("agents").put("seed", Long.parseLong(seedText));
             variant = runRoot.resolve(variant.getFileName().toString().replace(".json", "--seed" + seedText + ".json"));
-            Files.writeString(variant, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
+            TextFiles.write(variant, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
                     StandardCharsets.UTF_8);
         }
         ScenarioConfig cfg = new ConfigLoader().load(variant);
@@ -2011,7 +2012,7 @@ public final class SimHttpServer {
             Path outJson = ctx.runDir.resolve("output.json");
             if (Files.exists(outJson)) {
                 com.fasterxml.jackson.databind.JsonNode root =
-                        mapper.readTree(Files.readString(outJson, StandardCharsets.UTF_8));
+                        mapper.readTree(TextFiles.read(outJson, StandardCharsets.UTF_8));
                 com.fasterxml.jackson.databind.JsonNode metrics = root.path("metrics");
                 row.put("evacuated", countEvacuated(root.path("trajectory")));
                 com.fasterxml.jackson.databind.JsonNode evac = metrics.path("evac_completion_time");
@@ -2123,14 +2124,14 @@ public final class SimHttpServer {
         if (version == null) {
             throw new IOException("unknown module: " + moduleId);
         }
-        ObjectNode cfg = (ObjectNode) mapper.readTree(Files.readString(scenario, StandardCharsets.UTF_8));
+        ObjectNode cfg = (ObjectNode) mapper.readTree(TextFiles.read(scenario, StandardCharsets.UTF_8));
         ObjectNode agents = cfg.with("agents");
         agents.put("moduleId", moduleId);
         agents.put("moduleVersion", version);
         Path dir = outRoot.resolve("_variants");
         Files.createDirectories(dir);
         Path dst = dir.resolve(scenario.getFileName().toString().replace(".json", "") + "--" + moduleId + ".json");
-        Files.writeString(dst, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
+        TextFiles.write(dst, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(cfg),
                 StandardCharsets.UTF_8);
         return dst;
     }

@@ -97,8 +97,15 @@
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>3.13.0</version>
 				<configuration>
-					<source>8</source>
-					<target>8</target>
+					<!-- 用 release 而不是 source/target：两者语义不同。
+					     -source/-target 只改语法级别，符号仍按运行 JDK（25）的完整 API 解析，
+					     于是 Files.readString 这类 Java 11 API 能"编译通过"；
+					     release 8 则按 8 的 API 面（ct.sym）核对，和 IDEA 的口径一致。
+					     实测正是这一差异造成"命令行绿、IDE 红"：main 里 7 处 Files.*String 报找不到符号。
+					     生产代码必须保持 8；测试用到 java.net.http（11）与 java.util.HexFormat（17），
+					     所以 testRelease 单独放宽到 17。 -->
+					<release>8</release>
+					<testRelease>17</testRelease>
 					<encoding>UTF-8</encoding>
 					<compilerArgs>
 						<arg>-Xlint:-options</arg>

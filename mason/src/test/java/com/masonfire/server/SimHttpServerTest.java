@@ -3,6 +3,7 @@ package com.masonfire.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.masonfire.TestFixtures;
+import com.masonfire.util.TextFiles;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -370,7 +371,7 @@ class SimHttpServerTest {
 
         Path jobJson = tmp.resolve("runs").resolve("_matrix").resolve(jobId).resolve("job.json");
         assertTrue(Files.isRegularFile(jobJson), "任务必须落盘: " + jobJson);
-        JsonNode persisted = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        JsonNode persisted = M.readTree(TextFiles.read(jobJson, StandardCharsets.UTF_8));
         assertEquals("done", persisted.path("state").asText());
         assertEquals(4, persisted.path("rows").size());
         assertEquals("m1-no-fire.json", persisted.path("scenario").asText());
@@ -382,7 +383,7 @@ class SimHttpServerTest {
         String crashedId = "job-crashed-1";
         Path crashedDir = tmp.resolve("runs").resolve("_matrix").resolve(crashedId);
         Files.createDirectories(crashedDir);
-        Files.writeString(crashedDir.resolve("job.json"), "{\"jobId\":\"" + crashedId + "\","
+        TextFiles.write(crashedDir.resolve("job.json"), "{\"jobId\":\"" + crashedId + "\","
                 + "\"scenario\":\"m1-no-fire.json\",\"exitFlow\":false,\"seeds\":[1,2],"
                 + "\"state\":\"running\",\"progress\":2,\"total\":4,\"rows\":[],\"summary\":{}}",
                 StandardCharsets.UTF_8);
@@ -410,7 +411,7 @@ class SimHttpServerTest {
                     HttpResponse.BodyHandlers.ofByteArray()).body(), StandardCharsets.UTF_8));
             assertEquals("interrupted", crashed.path("state").asText(), "running 应改判 interrupted: " + crashed);
             assertEquals(2, crashed.path("progress").asInt());
-            String onDisk = Files.readString(crashedDir.resolve("job.json"), StandardCharsets.UTF_8);
+            String onDisk = TextFiles.read(crashedDir.resolve("job.json"), StandardCharsets.UTF_8);
             assertTrue(onDisk.contains("interrupted"), "改判结果必须回写磁盘: " + onDisk);
         } finally {
             restarted.stop();
@@ -481,12 +482,12 @@ class SimHttpServerTest {
         srv.stop();                                  // 停机：必须把任务收成可续状态并让 worker 停下
 
         Path jobJson = tmp.resolve("runs").resolve("_matrix").resolve(jobId).resolve("job.json");
-        JsonNode saved = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        JsonNode saved = M.readTree(TextFiles.read(jobJson, StandardCharsets.UTF_8));
         String st = saved.path("state").asText();
         assertTrue("interrupted".equals(st) || "done".equals(st), "停机后不应停在 running: " + saved);
         int progress = saved.path("progress").asInt();
         Thread.sleep(1500);
-        JsonNode later = M.readTree(Files.readString(jobJson, StandardCharsets.UTF_8));
+        JsonNode later = M.readTree(TextFiles.read(jobJson, StandardCharsets.UTF_8));
         assertEquals(progress, later.path("progress").asInt(), "停机后 worker 不得继续跑（进度不许再涨）");
         assertEquals(st, later.path("state").asText());
 
@@ -686,7 +687,7 @@ class SimHttpServerTest {
         assertFalse(logs.isEmpty(), "必须落盘 interventions.jsonl");
         StringBuilder lines = new StringBuilder();
         for (Path p : logs) {
-            lines.append(Files.readString(p, StandardCharsets.UTF_8));
+            lines.append(TextFiles.read(p, StandardCharsets.UTF_8));
         }
         assertTrue(lines.toString().contains("\"type\":\"guidance_set\""), "应有下发记录: " + lines);
         assertTrue(lines.toString().contains("\"type\":\"guidance_clear\""), "应有撤销记录: " + lines);
@@ -784,7 +785,7 @@ class SimHttpServerTest {
             });
         }
         StringBuilder iv = new StringBuilder();
-        for (Path p : logs) iv.append(Files.readString(p, StandardCharsets.UTF_8));
+        for (Path p : logs) iv.append(TextFiles.read(p, StandardCharsets.UTF_8));
         assertTrue(iv.toString().contains("\"type\":\"exit_block\""), "应记录 exit_block: " + iv);
     }
 
