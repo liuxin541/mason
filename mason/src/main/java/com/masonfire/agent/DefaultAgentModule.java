@@ -605,7 +605,8 @@ public class DefaultAgentModule implements AgentModule {
         if (ctx.orderHoldVersion != consumedOrderHoldVersion) {
             consumedOrderHoldVersion = ctx.orderHoldVersion;
             if (ctx.orderHoldSteps > 0) {
-                mover.setOrderHold(ctx.orderHoldSteps, ctx.orderHoldScope);
+                // 位置条件用真值（指挥看得见火场），不用每个 agent 自己的认知烟场
+                mover.setOrderHold(ctx.orderHoldSteps, ctx.orderHoldScope, truth, smokeAvoidThreshold);
             } else {
                 mover.clearOrderHold();
             }

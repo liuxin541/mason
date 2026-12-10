@@ -59,21 +59,78 @@ public final class MovementResolver {
     private int orderHoldAssigned;
 
     /**
-     * 下发一次停令：{@code steps} 为每人最多停多少步，{@code scope} 为 0 全员 / 1 奇数序号 / 2 偶数序号。
+     * 下发一次停令：{@code steps} 为每人最多停多少步。
+     *
+     * <p>{@code scope} 编码：0 全员、1 奇数序号、2 偶数序号、3 已在烟里（{@code smoke>threshold}）、
+     * 4 还没进烟。后两档把"停"从无序号的全体动作变成**按位置分配**的动作——
+     * 这是 §50 挂账里"命令粒度"的直接检验：指挥看不见每格浓度时只能全员停，
+     * 一旦允许它按浓度选人，"停"这个动作本身是否仍然亏？
+     *
+     * <p>位置条件在下发那一刻判定一次，不跟踪。指令是"对此刻在那里的那批人说的"，
+     * 不是持续生效的规则——这与真实指挥的语义一致，也避免把停令变成第二个行为策略。
      *
      * <p>停令是**消耗式**的：每个被选中的智能体各自递减，用完即恢复行动，
      * 而不是所有人锁到同一个绝对步号。这样先到先走，不会把停令变成一次全局暂停。
      */
-    public void setOrderHold(int steps, int scope) {
+    public void setOrderHold(int steps, int scope, double[] smoke, double smokeThreshold) {
         int n = records.count;
         if (orderHoldLeft == null || orderHoldLeft.length < n) {
             orderHoldLeft = new int[n];
         }
-        int assigned = 0;
         for (int i = 0; i < n; i++) {
-            boolean sel = scope == 0
-                    || (scope == 1 && (i & 1) == 1)
-                    || (scope == 2 && (i & 1) == 0);
+            orderHoldLeft[i] = 0;
+        }
+        int assigned = 0;
+
+        // 按浓度的两档：以「在场者的中位数浓度」为界，把人分成"浓的一半"和"淡的一半"。
+        // 用中位数而不是绝对阈值，是因为仿真里浓度量级随场景变化（m1 常见 100~300，
+        // BIM 更低），固定阈值 500 会让「烟里根本没人」——第一次实测就是 0 人命中。
+        // 中位数分割永远非空，且与序号半停同样是一半人，两个半停可以直接比。
+        if (scope == 3 || scope == 4) {
+            if (smoke == null) {
+                orderHoldAssigned = 0;
+                return;
+            }
+            int m = 0;
+            double[] vals = new double[n];
+            for (int i = 0; i < n; i++) {
+                if (records.state(i).isActive()) {
+                    vals[m++] = smoke[records.cellIndex[i]];
+                }
+            }
+            if (m == 0) {
+                orderHoldAssigned = 0;
+                return;
+            }
+            double[] sorted = java.util.Arrays.copyOf(vals, m);
+            java.util.Arrays.sort(sorted);
+            double median = sorted[m / 2];
+            for (int i = 0; i < n; i++) {
+                if (!records.state(i).isActive()) {
+                    continue;
+                }
+                boolean dirty = smoke[records.cellIndex[i]] > median;
+                boolean sel = (scope == 3) == dirty;
+                if (sel) {
+                    orderHoldLeft[i] = steps < 0 ? 0 : steps;
+                    assigned++;
+                }
+            }
+            orderHoldAssigned = assigned;
+            return;
+        }
+
+        for (int i = 0; i < n; i++) {
+            boolean sel;
+            if (scope == 0) {
+                sel = true;
+            } else if (scope == 1) {
+                sel = (i & 1) == 1;
+            } else if (scope == 2) {
+                sel = (i & 1) == 0;
+            } else {
+                sel = false;
+            }
             orderHoldLeft[i] = sel ? (steps < 0 ? 0 : steps) : 0;
             if (sel) assigned++;
         }

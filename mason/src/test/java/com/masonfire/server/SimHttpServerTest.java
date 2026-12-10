@@ -595,6 +595,14 @@ class SimHttpServerTest {
         assertTrue(even.path("ok").asBoolean(), even.toString());
         assertEquals(2, even.path("orderHoldScope").asInt(), "even 编码为 2，且必须与 odd 可区分");
 
+        JsonNode dirty = M.readTree(text("/hold?steps=20&scope=smoky"));
+        assertTrue(dirty.path("ok").asBoolean(), dirty.toString());
+        assertEquals(3, dirty.path("orderHoldScope").asInt(), "smoky=停浓的一半（按中位数分割）");
+
+        JsonNode clean = M.readTree(text("/hold?steps=20&scope=clean"));
+        assertTrue(clean.path("ok").asBoolean(), clean.toString());
+        assertEquals(4, clean.path("orderHoldScope").asInt(), "clean=停淡的一半");
+
         JsonNode badScope = M.readTree(text("/hold?steps=15&scope=half"));
         assertFalse(badScope.path("ok").asBoolean());
         assertTrue(badScope.path("error").asText().contains("scope"), badScope.toString());

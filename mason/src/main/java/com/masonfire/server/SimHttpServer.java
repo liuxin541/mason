@@ -693,8 +693,12 @@ public final class SimHttpServer {
                 scopeCode = 1;
             } else if ("even".equals(scope)) {
                 scopeCode = 2;
+            } else if ("smoky".equals(scope)) {
+                scopeCode = 3;
+            } else if ("clean".equals(scope)) {
+                scopeCode = 4;
             } else {
-                return "CFG-001: scope 必须是 all|odd|even";
+                return "CFG-001: scope 必须是 all|odd|even|smoky|clean";
             }
             ctx.orderHoldSteps = steps;
             ctx.orderHoldScope = scopeCode;
