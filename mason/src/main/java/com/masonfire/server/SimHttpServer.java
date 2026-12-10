@@ -605,22 +605,56 @@ public final class SimHttpServer {
          * @return {@code null} 表示成功，否则返回错误码
          */
         String applyGuidance(String exitId) {
+            return applyGuidance(exitId, null, null);
+        }
+
+        /**
+         * 分流指挥：{@code /guidance?exitId=A&exitId2=B&quota=0.5}。
+         *
+         * <p>单出口指令只能改「终点」，改不了「前 80% 共用主干道」这件事；分流同时改终点
+         * 和终点上的负载。{@code exitId2} 为空即退化成单出口（与旧行为逐位一致）。
+         */
+        String applyGuidance(String exitId, String exitId2, String quotaRaw) {
             if (ctx == null) {
                 return "SIM-002: 仿真未加载";
             }
             boolean clear = exitId == null || exitId.isEmpty() || "clear".equalsIgnoreCase(exitId);
+            java.util.List<String> ids = ctx.grid.exitIds();
             int idx = -1;
             if (!clear) {
-                java.util.List<String> ids = ctx.grid.exitIds();
                 idx = ids.indexOf(exitId);
                 if (idx < 0) {
                     return "CFG-001: 未知出口 " + exitId + "（可用: " + String.join(",", ids) + "）";
                 }
             }
+            int idx2 = -1;
+            double quota = 1.0;
+            if (!clear && exitId2 != null && !exitId2.isEmpty()) {
+                idx2 = ids.indexOf(exitId2);
+                if (idx2 < 0) {
+                    return "CFG-001: 未知分流出口 " + exitId2 + "（可用: " + String.join(",", ids) + "）";
+                }
+                if (idx2 == idx) {
+                    return "CFG-001: 分流出口不能与主出口相同";
+                }
+                if (quotaRaw != null && !quotaRaw.isEmpty()) {
+                    try {
+                        quota = Double.parseDouble(quotaRaw.trim());
+                    } catch (NumberFormatException e) {
+                        return "CFG-001: quota 必须是 0..1 的小数";
+                    }
+                    if (quota < 0.0 || quota > 1.0) {
+                        return "CFG-001: quota 必须在 0..1";
+                    }
+                }
+            }
             ctx.guidanceExit = idx;
+            ctx.guidanceExit2 = idx2;
+            ctx.guidanceQuota = quota;
             ctx.guidanceStep = ctx.step;
             ctx.guidanceVersion++;
-            appendIntervention(clear ? "guidance_clear" : "guidance_set", exitId, idx);
+            appendIntervention(clear ? "guidance_clear" : (idx2 >= 0 ? "guidance_split" : "guidance_set"),
+                    exitId, idx);
             return null;
         }
 
@@ -898,6 +932,11 @@ public final class SimHttpServer {
                 gd.put("exitId", ctx.guidanceExit < ids.size() ? ids.get(ctx.guidanceExit) : null);
                 gd.put("exitIndex", ctx.guidanceExit);
                 gd.put("step", ctx.guidanceStep);
+                if (ctx.guidanceExit2 >= 0 && ctx.guidanceExit2 < ids.size()) {
+                    gd.put("exitId2", ids.get(ctx.guidanceExit2));
+                    gd.put("exitIndex2", ctx.guidanceExit2);
+                    gd.put("quota", ctx.guidanceQuota);
+                }
             } else {
                 gd.putNull("exitId");
                 gd.put("exitIndex", -1);
@@ -1489,8 +1528,10 @@ public final class SimHttpServer {
         public void handle(HttpExchange ex) throws IOException {
             String q = ex.getRequestURI().getQuery();
             String exitId = queryParam(q, "exitId");
+            String exitId2 = queryParam(q, "exitId2");
+            String quota = queryParam(q, "quota");
             ObjectNode resp = mapper.createObjectNode();
-            String err = controller.applyGuidance(exitId);
+            String err = controller.applyGuidance(exitId, exitId2, quota);
             if (err != null) {
                 resp.put("ok", false).put("error", err);
                 sendJson(ex, resp);
@@ -1506,6 +1547,12 @@ public final class SimHttpServer {
             } else {
                 resp.putNull("exitId");
                 resp.put("exitIndex", -1);
+            }
+            if (c.guidanceExit >= 0 && c.guidanceExit2 >= 0) {
+                java.util.List<String> ids2 = c.grid.exitIds();
+                resp.put("exitId2", c.guidanceExit2 < ids2.size() ? ids2.get(c.guidanceExit2) : null);
+                resp.put("exitIndex2", c.guidanceExit2);
+                resp.put("quota", c.guidanceQuota);
             }
             resp.put("consumedByModule", c.agentModule != null && c.agentModule.consumesGuidance());
             resp.put("interventions", "interventions.jsonl");

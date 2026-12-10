@@ -617,6 +617,61 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-M1-47: /guidance 支持分流指令，非法组合被拒且不污染当前指引")
+    void guidanceSplitEndpoint() throws Exception {
+        JsonNode split = M.readTree(text("/guidance?exitId=exit-north&exitId2=exit-south&quota=0.5"));
+        assertTrue(split.path("ok").asBoolean(), split.toString());
+        assertEquals("exit-north", split.path("exitId").asText());
+        assertEquals("exit-south", split.path("exitId2").asText());
+        assertEquals(0.5, split.path("quota").asDouble(), 1e-9);
+
+        // 分流出口与主出口相同 = 没有分流，必须拒绝而不是静默退化
+        JsonNode same = M.readTree(text("/guidance?exitId=exit-north&exitId2=exit-north&quota=0.5"));
+        assertFalse(same.path("ok").asBoolean());
+        assertTrue(same.path("error").asText().contains("相同"), same.toString());
+
+        // 越界 quota 同样拒绝；两种失败都不能改掉已经生效的指引
+        JsonNode over = M.readTree(text("/guidance?exitId=exit-south&exitId2=exit-north&quota=1.5"));
+        assertFalse(over.path("ok").asBoolean());
+        assertEquals("exit-north", state().path("guidance").path("exitId").asText(),
+                "被拒的指令不应改写当前指引");
+
+        JsonNode badId = M.readTree(text("/guidance?exitId=exit-north&exitId2=no-such&quota=0.5"));
+        assertFalse(badId.path("ok").asBoolean());
+        assertTrue(badId.path("error").asText().contains("未知分流出口"), badId.toString());
+
+        // 单出口指令必须把分流的残留清干净，否则撤销后仍会按旧 quota 分配
+        assertTrue(M.readTree(text("/guidance?exitId=exit-south")).path("ok").asBoolean());
+        assertFalse(state().path("guidance").has("exitId2"), "单出口指令不应残留分流字段");
+    }
+
+    @Test
+    @DisplayName("AC-M1-47b: 分流按序号散列分配，比例单调且与序号顺序无关")
+    void guidanceQuotaScatter() {
+        // 同一序号永远得到同一个值：分流结果必须可复现
+        for (int i = 0; i < 50; i++) {
+            assertEquals(com.masonfire.agent.CoordinatedAgentModule.scatter01(i),
+                    com.masonfire.agent.CoordinatedAgentModule.scatter01(i), 0.0);
+        }
+        // 值域 [0,1)
+        int n = 2000;
+        int below = 0;
+        for (int i = 0; i < n; i++) {
+            double v = com.masonfire.agent.CoordinatedAgentModule.scatter01(i);
+            assertTrue(v >= 0.0 && v < 1.0, "散列值必须落在 [0,1)：" + v);
+            if (v < 0.5) below++;
+        }
+        // 近似均匀：一半左右落在 0.5 以下，误差不超过 5%
+        assertTrue(Math.abs(below - n / 2) < n / 20, "0.5 以下的占比应接近一半，实际 " + below + "/" + n);
+        // 与序号顺序无关：前 10 个不能全是同一侧（否则等于「只通知前 N 个人」）
+        int first10 = 0;
+        for (int i = 0; i < 10; i++) {
+            if (com.masonfire.agent.CoordinatedAgentModule.scatter01(i) < 0.5) first10++;
+        }
+        assertTrue(first10 > 0 && first10 < 10, "前 10 个必须两侧都有，实际 " + first10);
+    }
+
+    @Test
     @DisplayName("AC-M1-21: /blockExit 封堵出口——出口集合收缩、重复/未知 id 被拒、引导随之失效、写干预记录")
     void blockExitEndpoint() throws Exception {
         JsonNode load = M.readTree(text("/loadScenario?name=m1-coordinated-open.json"));

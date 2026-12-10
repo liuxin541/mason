@@ -631,7 +631,7 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         // 一旦评分发现它更差就被推翻（guidanceRejected）——这正是「消息只改目标、
         // 没改信念」的表现。信任度给的就是那点「明知它更远也认」的容忍度。
         if (authorityStrength() > 0.0) {
-            int g = guidanceExitIndex();
+            int g = guidanceTargetFor(agent);
             if (g >= 0 && g < flowFor(agent).exitCount()) {
                 return g;
             }
@@ -701,6 +701,10 @@ public class PerceptionAgentModule extends CoordinatedAgentModule {
         int g = guidanceExitIndex();
         if (g >= 0) {
             mask |= (1 << g);
+        }
+        int g2 = guidanceExit2Index();
+        if (g2 >= 0 && g2 != g) {
+            mask |= (1 << g2);
         }
         if (mask == 0) {
             fallbackAgentSteps++;

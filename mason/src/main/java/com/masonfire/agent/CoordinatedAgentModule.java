@@ -60,6 +60,12 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
     private int seenGuidanceVersion = -1;
     /** 当前生效的广播出口（-1 无）；用于「被否决后不再重试」的判定。 */
     private int guidanceExitActive = -1;
+    /** 当前生效的分流出口（-1 = 不分流），与主出口按 quota 分配到不同的人。 */
+    private int guidanceExit2Active = -1;
+    /** 当前生效的分流比例（去主出口的人占比）。 */
+    private double guidanceQuotaActive = 1.0;
+    /** 每个 agent 本轮的广播目标（-1 = 没被通知）。分流时同一位置的人可能拿到不同的门。 */
+    private int[] guidanceTarget;
     /** 因信任阈值不足而放弃广播出口的人次。 */
     private long guidanceRejected;
     private int seenExitVersion = Integer.MIN_VALUE;
@@ -145,6 +151,8 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         int g = ctx.guidanceExit;
         if (g < 0) {
             guidanceExitActive = -1;                 // 撤销后不再做否决判定
+            guidanceExit2Active = -1;
+            guidanceTarget = null;
             return;
         }
         if (knownExit == null) {
@@ -160,11 +168,25 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         }
         seenGuidanceVersion = ctx.guidanceVersion;
         guidanceExitActive = g;
+        int g2 = ctx.guidanceExit2;
+        if (g2 < 0 || g2 >= set.exitCount() || g2 == g) {
+            g2 = -1;
+        }
+        guidanceExit2Active = g2;
+        guidanceQuotaActive = g2 >= 0 ? ctx.guidanceQuota : 1.0;
+        if (guidanceTarget == null || guidanceTarget.length < rec.count) {
+            guidanceTarget = new int[rec.count];
+        }
         int adoptedNow = 0;
         for (int i = 0; i < rec.count; i++) {
+            int target = g;
+            if (g2 >= 0 && scatter01(i) >= guidanceQuotaActive) {
+                target = g2;
+            }
+            guidanceTarget[i] = target;
             if (!rec.state(i).isActive()) continue;
-            if (knownExit[i] != g) {
-                knownExit[i] = (short) g;
+            if (knownExit[i] != target) {
+                knownExit[i] = (short) target;
                 learnStep[i] = ctx.step;
                 guidanceAdopted++;
                 adoptedNow++;
@@ -172,12 +194,31 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         }
         if (adoptedNow > 0) {
             java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
-            extras.put("reason", "guidance_adopted");
+            extras.put("reason", g2 >= 0 ? "guidance_split" : "guidance_adopted");
             extras.put("exit", g);
+            if (g2 >= 0) {
+                extras.put("exit2", g2);
+                extras.put("quota", guidanceQuotaActive);
+            }
             extras.put("agents", adoptedNow);
             extras.put("guidanceVersion", ctx.guidanceVersion);
             emitEvent("agent_reroute", ctx.step, extras);
         }
+    }
+
+    /**
+     * 把 agent 序号散成 [0,1) 的确定性伪随机数（金分割散列）。
+     *
+     * <p>用它而不是 {@code i < quota*count}：{@code spawnMode=explicit} 的序号与 y 坐标同序，
+     * 取前 N 个等于「只通知北边一半人」，会把「分流」和「只通知一部分」两件事搅在一起。
+     */
+    public static double scatter01(int i) {
+        int h = i * 0x9E3779B1;
+        h ^= (h >>> 16);
+        h *= 0x85EBCA6B;
+        h ^= (h >>> 13);
+        int u = h & 0x7FFFFFFF;
+        return (u % 100000) / 100000.0;
     }
 
     /**
@@ -235,8 +276,9 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
             // 0) 指挥广播被否决后不再重试：若本步实际选的不是广播出口，
             //    说明信任阈值判定「广播出口明显更差」，此后按自己的判断走，
             //    否则每步都会"偏好→否决→再偏好"，在瓶颈处形成振荡（实测 reroute 90+ 次）
-            if (guidanceExitActive >= 0 && knownExit[i] == guidanceExitActive
-                    && rec.chosenExit[i] != guidanceExitActive) {
+            int guideTarget = guidanceTargetFor(i);
+            if (guideTarget >= 0 && knownExit[i] == guideTarget
+                    && rec.chosenExit[i] != guideTarget) {
                 knownExit[i] = -1;
                 learnStep[i] = -1;
                 guidanceRejected++;
@@ -357,7 +399,29 @@ public class CoordinatedAgentModule extends DefaultAgentModule {
         if (i < 0 || i >= knownExit.length || knownExit[i] < 0) {
             return -1;
         }
-        return (guidanceExitActive >= 0 && knownExit[i] == guidanceExitActive) ? 1 : 0;
+        return (guidanceTargetFor(i) >= 0 && knownExit[i] == guidanceTargetFor(i)) ? 1 : 0;
+    }
+
+    /**
+     * 某个 agent 本轮被指定的出口（-1 = 没被通知）。
+     *
+     * <p>单出口指令时全体相同；分流指令时按 quota 散列分配，同一位置的人可能拿到不同的门——
+     * 这正是「分头走」与「一起走」的区别所在。
+     */
+    protected int guidanceTargetFor(int agent) {
+        if (guidanceExitActive < 0) {
+            return -1;
+        }
+        if (guidanceExit2Active < 0 || guidanceTarget == null
+                || agent < 0 || agent >= guidanceTarget.length) {
+            return guidanceExitActive;
+        }
+        return guidanceTarget[agent];
+    }
+
+    /** 分流用的第二个出口（-1 = 不分流），供子类把两个口都纳入候选集合。 */
+    protected int guidanceExit2Index() {
+        return guidanceExit2Active;
     }
 
     /** 把 {@code agent-0007} 解析成 7；格式不符返回 -1（宁可不着色，也不猜）。 */

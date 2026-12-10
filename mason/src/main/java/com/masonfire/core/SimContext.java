@@ -89,6 +89,24 @@ public final class SimContext implements AutoCloseable {
      */
     public volatile int guidanceExit = -1;
 
+    /**
+     * 分流指令的第二个出口（-1 = 不分流，全体走 {@link #guidanceExit}）。
+     *
+     * <p>语义是「分头走」而不是「一起走」：真实指挥几乎不会让所有人挤同一个门，
+     * 而是按区/按人分流。单出口指令在几何上有一个致命弱点——它只能改「终点」，
+     * 改不了「前 80% 共用主干道」这件事；分流能同时改终点和终点上的负载。
+     */
+    public volatile int guidanceExit2 = -1;
+
+    /**
+     * 分流比例（0..1）：按 agent 序号确定性散列分配，0.5 = 一半去 {@link #guidanceExit}、
+     * 一半去 {@link #guidanceExit2}。
+     *
+     * <p>用序号散列而不是「前 N 个」，是因为 {@code spawnMode=explicit} 时序号与 y 坐标同序，
+     * 取前 N 个等于「只通知北边一半人」，会把「分流」和「只通知一部分人」两件事搅在一起。
+     */
+    public volatile double guidanceQuota = 1.0;
+
     /** 广播下发时的步号（-1 = 无指引），用于报告与前端回显。 */
     public volatile int guidanceStep = -1;
 
