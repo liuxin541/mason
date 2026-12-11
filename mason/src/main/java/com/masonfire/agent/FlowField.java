@@ -177,6 +177,10 @@ public final class FlowField {
         Arrays.fill(costOut, INF);
         head.reset();
         Arrays.fill(tSettled, false);
+        // Dial 桶数组提到局部变量：BucketHead.a 是「可扩容字段」，热循环里直接写 head.a[x] 会让
+        // JIT 无法把数组引用提升为循环不变量，每条松弛都多一次字段加载且边界检查无法共用
+        // （实测把流场从 161~167ms 拖回 ~202ms）。这里只缓存引用，扩容的极少数情况才回写刷新。
+        int[] ha = head.a;
         // 剂量回溯的 cell 偏移（d>>1 → N/E/S/W），仅在需要剂量时构造
         final int[] doff = (doseOut != null) ? new int[]{-nx, 1, nx, -1} : null;
 
@@ -188,8 +192,8 @@ public final class FlowField {
             for (int ec : exitCells) {
                 costOut[ec] = 0;
                 dirOut[ec] = -2;
-                tNxt[ec] = head.a[0];
-                head.a[0] = ec;
+                tNxt[ec] = ha[0];
+                ha[0] = ec;
                 remaining++;
             }
         } else {
@@ -197,8 +201,8 @@ public final class FlowField {
                 if (grid.exitIndexAt(i) == exitIndex) {
                     costOut[i] = 0;
                     dirOut[i] = -2;
-                    tNxt[i] = head.a[0];
-                    head.a[0] = i;
+                    tNxt[i] = ha[0];
+                    ha[0] = i;
                     remaining++;
                 }
             }
@@ -206,14 +210,14 @@ public final class FlowField {
 
         int orderLen = 0;
         while (remaining > 0) {
-            while (current <= maxCost && head.a[current] == -1) {
+            while (current <= maxCost && ha[current] == -1) {
                 current++;
             }
             if (current > maxCost) {
                 break;
             }
-            int cell = head.a[current];
-            head.a[current] = tNxt[cell];
+            int cell = ha[current];
+            ha[current] = tNxt[cell];
             remaining--;
             if (tSettled[cell]) {
                 continue; // 惰性删除：已结算过
@@ -230,13 +234,13 @@ public final class FlowField {
             int m = edge[cell] & 0xFF;
             // 4 邻域展开：N(0,-nx)/E(1,+1)/S(2,+nx)/W(3,-1)，方向码由 RD[k] 反向给出
             int nb0 = (m & 1) != 0 ? cell - nx : -1;
-            if (nb0 >= 0) { int w = wp[nb0] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb0]) { costOut[nb0] = cand; dirOut[nb0] = RD[0]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb0] = head.a[cand]; head.a[cand] = nb0; remaining++; } } }
+            if (nb0 >= 0) { int w = wp[nb0] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb0]) { costOut[nb0] = cand; dirOut[nb0] = RD[0]; if (cand > maxCost) maxCost = cand; if (cand >= ha.length) { head.ensure(cand); ha = head.a; } tNxt[nb0] = ha[cand]; ha[cand] = nb0; remaining++; } } }
             int nb1 = (m & 2) != 0 ? cell + 1 : -1;
-            if (nb1 >= 0) { int w = wp[nb1] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb1]) { costOut[nb1] = cand; dirOut[nb1] = RD[1]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb1] = head.a[cand]; head.a[cand] = nb1; remaining++; } } }
+            if (nb1 >= 0) { int w = wp[nb1] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb1]) { costOut[nb1] = cand; dirOut[nb1] = RD[1]; if (cand > maxCost) maxCost = cand; if (cand >= ha.length) { head.ensure(cand); ha = head.a; } tNxt[nb1] = ha[cand]; ha[cand] = nb1; remaining++; } } }
             int nb2 = (m & 4) != 0 ? cell + nx : -1;
-            if (nb2 >= 0) { int w = wp[nb2] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb2]) { costOut[nb2] = cand; dirOut[nb2] = RD[2]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb2] = head.a[cand]; head.a[cand] = nb2; remaining++; } } }
+            if (nb2 >= 0) { int w = wp[nb2] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb2]) { costOut[nb2] = cand; dirOut[nb2] = RD[2]; if (cand > maxCost) maxCost = cand; if (cand >= ha.length) { head.ensure(cand); ha = head.a; } tNxt[nb2] = ha[cand]; ha[cand] = nb2; remaining++; } } }
             int nb3 = (m & 8) != 0 ? cell - 1 : -1;
-            if (nb3 >= 0) { int w = wp[nb3] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb3]) { costOut[nb3] = cand; dirOut[nb3] = RD[3]; if (cand > maxCost) maxCost = cand; head.ensure(cand); tNxt[nb3] = head.a[cand]; head.a[cand] = nb3; remaining++; } } }
+            if (nb3 >= 0) { int w = wp[nb3] & 0xFF; if (w > 0) { int cand = cc + w; if (cand < costOut[nb3]) { costOut[nb3] = cand; dirOut[nb3] = RD[3]; if (cand > maxCost) maxCost = cand; if (cand >= ha.length) { head.ensure(cand); ha = head.a; } tNxt[nb3] = ha[cand]; ha[cand] = nb3; remaining++; } } }
         }
         return orderLen;
     }
