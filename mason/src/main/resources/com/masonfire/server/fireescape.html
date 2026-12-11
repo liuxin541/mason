@@ -14,7 +14,17 @@
         .canvas-container { flex: 2; background: #0f0f1a; border-radius: 16px; padding: 12px; text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,0.5); overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; }
         #simCanvas { background-color: #ffffff; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.5); cursor: grab; max-width: 100%; max-height: 100%; width: auto; height: auto; border: 1px solid #333; }
         #simCanvas:active { cursor: grabbing; }
-        .right-panel { flex: 1; display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: hidden; }
+        .right-panel { flex: 1; display: flex; flex-direction: column; gap: 8px; height: 100%; overflow: hidden; }
+        /* ★ 右栏分页：三块内容各自成页，顶部按钮切换，一次只显示一块 */
+        .rp-tabs { flex: 0 0 auto; display: flex; gap: 6px; }
+        .rp-tab {
+            flex: 1 1 0; padding: 6px 4px; font-size: 12px; cursor: pointer;
+            background: #131c38; color: #9ab; border: 1px solid rgba(100,160,255,0.18);
+            border-radius: 8px; transition: all .15s;
+        }
+        .rp-tab:hover { color: #cfe; border-color: rgba(100,160,255,0.45); }
+        .rp-tab.on { background: linear-gradient(160deg,#1f2f5c,#16224a); color: #fff; border-color: #4a7bd0; box-shadow: 0 0 0 1px rgba(74,123,208,0.35) inset; }
+        .rp-page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
         /* ★ 实时统计（紧凑版） */
         .info-box { background: #16213e; border-radius: 12px; padding: 6px 12px; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden; }
         .info-box > h3 { margin: 0 0 4px 0; font-size: 13px; color: #88aaff; }
@@ -691,18 +701,30 @@
             <div id="crosshair"></div>
         </div>
         <div class="right-panel">
+            <!-- 右栏三块内容各自独立成"页"，用顶部切换条一次只显示一个，避免三块挤在一列里互相压扁 -->
+            <div class="rp-tabs" id="rpTabs">
+                <button class="rp-tab" data-rp="dock">🎯 干预台</button>
+                <button class="rp-tab" data-rp="info">📊 统计</button>
+                <button class="rp-tab" data-rp="plan">🗺️ 平面图</button>
+            </div>
+            <div class="rp-page" id="rpPageInfo" style="display:none">
             <!-- ★ 实时统计（紧凑版） -->
             <div class="info-box"><h3>📊 实时统计</h3><div class="info-content" id="infoContent">加载中...</div></div>
+            </div>
+            <div class="rp-page" id="rpPageDock">
                         <!-- ★ 干预台：常驻右栏。
                  这四块（模块读数 / 指挥广播 / 就地避险 / 参数预设 + 剂量曲线）原先放在「🗺️ 地图」弹窗里，
                  弹窗默认 display:none，等于本轮所有新干预功能都看不见。这里给常驻容器，
                  由 mountInterventionDock() 把节点搬过来（HTML 仍留在原处，避免大段搬移出错）。 -->
-            <div class="info-box" id="interventionDock" style="flex: 0 1 auto; max-height: 62%; overflow-y: auto;">
+            <div class="info-box" id="interventionDock" style="flex: 1 1 auto; min-height: 0; overflow-y: auto;">
                 <h3>🎯 干预台（实时）</h3>
                 <div id="dockBody" style="display: flex; flex-direction: column; gap: 6px;">
                     <div id="dockEmpty" style="font-size: 12px; color: #888;">正在装载干预控件…</div>
                 </div>
-            </div><div class="plan-box">
+            </div>
+            </div>
+            <div class="rp-page" id="rpPagePlan" style="display:none; gap: 0;">
+            <div class="plan-box" style="flex: 1 1 auto; min-height: 0;">
                 <h3>🗺️ 楼层平面图</h3>
                 <!-- ★ 楼层信息条 -->
                 <div id="floor-info-bar">
@@ -750,9 +772,11 @@
                     <div class="lg-row"><span class="lg-swatch" style="background:#ffffff"></span>人员</div>
                     <div class="lg-row" id="lg-monitor"><span class="lg-swatch" style="background:#00aaff"></span>监控点</div>
                 </div>
-            </div>            </div>
+            </div>
+            </div>
         </div>
     </div>
+    
     <div id="zoom-modal" class="zoom-modal" style="display:none;">
         <div class="zoom-modal-header">
             <span id="zoom-modal-title">2D 俯视图 - 放大模式</span>
@@ -6344,12 +6368,17 @@
         updateDoseStat();
     }
 
-    // 变更前的平均斜率（剂量/步），窗口取最近 10 个采样
+    // 变更前的平均斜率（剂量/步）：从最后一个采样往前找间隔至少 8 步的点做差分，
+    // 采样太稀/太密都不会退化成 0（之前固定取 idx-10，若这 10 个点跨度不足就会算出 0）。
     function doseSlopeBefore(idx) {
         const b = doseSamples[idx];
-        const a = doseSamples[Math.max(0, idx - 10)];
-        if (!a || !b || b.step <= a.step) return 0;
-        return (b.dose - a.dose) / (b.step - a.step);
+        if (!b) return 0;
+        let j = idx - 1;
+        while (j > 0 && b.step - doseSamples[j].step < 8) j--;
+        const a = doseSamples[j];
+        if (!a || b.step <= a.step) return 0;
+        const s = (b.dose - a.dose) / (b.step - a.step);
+        return s > 0 ? s : 0;
     }
 
     function doseMarkFork(label) {
@@ -6376,6 +6405,16 @@
         return v.toFixed(1);
     }
 
+    // 调试出口：headless 验证时读采样与分叉点（只读，不影响界面）
+    window.__doseDebug = function () {
+        return {
+            n: doseSamples ? doseSamples.length : -1,
+            tail: doseSamples ? doseSamples.slice(-3) : null,
+            first: doseSamples && doseSamples.length ? doseSamples[0] : null,
+            fork: doseFork
+        };
+    };
+
     function updateDoseStat() {
         const el = document.getElementById('doseStat');
         if (!el) return;
@@ -6394,8 +6433,17 @@
     function drawDoseChart() {
         const cv = document.getElementById('dose-canvas');
         if (!cv) return;
+        // 位图尺寸跟随容器实际宽度 × dpr：切页/改窗口后不再被 CSS 拉伸糊掉
+        const dpr = window.devicePixelRatio || 1;
+        const cssW = Math.max(220, Math.round(cv.clientWidth || 440));
+        const cssH = 120;
+        if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
+            cv.width = Math.round(cssW * dpr);
+            cv.height = Math.round(cssH * dpr);
+        }
         const ctx = cv.getContext('2d');
-        const W = cv.width, H = cv.height;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const W = cssW, H = cssH;
         ctx.clearRect(0, 0, W, H);
         ctx.fillStyle = '#0f0f14';
         ctx.fillRect(0, 0, W, H);
@@ -6560,8 +6608,6 @@
         }).catch(e => addLog('预设请求失败: ' + e, 'error'));
     }
 
-    // 把干预控件从「🗺️ 地图」弹窗搬到常驻右栏。
-    // 弹窗默认 display:none，不搬的话本轮所有干预功能都只在打开弹窗后才可见（这也是"前端看不出更新"的主因）。
     // 深链复现：?engine=new&preset=duty20&at=120 —— 打开链接就自动拨到同一档，
     // at=N 表示等到第 N 步再下手（不给就到当前步立刻应用），复现条件全在 URL 里。
     function psDeepLink() {
@@ -6583,11 +6629,44 @@
         }, 300);
     }
 
+    // 右栏分页：干预台 / 统计 / 平面图 三块各自成页，顶部按钮切换，一次只显示一块。
+    // 之前三块挤在一列里，干预台被压到 400px 高、内部再滚动，曲线和预设都看不见。
+    const RP_LS = 'mason.rightpane.v1';
+    function rpShow(which, remember) {
+        const ids = { dock: 'rpPageDock', info: 'rpPageInfo', plan: 'rpPagePlan' };
+        if (!ids[which]) which = 'dock';
+        Object.keys(ids).forEach(function (k) {
+            const el = document.getElementById(ids[k]);
+            if (el) el.style.display = (k === which) ? 'flex' : 'none';
+        });
+        const tabs = document.querySelectorAll('#rpTabs .rp-tab');
+        for (let i = 0; i < tabs.length; i++) {
+            const on = tabs[i].getAttribute('data-rp') === which;
+            if (on) tabs[i].classList.add('on'); else tabs[i].classList.remove('on');
+        }
+        if (remember !== false) { try { localStorage.setItem(RP_LS, which); } catch (e) { } }
+        // 隐藏时画布 clientWidth=0，切回来必须按新宽度重画一次
+        if (which === 'dock') drawDoseChart();
+        if (which === 'plan') {
+            if (typeof ensurePlanViewReady === 'function' && currentData) ensurePlanViewReady(currentData);
+            if (typeof drawMinimap === 'function') drawMinimap();
+        }
+    }
+
+    // 把干预控件从「🗺️ 地图」弹窗搬到右栏：弹窗默认 display:none，
+    // 不搬的话干预功能只在打开弹窗后才可见（这也是"前端看不出更新"的主因）。
     function mountInterventionDock() {
         const body = document.getElementById('dockBody');
         if (!body) return;
-        // 顺序：曲线与预设优先（看效果最快），读数与广播/停令在后（内容长时可滚动）
-        ['doseRow', 'psRow', 'moduleInfo', 'gdRow', 'hdRow'].forEach(function (id) {
+        // 模块读数属于"观测"，放到统计页的统计框下面；其余控件进干预台
+        const mi = document.getElementById('moduleInfo');
+        const infoBox = document.querySelector('#rpPageInfo .info-box');
+        if (mi && infoBox) {
+            mi.style.marginTop = '6px';
+            infoBox.appendChild(mi);
+        }
+        // 顺序：曲线与预设优先（看效果最快），广播/停令在后
+        ['doseRow', 'psRow', 'gdRow', 'hdRow'].forEach(function (id) {
             const n = document.getElementById(id);
             if (!n) return;
             body.appendChild(n);          // appendChild 会自动从原父节点摘下
@@ -6885,6 +6964,19 @@
     if (psApplyBtn) psApplyBtn.onclick = psApply;
     mountInterventionDock();
     drawDoseChart();
+    // 右栏切换按钮：默认停在上次选的那一页（首次进是干预台）
+    (function () {
+        const tabs = document.querySelectorAll('#rpTabs .rp-tab');
+        for (let i = 0; i < tabs.length; i++) {
+            tabs[i].onclick = function () { rpShow(this.getAttribute('data-rp')); };
+        }
+        let init = 'dock';
+        try {
+            const saved = localStorage.getItem(RP_LS);
+            if (saved === 'dock' || saved === 'info' || saved === 'plan') init = saved;
+        } catch (e) { }
+        rpShow(init, false);
+    })();
     // 开页面就先拉一次模块读数，干预台的 moduleInfo 与预设的模块 id 都靠它
     refreshModuleInfo();
     psDeepLink();
