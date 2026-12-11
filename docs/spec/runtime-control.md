@@ -219,6 +219,7 @@ GET /hold?steps=0                                  // 解除
 
 - `c` 取该步结束时的烟场，索引顺序**必须**是 `smoke[z][x][y]`（后端按行优先展开，`cols=nx`、`rows=ny`），与 `persons[x,y,z]` 对齐；写成 `[y][x]` 会得到恒 0。
 - `在场` 指 `active` 与 `incapacitated`，`escaped`/`dead` 不计；救援队计入（它也在呼吸）。
+- 过滤在**后端**完成：`/state` 的 `persons` 只含在场者，前端对每一项都计入，不读状态、不按位置去重——失能者停在原地与救援队同格时各计一次（策略是把"谁还在楼里"的权力留在一处）。
 - 单位：烟雾场为无量纲相对浓度，故 D 的量纲是**浓度·步**。只用于**同场景、同人数、同烟模型**的相对比较；跨场景比较无意义。
 - 性质：单调不减；斜率 = 当下暴露增速。
 - 与消防工程指标的关系：D 是 FEC（累积暴露浓度）的离散近似，**未做毒性换算**，不得当作 FED（有效剂量分数）解读。
@@ -229,7 +230,7 @@ GET /hold?steps=0                                  // 解除
 
 \[ \hat{D}(t)=D(t_0)+\sigma\,(t-t_0) \]
 
-- `σ` 取 `t0` 之前**跨度 ≥8 步**的两个采样点差分；跨度不足时不画。
+- `σ` 取 `t0` 之前**跨度 ≥8 步**的两个采样点差分；采样总跨度不足 8 步时退到最早一个采样点，用其真实跨度差分（早期干预仍有一条可读的影子线，不因窗口不够就抹平）；只有单点、或两点 `step` 相同，才 `σ=0` 即不画。
 - `σ ≤ 0` 时置 0（不预测剂量下降）。
 - 读数 `影子 X（±Y%）`，`Y=(D-\hat{D})/\hat{D}`；`\hat{D}=0` 时不显示百分比。
 
@@ -268,7 +269,11 @@ GET /hold?steps=0                                  // 解除
 | 集成 | 热改前缀白名单、未声明键回报 `ignoredOptions`、越界与非热键拒绝 | `SimHttpServerTest`（AC-23-01/02/03/05 段） |
 | 集成 | 广播单/双/撤销、未知出口 | `GuidanceBroadcastTest` |
 | 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | 待补（当前靠 `.e2e-seq` CDP 脚本手工验证） |
-| 观测 | 剂量索引对齐、单调性、影子斜率归零 | 待补（前端实现，暂无自动化用例） |
+| 集成 | 干预时刻落盘与响应、`/state` 回显三者同源（AC-27-03） | `SimHttpServerTest.interventionStepReadback` |
+| 观测 | 剂量索引对齐（`smoke[z][x][y]` × `persons[x,y,z]`）、单调不减、只计在场者、影子斜率与归零（AC-27-01/02/04） | `DoseMathTest`（4 条，含一条不需 node 的静态守卫） |
+| 观测 | 块内实现被页面复用（防止改回内联后测试仍在测旧口径） | `DoseMathTest.doseBlockIsPureAndReused` |
+
+观测层用 `node` 求值页面内的 `MASON_DOSE_BEGIN/END` 标记块：项目依赖里没有 JS 引擎，JDK 25 也不带 Nashorn。**本机无 `node` 时这几条 `assumeTrue` 跳过**，CI 无 node 即不计入门禁；静态守卫那条始终执行。
 
 ## 11. 实现映射
 
@@ -283,7 +288,7 @@ GET /hold?steps=0                                  // 解除
 | 停令参数解析与校验 | `com.masonfire.core.HoldSpec`（`parse` 返回规格或 `Invalid`，错误串与 HTTP 层一致） |
 | 停令落点（每人剩余步数/周期停步数/相位） | `com.masonfire.agent.MovementResolver.setOrderHold(...)` |
 | 参数 spec / 热改白名单 | `com.masonfire.agent.AgentOptionSpec`、`AgentModuleRegistry.optionSpecIndex` |
-| 观测（剂量/影子） | 前端 `fireescape.html`：`doseSample`/`doseSlopeBefore`/`drawDoseChart` |
+| 观测（剂量/影子） | 前端 `fireescape.html` 内 `MasonDose` 标记块（纯计算：`smokeAt`/`stepSum`/`slopeBefore`/`shadowAt`/`shadowPct`）；页面侧 `doseSample`/`doseSlopeBefore`/`drawDoseChart` 只做攒采样与绘制 |
 
 ## 12. 未决事项
 

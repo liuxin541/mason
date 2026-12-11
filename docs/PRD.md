@@ -108,7 +108,7 @@ Last Reviewed: 2026-12-11
 | FR-24 | 目标出口广播与分流 | P0 | AC-24-01~05 | 指定引导出口或双出口分流（`quota` 0..1）；`clear` 撤销；未知出口返回 CFG-001 并列可用 id；广播为「宣布」不强制，采纳比例由智能体模块的信任与出口代价参数决定，响应回报 `consumedByModule` |
 | FR-25 | 就地避险停令 | P0 | AC-25-01~06 | `steps` 0..200（0=解除）、`scope` 七类（all/odd/even/smoky/clean/queue/flow）、`period` 占空比、`stagger` 错相；`steps ≤ period`；`stagger` 仅 `period>0` 有效；选中集合在下发时刻快照 |
 | FR-26 | 出口封堵 | P0 | AC-26-01~04 | 封堵指定出口全部 cell 并触发流场重算；重复封堵返回 SIM-002；被封堵出口若正被引导则引导自动失效；不可恢复（重开不在本版承诺） |
-| FR-27 | 运行期观测口径 | P1 | AC-27-01~04 | 剂量 = 各步在场者所在格烟浓度按步累加（量纲「浓度·步」）；影子基线由分叉点前跨度 ≥8 步的斜率外推；两者由前端按 `/state` 现算，**不进 OutputSpec**，只用于同场景相对比较 |
+| FR-27 | 运行期观测口径 | P1 | AC-27-01~04 | 剂量 = 各步在场者所在格烟浓度按步累加（量纲「浓度·步」）；影子基线由分叉点前跨度 ≥8 步的斜率外推（采样不足 8 步时退到最早采样点，仅单点或同一步时不出线）；两者由前端按 `/state` 现算，**不进 OutputSpec**，只用于同场景相对比较 |
 
 接口以 `docs/spec/runtime-control.md` 为准（四端点 `POST /reconfigure`、`/guidance`、`/blockExit`、`/hold`，与旁挂日志 `interventions.jsonl`）。
 

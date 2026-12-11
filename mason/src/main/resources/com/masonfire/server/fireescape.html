@@ -6331,54 +6331,97 @@
     var DOSE_WINDOW = 240;       // 曲线只画最近 240 步，早期点留在数组里
     var DOSE_MAX = 2000;
 
-    function doseSmokeAt(d, p) {
-        const layers = d && d.smoke;
-        if (!layers || !layers.length) return 0;
-        const xn = (layers[0] && layers[0].length) || 0;
-        const yn = (xn && layers[0][0] && layers[0][0].length) || 0;
-        if (!xn || !yn) return 0;
-        const st = d.stride || 1;
-        // smoke 的内存布局是 smoke[z][x][y]（先 x 后 y），person 是 [x, y, z]
-        const xi = Math.min(xn - 1, Math.max(0, Math.floor((p[0] || 0) / st)));
-        const yi = Math.min(yn - 1, Math.max(0, Math.floor((p[1] || 0) / st)));
-        const zi = Math.min(layers.length - 1, Math.max(0, Math.floor(p[2] || 0)));
-        const row = layers[zi] && layers[zi][xi];
-        if (!row) return 0;
-        const v = row[yi];
-        return typeof v === 'number' ? v : 0;
-    }
+    /* MASON_DOSE_BEGIN
+       剂量与影子基线的纯计算：不碰 DOM，也不读页面里的任何全局变量。
+       DoseMathTest 从这两个标记之间整段截取，在 node 里求值后跑断言，
+       所以本块内除 ECMAScript 标准对象外不得引用任何外部符号。 */
+    var MasonDose = (function () {
+        var MAX = 2000;
+
+        function smokeAt(d, p) {
+            var layers = d && d.smoke;
+            if (!layers || !layers.length) return 0;
+            var xn = (layers[0] && layers[0].length) || 0;
+            var yn = (xn && layers[0][0] && layers[0][0].length) || 0;
+            if (!xn || !yn) return 0;
+            var st = d.stride || 1;
+            // smoke 的内存布局是 smoke[z][x][y]（先 x 后 y），person 是 [x, y, z]
+            var xi = Math.min(xn - 1, Math.max(0, Math.floor((p[0] || 0) / st)));
+            var yi = Math.min(yn - 1, Math.max(0, Math.floor((p[1] || 0) / st)));
+            var zi = Math.min(layers.length - 1, Math.max(0, Math.floor(p[2] || 0)));
+            var row = layers[zi] && layers[zi][xi];
+            if (!row) return 0;
+            var v = row[yi];
+            return typeof v === 'number' ? v : 0;
+        }
+
+        // 单步增量：对在场者逐个取所在格浓度求和。persons 只含在场者（已逃出者后端不再上报）
+        function stepSum(d) {
+            var ps = (d && d.persons) || [];
+            var sum = 0, head = 0;
+            for (var i = 0; i < ps.length; i++) {
+                var p = ps[i];
+                if (!p) continue;
+                sum += smokeAt(d, p);
+                head++;
+            }
+            return { sum: sum, head: head };
+        }
+
+        // 变更前的斜率（剂量/步）：从 idx 往前找跨度至少 minSpan 步的点做差分；
+        // 都够不着就退到最早一个采样点（此时跨度为真实可用跨度），slope<=0 归零。
+        function slopeBefore(samples, idx, minSpan) {
+            var b = samples && samples[idx];
+            if (!b) return 0;
+            var j = idx - 1;
+            while (j > 0 && b.step - samples[j].step < minSpan) j--;
+            var a = samples[j];
+            if (!a || b.step <= a.step) return 0;
+            var s = (b.dose - a.dose) / (b.step - a.step);
+            return s > 0 ? s : 0;
+        }
+
+        // 影子基线：从分叉点按变更前斜率外推
+        function shadowAt(fork, step) {
+            if (!fork) return null;
+            return fork.dose + fork.slope * (step - fork.step);
+        }
+
+        // 影子偏差百分比；基准为 0 时不出百分比（返回 0 由调用方决定是否显示）
+        function shadowPct(dose, base) {
+            return base > 0 ? (dose - base) / base * 100 : 0;
+        }
+
+        return {
+            MAX: MAX,
+            smokeAt: smokeAt,
+            stepSum: stepSum,
+            slopeBefore: slopeBefore,
+            shadowAt: shadowAt,
+            shadowPct: shadowPct
+        };
+    })();
+    /* MASON_DOSE_END */
+
+    function doseSmokeAt(d, p) { return MasonDose.smokeAt(d, p); }
 
     function doseSample(d) {
         if (!d || typeof d.step !== 'number') return;
         if (!doseSamples) { doseSamples = []; doseLastStep = -1; doseAcc = 0; }
         if (d.step === doseLastStep) return;        // 同一步轮询多次只记一次
         doseLastStep = d.step;
-        const ps = d.persons || [];
-        let sum = 0, head = 0;
-        for (let i = 0; i < ps.length; i++) {
-            const p = ps[i];
-            if (!p) continue;
-            sum += doseSmokeAt(d, p);
-            head++;
-        }
-        doseAcc += sum;
-        doseSamples.push({ step: d.step, dose: doseAcc, rate: sum, head: head });
+        const s = MasonDose.stepSum(d);
+        doseAcc += s.sum;
+        doseSamples.push({ step: d.step, dose: doseAcc, rate: s.sum, head: s.head });
         while (doseSamples.length > DOSE_MAX) doseSamples.shift();
         drawDoseChart();
         updateDoseStat();
     }
 
-    // 变更前的平均斜率（剂量/步）：从最后一个采样往前找间隔至少 8 步的点做差分，
-    // 采样太稀/太密都不会退化成 0（之前固定取 idx-10，若这 10 个点跨度不足就会算出 0）。
+    // 变更前的平均斜率（剂量/步），口径见 MasonDose.slopeBefore：
+    // 从最后一个采样往前找间隔至少 8 步的点做差分，太稀/太密都不至于退化成 0。
     function doseSlopeBefore(idx) {
-        const b = doseSamples[idx];
-        if (!b) return 0;
-        let j = idx - 1;
-        while (j > 0 && b.step - doseSamples[j].step < 8) j--;
-        const a = doseSamples[j];
-        if (!a || b.step <= a.step) return 0;
-        const s = (b.dose - a.dose) / (b.step - a.step);
-        return s > 0 ? s : 0;
+        return MasonDose.slopeBefore(doseSamples, idx, 8);
     }
 
     function doseMarkFork(label) {
@@ -6422,9 +6465,9 @@
         const last = doseSamples[doseSamples.length - 1];
         let txt = '剂量 ' + fmtDose(last.dose) + ' ｜ 本步 ' + fmtDose(last.rate) + ' ｜ ' + last.head + ' 人';
         if (doseFork) {
-            const base = doseFork.dose + doseFork.slope * (last.step - doseFork.step);
+            const base = MasonDose.shadowAt(doseFork, last.step);
             const diff = last.dose - base;
-            const pct = base > 0 ? (diff / base) * 100 : 0;
+            const pct = MasonDose.shadowPct(last.dose, base);
             txt += ' ｜ 影子 ' + fmtDose(base) + (base > 0 ? '（' + (diff >= 0 ? '+' : '') + pct.toFixed(1) + '%）' : '');
         }
         el.textContent = txt;
@@ -6465,7 +6508,7 @@
         let vmax = 0;
         win.forEach(s => { if (s.dose > vmax) vmax = s.dose; });
         if (doseFork && doseFork.step >= firstStep) {
-            const bv = doseFork.dose + doseFork.slope * (lastStep - doseFork.step);
+            const bv = MasonDose.shadowAt(doseFork, lastStep);
             if (bv > vmax) vmax = bv;
         }
         if (vmax <= 0) vmax = 1;
@@ -6489,9 +6532,9 @@
         // 影子基线（虚线）
         if (doseFork && doseFork.step >= firstStep - span) {
             const x0 = X(Math.max(firstStep, doseFork.step));
-            const y0 = Y(doseFork.dose + doseFork.slope * (Math.max(firstStep, doseFork.step) - doseFork.step));
+            const y0 = Y(MasonDose.shadowAt(doseFork, Math.max(firstStep, doseFork.step)));
             const x1 = X(lastStep);
-            const y1 = Y(doseFork.dose + doseFork.slope * (lastStep - doseFork.step));
+            const y1 = Y(MasonDose.shadowAt(doseFork, lastStep));
             ctx.save();
             ctx.setLineDash([4, 3]);
             ctx.strokeStyle = '#e0b040';

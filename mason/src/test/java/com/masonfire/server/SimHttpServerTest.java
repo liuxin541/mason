@@ -695,6 +695,52 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-27-03: 干预时刻可从 interventions.jsonl 回读，且与响应、/state 回显同源")
+    void interventionStepReadback() throws Exception {
+        JsonNode hold = M.readTree(text("/hold?steps=5&scope=all"));
+        assertTrue(hold.path("ok").asBoolean(), hold.toString());
+        int holdStep = hold.path("step").asInt();
+
+        JsonNode gd = M.readTree(text("/guidance?exitId=exit-north"));
+        assertTrue(gd.path("ok").asBoolean(), gd.toString());
+        int gdStep = gd.path("step").asInt();
+
+        // 界面竖线画在 /state 回显的 step 上，必须与下发响应同源，否则曲线与记录差一帧
+        JsonNode gi = state().path("guidance");
+        assertEquals(gdStep, gi.path("step").asInt(), "回显时刻必须等于下发时刻");
+        assertEquals("exit-north", gi.path("exitId").asText());
+
+        // 盘上回读：每个 loadScenario 一个 runDir，要跨目录汇总
+        java.util.List<Path> logs = new java.util.ArrayList<Path>();
+        try (java.util.stream.Stream<Path> w = Files.walk(tmp.resolve("runs"))) {
+            w.filter(p -> p.getFileName().toString().equals("interventions.jsonl")).forEach(logs::add);
+        }
+        assertFalse(logs.isEmpty(), "必须落盘 interventions.jsonl");
+
+        int holdSeen = -1, gdSeen = -1;
+        for (Path p : logs) {
+            for (String line : TextFiles.read(p, StandardCharsets.UTF_8).split("\n")) {
+                if (line.trim().isEmpty()) {
+                    continue;
+                }
+                JsonNode o = M.readTree(line);
+                assertTrue(o.path("step").asInt() >= 0, "每条干预都要带时刻: " + line);
+                assertTrue(o.path("time").isNumber(), "每条干预都要带仿真时刻: " + line);
+                assertTrue(o.has("applied"), "要记下这条指令是否真被执行: " + line);
+                assertTrue(o.has("module"), "要看得出是哪个模块在消费: " + line);
+                if ("hold_order".equals(o.path("type").asText())) {
+                    holdSeen = o.path("step").asInt();
+                }
+                if ("guidance_set".equals(o.path("type").asText())) {
+                    gdSeen = o.path("step").asInt();
+                }
+            }
+        }
+        assertEquals(holdStep, holdSeen, "停令的落盘时刻必须等于响应里的 step");
+        assertEquals(gdStep, gdSeen, "广播的落盘时刻必须等于响应里的 step");
+    }
+
+    @Test
     @DisplayName("AC-M1-47: /guidance 支持分流指令，非法组合被拒且不污染当前指引")
     void guidanceSplitEndpoint() throws Exception {
         JsonNode split = M.readTree(text("/guidance?exitId=exit-north&exitId2=exit-south&quota=0.5"));
