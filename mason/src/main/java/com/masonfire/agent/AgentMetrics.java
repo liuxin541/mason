@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.analysis.MetricSnapshot;
+
 /**
  * 智能体侧指标快照（PRD-PROD v2.6 §9 指标字典的原始数据）。
  *
@@ -45,5 +47,24 @@ public final class AgentMetrics {
         this.state = state;
         this.allTerminal = allTerminal;
         this.peakActiveByCell = peakActiveByCell;
+    }
+
+    /**
+     * 翻译成内核侧的中立视角（V1.2 内核解耦）：{@code com.masonfire.analysis} 不解释
+     * {@link AgentState} 的状态码，所以这里把"失能 / stuck"的判定提前算成布尔数组。
+     *
+     * <p>只在收尾采集一次，多两个 {@code boolean[agentCount]} 的分配可忽略；
+     * 判据与原先在 {@code MetricsCollector} 里写的 {@code st == INCAPACITATED} 完全一致。
+     */
+    public MetricSnapshot toSnapshot() {
+        boolean[] inc = new boolean[agentCount];
+        boolean[] stk = new boolean[agentCount];
+        for (int i = 0; i < agentCount; i++) {
+            AgentState st = AgentState.of(state[i]);
+            inc[i] = st == AgentState.INCAPACITATED;
+            stk[i] = st == AgentState.STUCK;
+        }
+        return new MetricSnapshot(agentCount, agentIds, evacuationStep, chosenExit, cellIndex,
+                smokeExposure, waitingTotal, rerouteCount, inc, stk, peakActiveByCell);
     }
 }

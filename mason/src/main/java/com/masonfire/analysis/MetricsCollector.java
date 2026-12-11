@@ -1,7 +1,5 @@
 package com.masonfire.analysis;
 
-import com.masonfire.agent.AgentMetrics;
-import com.masonfire.agent.AgentState;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
 import com.masonfire.grid.Grid2D;
@@ -34,12 +32,13 @@ public final class MetricsCollector {
     /**
      * 写入全部指标。
      *
-     * @param m             智能体模块快照；{@code null} 表示无 Agent 能力，指标保持 N/A
+     * @param m             指标输入快照（{@link MetricSnapshot}，由领域侧翻译状态码）；
+     *                      {@code null} 表示无 Agent 能力，指标保持 N/A
      * @param finalTime     仿真结束时刻（s）
      * @param dt            步长（s）
      * @param windowSeconds 出口流量窗口（s，{@code outputs.exitFlowWindowSeconds}）
      */
-    public static void write(SimContext ctx, AgentMetrics m, double finalTime, double dt,
+    public static void write(SimContext ctx, MetricSnapshot m, double finalTime, double dt,
                              double windowSeconds) {
         int agentCount = m == null ? 0 : m.agentCount;
 
@@ -61,12 +60,11 @@ public final class MetricsCollector {
         Map<String, Object> reroute = new LinkedHashMap<String, Object>();
 
         for (int i = 0; i < agentCount; i++) {
-            AgentState st = AgentState.of(m.state[i]);
             waitingSum += m.waitingTotal[i];
-            if (st == AgentState.INCAPACITATED) {
+            if (m.incapacitated[i]) {
                 incapacitated++;
             }
-            if (st == AgentState.STUCK) {
+            if (m.stuck[i]) {
                 stuck++;
             }
             if (m.evacuationStep[i] >= 0) {
@@ -137,7 +135,7 @@ public final class MetricsCollector {
     }
 
     /** 疏散所在出口 id：优先按最终 cell 的出口归属（可靠），否则用 chosenExit。 */
-    private static String exitIdOf(SimContext ctx, AgentMetrics m, int i) {
+    private static String exitIdOf(SimContext ctx, MetricSnapshot m, int i) {
         int cell = m.cellIndex[i];
         if (cell >= 0) {
             String id = ctx.grid.exitIdAt(cell);

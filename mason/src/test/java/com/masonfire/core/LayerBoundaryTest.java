@@ -67,10 +67,9 @@ public class LayerBoundaryTest {
         // A 类：位置错误——领域知识放进了内核包，搬迁即可，不需要抽象
         // （已消除：core/ComponentWiring.java|fire —— 已迁到 com.masonfire.fire.ComponentWiring）
         // C 类：只读视图——内核对领域数据的观察面，需抽只读访问器
-        KNOWN.put("output/FrameRenderer.java|fire",
-                "抽只读视图：渲染只需火焰强度/烟气浓度的逐 cell 取值，不持有模型");
-        KNOWN.put("analysis/MetricsCollector.java|agent",
-                "抽只读视图：统计只需在场人数/状态计数，不持有 AgentModule");
+        // （已消除：output/FrameRenderer.java|fire —— 改为吃 FieldInput 的逐 cell 标量场；
+        //   已消除：analysis/MetricsCollector.java|agent —— 改为吃 analysis.MetricSnapshot，
+        //   状态码到「失能/stuck」的翻译移到 AgentMetrics.toSnapshot()）
         // B 类：结构性耦合——内核上下文与调度器直接持有领域构件类型
         KNOWN.put("core/SimContext.java|agent", "B 类：构造期注入的 SPI 化（AgentModule → 中立行为契约）");
         KNOWN.put("core/SimContext.java|bim", "B 类：几何降为 Object/中立场景几何视图（仅可视化消费）");

@@ -85,7 +85,8 @@ class OutputContractTest {
             s.step(0.1);
         }
         FrameRenderer renderer = new FrameRenderer(g);
-        FrameRenderer.FrameStats stats = renderer.render(f, s, 0.0, 0.5f);
+        FrameRenderer.FrameStats stats = renderer.render(
+                new FrameRenderer.FieldInput(f.intensity(), s.isEnabled(), s.field(), 0.5f), 0.0);
         assertTrue(stats.firePixels > 0);
         assertTrue(stats.smokePixels > 0);
         assertTrue(stats.rgbDistance >= 60.0, "rgbDistance=" + stats.rgbDistance);
@@ -101,7 +102,8 @@ class OutputContractTest {
         ScenarioConfig c = TestFixtures.config(5, 5, 0.0, "none");
         FireModel f = new DefaultFireModel(g, c);
         SmokeModel s = new DefaultSmokeModel(g, c, f);
-        FrameRenderer.FrameStats stats = new FrameRenderer(g).render(f, s, 0.0, 0.5f);
+        FrameRenderer.FrameStats stats = new FrameRenderer(g).render(
+                new FrameRenderer.FieldInput(f.intensity(), s.isEnabled(), s.field(), 0.5f), 0.0);
         assertEquals(0, stats.firePixels);
         assertEquals(0, stats.smokePixels);
         assertFalse(stats.passesAc0501());

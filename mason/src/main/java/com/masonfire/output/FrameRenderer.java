@@ -1,7 +1,5 @@
 package com.masonfire.output;
 
-import com.masonfire.fire.FireModel;
-import com.masonfire.fire.SmokeModel;
 import com.masonfire.grid.Grid2D;
 
 import javax.imageio.ImageIO;
@@ -110,6 +108,31 @@ public final class FrameRenderer {
         }
     }
 
+    /**
+     * 渲染输入：只取逐 cell 标量场与阈值，不持有任何领域模型（V1.2 内核解耦）。
+     *
+     * <p>这里刻意用裸数组而不是抽象接口：渲染每帧要按 {@code iy*nx+ix} 顺序扫全场，
+     * 数组顺序访问既是最中立的契约，也避免逐 cell 虚调用；再包一层 SPI 只会增加间接成本。
+     */
+    public static final class FieldInput {
+        /** 逐 cell 火焰强度，长度 = {@code grid.size()}。 */
+        public final float[] fireIntensity;
+        /** 烟气构件是否启用（{@code none} 构件为 false，此时 {@link #smoke} 不参与判定）。 */
+        public final boolean smokeEnabled;
+        /** 逐 cell 烟气浓度，长度 = {@code grid.size()}；{@code smokeEnabled=false} 时可为 null。 */
+        public final double[] smoke;
+        /** 火焰可见阈值（沿用 {@code $.fire.fireBlockThreshold}，保持 AC-05-01 判据不变）。 */
+        public final float fireVisibleThreshold;
+
+        public FieldInput(float[] fireIntensity, boolean smokeEnabled, double[] smoke,
+                          float fireVisibleThreshold) {
+            this.fireIntensity = fireIntensity;
+            this.smokeEnabled = smokeEnabled;
+            this.smoke = smoke;
+            this.fireVisibleThreshold = fireVisibleThreshold;
+        }
+    }
+
     private final Grid2D grid;
     private final RenderConfig renderCfg;
     private final int scale;
@@ -154,9 +177,11 @@ public final class FrameRenderer {
     /**
      * 渲染一帧。分类优先级：火焰 &gt; 烟气 &gt; 地板/墙。
      * 这样即使火源 cell 同时有烟气浓度，两类像素也各自可数。
+     *
+     * @param in                逐 cell 标量场与火焰阈值（{@link FieldInput}）
+     * @param smokeVisibleThreshold 烟气可见阈值（沿用既有调用口径，判据不变）
      */
-    public FrameStats render(FireModel fire, SmokeModel smoke, double smokeVisibleThreshold,
-                             float fireVisibleThreshold) {
+    public FrameStats render(FieldInput in, double smokeVisibleThreshold) {
         int w = grid.nx() * scale;
         int h = grid.ny() * scale;
         image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
@@ -169,13 +194,13 @@ public final class FrameRenderer {
             for (int ix = 0; ix < grid.nx(); ix++) {
                 int i = grid.index(ix, iy);
                 int[] color;
-                if (fire.intensityAt(i) >= fireVisibleThreshold) {
+                if (in.fireIntensity[i] >= in.fireVisibleThreshold) {
                     color = FIRE;
                     firePixels += scale * scale;
                     fireSum[0] += FIRE[0] * scale * scale;
                     fireSum[1] += FIRE[1] * scale * scale;
                     fireSum[2] += FIRE[2] * scale * scale;
-                } else if (smoke.isEnabled() && smoke.concentrationAt(i) > smokeVisibleThreshold) {
+                } else if (in.smokeEnabled && in.smoke[i] > smokeVisibleThreshold) {
                     color = SMOKE;
                     smokePixels += scale * scale;
                     smokeSum[0] += SMOKE[0] * scale * scale;

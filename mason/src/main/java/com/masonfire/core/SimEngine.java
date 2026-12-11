@@ -2,6 +2,7 @@ package com.masonfire.core;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.masonfire.agent.AgentMetrics;
 import com.masonfire.agent.AgentModule;
 import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentOutput;
@@ -199,7 +200,9 @@ public final class SimEngine {
         // FR-09 / §9 指标字典：疏散/出口流量/拥堵/暴露/重选/失能/stuck/waiting
         double flowWindow = (ctx.config.outputs != null && ctx.config.outputs.exitFlowWindowSeconds > 0)
                 ? ctx.config.outputs.exitFlowWindowSeconds : 10.0;
-        MetricsCollector.write(ctx, ctx.agentModule.metrics(), ctx.time, ctx.dt, flowWindow);
+        AgentMetrics rawMetrics = ctx.agentModule.metrics();
+        MetricsCollector.write(ctx, rawMetrics == null ? null : rawMetrics.toSnapshot(),
+                ctx.time, ctx.dt, flowWindow);
 
         // V0.2：采集模块输出并校验（非整数/越界 cell → MOD-003）
         AgentOutput agentOut = null;
@@ -292,8 +295,11 @@ public final class SimEngine {
 
     /** FR-05 / AC-05-01：2D 离屏一帧，不启用 3D；可视化不可用不影响仿真。 */
     private void renderFrame() {
-        lastFrameStats = ctx.renderer.render(ctx.fire, ctx.smoke,
-                0.0, (float) ctx.config.fire.fireBlockThreshold);
+        // V1.2 内核解耦：渲染器只吃逐 cell 标量场，不再持有火/烟模型。
+        lastFrameStats = ctx.renderer.render(
+                new FrameRenderer.FieldInput(ctx.fire.intensity(), ctx.smoke.isEnabled(),
+                        ctx.smoke.field(), (float) ctx.config.fire.fireBlockThreshold),
+                0.0);
         try {
             ctx.renderer.writePng(ctx.runDir.resolve("frame.png"));
         } catch (Exception e) {

@@ -90,8 +90,10 @@ public class RendererQualityTest {
         SmokeModel smoke = new DefaultSmokeModel(grid, cfg, fire);
         FrameRenderer renderer = new FrameRenderer(grid, new FrameRenderer.RenderConfig("high", 1.0, true, true, 22500, 90000));
         assertTrue(renderer.appliedQuality().equals("low") || renderer.appliedQuality().equals("medium"));
-        FrameRenderer.FrameStats before = renderer.render(fire, smoke, 0.0, (float) cfg.fire.fireBlockThreshold);
-        FrameRenderer.FrameStats after = renderer.render(fire, smoke, 0.0, (float) cfg.fire.fireBlockThreshold);
+        FrameRenderer.FieldInput in = new FrameRenderer.FieldInput(
+                fire.intensity(), smoke.isEnabled(), smoke.field(), (float) cfg.fire.fireBlockThreshold);
+        FrameRenderer.FrameStats before = renderer.render(in, 0.0);
+        FrameRenderer.FrameStats after = renderer.render(in, 0.0);
         // 纯函数：两次结果一致
         assertEquals(before.firePixels, after.firePixels);
         assertEquals(before.smokePixels, after.smokePixels);
