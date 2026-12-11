@@ -41,7 +41,7 @@ class ExitBlockTest {
         int versionBefore;
         int versionAfter;
         RunManifest m;
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "blk", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "blk", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
 
@@ -100,7 +100,7 @@ class ExitBlockTest {
     @DisplayName("AC-M1-22b: 无干预时不多报出口变化——版本号保持稳定")
     void noChangeNoBump() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "blk-noop", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "blk-noop", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             int v0 = ctx.exitSetVersion;

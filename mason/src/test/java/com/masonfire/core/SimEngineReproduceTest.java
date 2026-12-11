@@ -38,7 +38,7 @@ class SimEngineReproduceTest {
         ConfigLoader loader = new ConfigLoader();
         ScenarioConfig cfg = loader.load(TestFixtures.scenario(scenario));
         RunResult r = new RunResult();
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             RunManifest manifest = engine.run();
             r.digest = engine.environmentDigest();

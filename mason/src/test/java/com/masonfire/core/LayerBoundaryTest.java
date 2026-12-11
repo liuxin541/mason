@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *   <li>{@code config} 暂不定性，故不在两侧任何集合里（它同时被内核与领域引用）。
  * </ul>
  *
- * <p>当前存在 9 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
+ * <p>当前存在 5 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
  * <ul>
  *   <li>新增任何一处 → 失败（不许技术债继续加）；</li>
  *   <li>修好一处却没从 {@link #KNOWN} 删掉 → 也失败（不许陈旧例外累积）；
@@ -73,7 +73,6 @@ public class LayerBoundaryTest {
         // B 类：结构性耦合——内核上下文与调度器直接持有领域构件类型
         KNOWN.put("core/SimContext.java|agent", "B 类：构造期注入的 SPI 化（AgentModule → 中立行为契约）");
         KNOWN.put("core/SimContext.java|bim", "B 类：几何降为 Object/中立场景几何视图（仅可视化消费）");
-        KNOWN.put("core/SimContext.java|fire", "B 类：火/烟降为中立场模型契约（steppable + 只读场视图）");
         KNOWN.put("core/SimEngine.java|agent", "B 类：调度改为遍历中立行为契约列表");
         KNOWN.put("core/SimEngine.java|facility", "B 类：设施调度改为遍历中立设施契约列表");
         KNOWN.put("core/SimEngine.java|fire", "B 类：火/烟步进改为中立场模型接口");

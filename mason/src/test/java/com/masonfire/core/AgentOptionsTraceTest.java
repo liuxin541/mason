@@ -49,7 +49,7 @@ class AgentOptionsTraceTest {
         opts.put("mason.perception.smokeAware", "false");
         opts.put("mason.perception.radiusCells", "6");
 
-        SimContext ctx = new SimContext(cfg(), tmp.resolve("out"), "withopts",
+        SimContext ctx = com.masonfire.app.Bootstrap.create(cfg(), tmp.resolve("out"), "withopts",
                 tmp.resolve("logs"), opts);
         Path sidecar = ctx.runDir.resolve("agent-options.json");
         assertTrue(Files.exists(sidecar), "带选项时应写旁挂文件");
@@ -64,7 +64,7 @@ class AgentOptionsTraceTest {
     @Test
     @DisplayName("AC-M1-32b: 不带选项 → 不产生旁挂文件（不污染既有 run 目录）")
     void noSidecarWithoutOptions() throws Exception {
-        SimContext ctx = new SimContext(cfg(), tmp.resolve("out"), "noopts", tmp.resolve("logs"));
+        SimContext ctx = com.masonfire.app.Bootstrap.create(cfg(), tmp.resolve("out"), "noopts", tmp.resolve("logs"));
         assertTrue(ctx.agentOptions.isEmpty());
         assertFalse(Files.exists(ctx.runDir.resolve("agent-options.json")));
         ctx.close();

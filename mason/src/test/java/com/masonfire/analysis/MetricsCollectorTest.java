@@ -52,7 +52,7 @@ class MetricsCollectorTest {
         if (tweak != null) {
             tweak.accept(cfg);
         }
-        return new SimContext(cfg, tmp.resolve("out"), "m", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "m", tmp.resolve("logs"));
     }
 
     @Test

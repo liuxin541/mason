@@ -153,7 +153,7 @@ public final class SweepRunner {
 
                 ConfigLoader loader = new ConfigLoader();
                 ScenarioConfig cfg = loader.load(cfgFile);
-                try (SimContext ctx = new SimContext(cfg, outRoot, "sweep" + i, logDir)) {
+                try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, outRoot, "sweep" + i, logDir)) {
                     SimEngine engine = new SimEngine(ctx);
                     RunManifest m = engine.run();
                     Record r = new Record(i, combo);

@@ -63,7 +63,7 @@ class ExitFlowSemanticsTest {
     private RunManifest run(String tag) throws Exception {
         ConfigLoader loader = new ConfigLoader();
         ScenarioConfig cfg = loader.load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             RunManifest m = engine.run();
             assertTrue(m.errorCodes.isEmpty(), "unexpected errorCodes: " + m.errorCodes);

@@ -46,7 +46,7 @@ class TrajectoryArchiveTest {
         if (tweak != null) {
             tweak.accept(cfg);
         }
-        return new SimContext(cfg, tmp.resolve("out"), "traj", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "traj", tmp.resolve("logs"));
     }
 
     @Test

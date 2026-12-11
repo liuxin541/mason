@@ -38,7 +38,7 @@ class RescuePluginTest {
         e.cells.add(new int[]{9, 5});
         cfg.exits.add(e);
         cfg.simulation.maxSteps = 20;
-        return new SimContext(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
     }
 
     private ScenarioConfig.Facility rescueFacility(int ix, int iy, String unit) {

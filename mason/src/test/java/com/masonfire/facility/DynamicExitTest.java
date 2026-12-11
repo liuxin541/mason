@@ -45,7 +45,7 @@ class DynamicExitTest {
         if (tweak != null) {
             tweak.accept(cfg);
         }
-        return new SimContext(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
     }
 
     private static ScenarioConfig.Facility window(int ix, int iy, double breachSeconds) {
@@ -209,7 +209,7 @@ class DynamicExitTest {
         cfg.agents.spawnCells.add(new int[]{5, 5});
         cfg.simulation.maxSteps = 10;
 
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "e2e", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "e2e", tmp.resolve("logs"))) {
             RunManifest m = new SimEngine(ctx).run();
             assertEquals(1, m.exitCountInitial);
             assertEquals(2, m.exitCountFinal, "窗户开启后出口数应 +1");

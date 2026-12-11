@@ -451,7 +451,7 @@ public final class SimHttpServer {
             // （对照实验最怕"第二组把第一组写没了"——BIM 干预实验就踩过）
             loadSeq++;
             String runTag = loadSeq == 1 ? "server" : "server-r" + loadSeq;
-            SimContext newCtx = new SimContext(loaded, outRoot, runTag, Paths.get("logs"),
+            SimContext newCtx = com.masonfire.app.Bootstrap.create(loaded, outRoot, runTag, Paths.get("logs"),
                     pendingAgentOptions);
             SimEngine newEngine = new SimEngine(newCtx);
             newEngine.init();
@@ -1953,7 +1953,7 @@ public final class SimHttpServer {
         if (seedText != null && !seedText.isEmpty()) {
             row.put("seed", Long.parseLong(seedText));
         }
-        try (SimContext ctx = new SimContext(cfg, runRoot, "cmp-" + module + (seedText == null ? "" : "-s" + seedText))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, runRoot, "cmp-" + module + (seedText == null ? "" : "-s" + seedText))) {
             RunManifest m = new SimEngine(ctx).run();
             row.put("status", m.simulationStatus);
             row.put("finalStep", m.finalStep);

@@ -103,7 +103,7 @@ class HoldOrderTest {
     @DisplayName("AC-25-05: 停令只写上下文——写字段本身不动人，停也不等于失能")
     void holdOnlyWritesContext() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "hold-ctx", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "hold-ctx", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             for (int i = 0; i < 3 && !ctx.terminated; i++) {
@@ -181,7 +181,7 @@ class HoldOrderTest {
     private int[] perStepMoved(int steps, int scope, int period, int stagger) throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
         String tag = "hold-" + steps + "-" + scope + "-" + period + "-" + stagger;
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             if (steps > 0) {

@@ -46,7 +46,7 @@ class GuidanceBroadcastTest {
     /** 跑一次，返回 manifest；{@code knownOut[0]} 回传协同模块的已知出口人数。 */
     private RunManifest run(String tag, int guidanceExit, long[] knownOut) throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
             if (guidanceExit >= 0) {
                 ctx.guidanceExit = guidanceExit;
                 ctx.guidanceStep = 0;
@@ -91,7 +91,7 @@ class GuidanceBroadcastTest {
     @DisplayName("AC-M1-28: 广播的采纳/失效都留痕——封堵导致知识清空时写 guidance_invalidated")
     void guidanceEventsAreExplicit() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "gd-events", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "gd-events", tmp.resolve("logs"))) {
             ctx.guidanceExit = 2;
             ctx.guidanceStep = 0;
             ctx.guidanceVersion = 1;
@@ -141,7 +141,7 @@ class GuidanceBroadcastTest {
     }
 
     private String runAndHash(ScenarioConfig cfg, String tag, int guidanceExit) throws Exception {
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), tag, tmp.resolve("logs"))) {
             if (guidanceExit >= 0) {
                 ctx.guidanceExit = guidanceExit;
                 ctx.guidanceStep = 0;

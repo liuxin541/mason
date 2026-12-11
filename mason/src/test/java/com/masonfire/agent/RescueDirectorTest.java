@@ -40,7 +40,7 @@ class RescueDirectorTest {
         if (tweak != null) {
             tweak.accept(cfg);
         }
-        return new SimContext(cfg, tmp.resolve("out"), "r", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "r", tmp.resolve("logs"));
     }
 
     private static ScenarioConfig.Rescue rescue(int maxTeams, int ex, int ey, int radius) {
@@ -187,7 +187,7 @@ class RescueDirectorTest {
         cfg.rescue = rescue(1, 1, 5, 6);
         cfg.simulation.maxSteps = 8;
 
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "rv", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "rv", tmp.resolve("logs"))) {
             com.masonfire.output.RunManifest m = new com.masonfire.core.SimEngine(ctx).run();
             assertEquals(2, ctx.config.agents.count, "agents.count 不得包含救援队");
             assertNotNull(m.agentModuleVersion);

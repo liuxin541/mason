@@ -35,7 +35,7 @@ class BimEvacuationTest {
         RunManifest m;
         int evacuated = 0;
         int incap = 0;
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "bim")) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "bim")) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             assertEquals(4, ctx.exitCountInitial, "1F 外门应派生 4 个出口");
@@ -72,7 +72,7 @@ class BimEvacuationTest {
         int evacuated;
         int incap;
         int finalStep;
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("low"), "low")) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("low"), "low")) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             assertEquals(4, ctx.exitCountInitial);

@@ -3,15 +3,10 @@ package com.masonfire.core;
 import com.masonfire.spi.FireBlockChange;
 
 import com.masonfire.agent.AgentModule;
-import com.masonfire.agent.AgentModuleConfig;
-import com.masonfire.agent.AgentModuleRegistry;
 import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
-import com.masonfire.fire.ComponentWiring;
-import com.masonfire.fire.FireModel;
-import com.masonfire.fire.SmokeModel;
 import com.masonfire.grid.Grid2D;
 import com.masonfire.output.FrameRenderer;
 import com.masonfire.output.JsonlLogger;
@@ -37,8 +32,8 @@ public final class SimContext implements AutoCloseable {
 
     public final ScenarioConfig config;
     public final Grid2D grid;
-    public final FireModel fire;
-    public final SmokeModel smoke;
+    public final com.masonfire.spi.FireModel fire;
+    public final com.masonfire.spi.SmokeModel smoke;
     public final FrameRenderer renderer;
     public final RunManifest manifest;
     public final JsonlLogger logger;
@@ -192,67 +187,37 @@ public final class SimContext implements AutoCloseable {
     public final java.util.Map<String, String> agentOptions = new java.util.LinkedHashMap<String, String>();
 
 
-    public SimContext(ScenarioConfig cfg, Path outRoot, String runTag) throws Exception {
-        this(cfg, outRoot, runTag, Paths.get("logs"), java.util.Collections.<String, String>emptyMap());
-    }
-
-    /** 可指定日志目录（测试用临时目录；默认按 §7.6 写 logs/）。 */
-    public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir) throws Exception {
-        this(cfg, outRoot, runTag, logDir, java.util.Collections.<String, String>emptyMap());
-    }
-
-    /** 全参构造：可带智能体模块选项（构件切换 / 插件勾选走这条）。 */
+    /**
+     * V1.2：构件装配已上移到应用层（{@link com.masonfire.app.Bootstrap}），内核只接收实例。
+     *
+     * <p>为什么不保留一条"自己 load"的过渡构造器：只要内核在 init 期决定装哪个实现，
+     * 就必须 import 领域包，分层守卫永远降不下来。装配权上移是"内核零领域引用"的前提。
+     *
+     * @param grid      已标记出口格并完成 CFG-013 校验的网格
+     * @param geometry  BIM 3D 几何表；非 BIM 场景为 {@code null}
+     * @param fire      已装配并完成 BIM 燃料覆盖的火模型
+     * @param smoke     已装配的烟模型
+     * @param agentModule 已装配的智能体模块
+     */
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir,
-                      java.util.Map<String, String> agentOpts) throws Exception {
+                      java.util.Map<String, String> agentOpts,
+                      Grid2D grid, BuildingGeometry geometry,
+                      com.masonfire.spi.FireModel fire,
+                      com.masonfire.spi.SmokeModel smoke,
+                      AgentModule agentModule) throws Exception {
         this.config = cfg;
         this.dt = cfg.simulation.timeStep;
+        this.grid = grid;
+        this.geometry = geometry;
+        this.fire = fire;
+        this.smoke = smoke;
+        this.agentModule = agentModule;
         if (agentOpts != null && !agentOpts.isEmpty()) {
             this.agentOptions.putAll(agentOpts);
         }
-
-        // V0.2 FR-07：加载智能体模块（缺省 mock）。失败（MOD-001/002）向上抛出，由调用方记录。
-        this.agentModule = AgentModuleRegistry.load(
-                cfg.agents == null ? null : cfg.agents.moduleId,
-                cfg.agents == null ? null : cfg.agents.moduleVersion);
-
-        // FR-01：BIM 分支用 PlanExtractor 推导的 2D 网格；json-geometry-v1 保留内联矩形路径。
-        final boolean bim = "ifc-subset-v1".equals(cfg.building.bimFormat) && cfg.bimPlan != null;
-        if (bim) {
-            this.grid = cfg.bimPlan.grid;
-            this.geometry = cfg.bimPlan.geometry;
-        } else {
-            this.grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
-            this.geometry = cfg.geometry;
-        }
-        for (ScenarioConfig.Exit e : cfg.exits) {
-            if (e.enabled && e.cells != null && !e.cells.isEmpty()) {
-                grid.markExitCells(e.exitId, e.cells);
-            }
-        }
-        String badExit = grid.firstInvalidExit();
-        if (badExit != null) {
-            throw new com.masonfire.config.ConfigException("CFG-013", "$.exits[].cells",
-                    "exit " + badExit + " has no adjacent passable cell");
-        }
+        // 出口计数与步数预算只依赖配置与网格，仍由内核自算（config 不属领域外沿）。
         this.exitCountInitial = com.masonfire.facility.WindowPlugin.countActiveExits(grid);
         this.stepBudgetEstimate = StepBudget.estimate(cfg, grid);
-
-        this.fire = com.masonfire.fire.FireModelRegistry.load(grid, cfg);
-        if (bim) {
-            // 显式对齐 FR-02 燃料覆盖：可燃 cell 集合之外清零（V1.0 口径 = 全部静态可通行 cell）。
-            java.util.Set<Integer> fuel = new java.util.HashSet<Integer>();
-            for (int idx : cfg.bimPlan.fuelCellIndices) {
-                fuel.add(idx);
-            }
-            for (int i = 0; i < grid.size(); i++) {
-                if (!fuel.contains(i)) {
-                    fire.setFuelLoad(grid.ix(i), grid.iy(i), 0.0f);
-                }
-            }
-        }
-        this.smoke = com.masonfire.fire.SmokeModelRegistry.load(grid, cfg, fire);
-        // 构件化 V1.1：依赖闭包校验（MOD-003）。缺失即启动失败，避免静默产出错误结果。
-        ComponentWiring.validate(cfg, fire, smoke);
         this.renderer = new FrameRenderer(grid, vizConfig(cfg));
         this.spawnSeed = SeedDeriver.spawnSeed(cfg.agents.seed, cfg.agents.spawnSeed);
 

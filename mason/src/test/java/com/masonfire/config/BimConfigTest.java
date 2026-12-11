@@ -130,7 +130,7 @@ class BimConfigTest {
     void simContextUsesBimPlan() throws Exception {
         writeIfc(IfcFixtures.spf());
         ScenarioConfig cfg = load(config("minimal.ifc", "1F", 120, 120));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"))) {
             assertEquals(cfg.bimPlan.grid, ctx.grid);
             assertEquals(cfg.grid.nx.intValue(), ctx.grid.nx());
             assertEquals(cfg.grid.ny.intValue(), ctx.grid.ny());

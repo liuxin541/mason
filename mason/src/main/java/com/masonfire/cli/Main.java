@@ -101,7 +101,7 @@ public final class Main implements Callable<Integer> {
         for (String w : loader.warnings()) {
             LOG.warn("{}", w);
         }
-        try (SimContext ctx = new SimContext(cfg, out, tag)) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, out, tag)) {
             SimEngine engine = new SimEngine(ctx);
             RunManifest manifest = engine.run();
             LOG.info("scenario={} manifest={} status={} reason={} steps={} digest={}",

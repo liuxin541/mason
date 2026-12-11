@@ -47,7 +47,7 @@ public class AgentModuleContractTest {
         AgentModuleRegistry.register("throwing", ThrowingAgentModule::new);
         ScenarioConfig c = TestFixtures.config(10, 10, 0.0, "simplified-v1");
         c.agents.moduleId = "throwing";
-        try (SimContext ctx = new SimContext(c, OUT, "ct012", LOG)) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(c, OUT, "ct012", LOG)) {
             SimEngine engine = new SimEngine(ctx);
             RunManifest m = engine.run();
             assertEquals("aborted", m.simulationStatus);
@@ -63,7 +63,7 @@ public class AgentModuleContractTest {
         ScenarioConfig c = TestFixtures.config(10, 10, 0.0, "simplified-v1");
         c.agents.moduleId = "mock";
         c.agents.moduleVersion = "0.1.0";
-        try (SimContext ctx = new SimContext(c, OUT, "ct013", LOG)) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(c, OUT, "ct013", LOG)) {
             assertEquals("mock", ctx.manifest.agentModuleId);
             assertEquals("0.1.0", ctx.manifest.agentModuleVersion);
         }
@@ -85,7 +85,7 @@ public class AgentModuleContractTest {
         AgentModuleRegistry.register("badcell", BadCellAgentModule::new);
         ScenarioConfig c = TestFixtures.config(10, 10, 0.0, "simplified-v1");
         c.agents.moduleId = "badcell";
-        try (SimContext ctx = new SimContext(c, OUT, "ct015", LOG)) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(c, OUT, "ct015", LOG)) {
             SimEngine engine = new SimEngine(ctx);
             RunManifest m = engine.run();
             assertTrue(m.errorCodes.contains("MOD-003"), "expected MOD-003 in " + m.errorCodes);

@@ -38,7 +38,7 @@ class ExitBlockerPluginTest {
         e.cells.add(new int[]{ex, ey});
         cfg.exits.add(e);
         cfg.simulation.maxSteps = 20;
-        return new SimContext(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
     }
 
     private ScenarioConfig.Facility blocker(int ix, int iy, double activationTime) {

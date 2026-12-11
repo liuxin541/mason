@@ -82,7 +82,7 @@ public class CoordinatedAgentModuleTest {
         c.agents.moduleVersion = CoordinatedAgentModule.VERSION;
         c.simulation.maxSteps = 260;
 
-        try (SimContext ctx = new SimContext(c, OUT, tag, LOG)) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(c, OUT, tag, LOG)) {
             SimEngine engine = new SimEngine(ctx);
             com.masonfire.output.RunManifest m = engine.run();
             assertNotNull(ctx.agentModule, "agent module must be initialised");

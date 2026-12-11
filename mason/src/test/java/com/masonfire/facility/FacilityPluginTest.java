@@ -42,7 +42,7 @@ class FacilityPluginTest {
         if (tweak != null) {
             tweak.accept(cfg);
         }
-        return new SimContext(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
+        return com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "t", tmp.resolve("logs"));
     }
 
     private static ScenarioConfig.Facility facility(String type, String id, int ix, int iy) {

@@ -45,7 +45,7 @@ class PerceptionAgentModuleTest {
     @DisplayName("AC-M1-29a: 默认参数下第一步并非全员全知，且带记忆地越走越知道")
     void notOmniscientAtStart() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-a", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-a", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
@@ -86,7 +86,7 @@ class PerceptionAgentModuleTest {
         System.setProperty("mason.perception.occlusion", "false");
         try {
             ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario(SCENARIO));
-            try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-b", tmp.resolve("logs"))) {
+            try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-b", tmp.resolve("logs"))) {
                 SimEngine engine = new SimEngine(ctx);
                 engine.init();
                 PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
@@ -109,7 +109,7 @@ class PerceptionAgentModuleTest {
     @DisplayName("AC-M1-30a: 烟也是局部可观测——看见的烟 cell 数严格少于真实烟区")
     void smokeIsPartiallyObservable() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-smoke", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-smoke", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
@@ -138,7 +138,7 @@ class PerceptionAgentModuleTest {
         System.setProperty("mason.perception.smokeAware", "false");
         try {
             ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
-            try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-smoke-off", tmp.resolve("logs"))) {
+            try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-smoke-off", tmp.resolve("logs"))) {
                 SimEngine engine = new SimEngine(ctx);
                 engine.init();
                 PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
@@ -157,7 +157,7 @@ class PerceptionAgentModuleTest {
     @DisplayName("AC-M1-33a: 默认不开 per-agent 流场——每人拿到的都是同一张共享场")
     void perAgentFlowOffByDefault() throws Exception {
         ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
-        try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-peragent-off", tmp.resolve("logs"))) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-peragent-off", tmp.resolve("logs"))) {
             SimEngine engine = new SimEngine(ctx);
             engine.init();
             PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);
@@ -178,7 +178,7 @@ class PerceptionAgentModuleTest {
         System.setProperty("mason.perception.perAgentSmoke", "true");
         try {
             ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenario("m1-smoke-perception.json"));
-            try (SimContext ctx = new SimContext(cfg, tmp.resolve("out"), "pc-peragent-on", tmp.resolve("logs"))) {
+            try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, tmp.resolve("out"), "pc-peragent-on", tmp.resolve("logs"))) {
                 SimEngine engine = new SimEngine(ctx);
                 engine.init();
                 PerceptionAgentModule mod = assertInstanceOf(PerceptionAgentModule.class, ctx.agentModule);

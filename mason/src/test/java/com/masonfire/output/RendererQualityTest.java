@@ -144,7 +144,7 @@ public class RendererQualityTest {
     }
 
     private static String runMetrics(ScenarioConfig cfg) throws Exception {
-        try (SimContext ctx = new SimContext(cfg, Paths.get("target/quality-test"), "q")) {
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, Paths.get("target/quality-test"), "q")) {
             new SimEngine(ctx).run();
             return ctx.runWriter.metrics().toString();
         }
