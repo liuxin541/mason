@@ -3,7 +3,6 @@ package com.masonfire.fire;
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
-import com.masonfire.core.ComponentWiring;
 import com.masonfire.grid.Grid2D;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

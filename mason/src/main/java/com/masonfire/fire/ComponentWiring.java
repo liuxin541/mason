@@ -1,11 +1,7 @@
-package com.masonfire.core;
+package com.masonfire.fire;
 
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
-import com.masonfire.fire.FireModel;
-import com.masonfire.fire.FireModelRegistry;
-import com.masonfire.fire.SmokeModel;
-import com.masonfire.fire.SmokeModelRegistry;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -21,6 +17,10 @@ import java.util.Set;
  *
  * <p>当前三个内置构件（{@code simplified-fire-v1} / {@code simplified-v1} / {@code none}）
  * 的依赖都能被满足（火场恒存在），校验恒通过；该机制是为后续"需要风向/需要燃料图"的构件预留。
+ *
+ * <p>V1.2 分层调整：本类原先放在 {@code com.masonfire.core}，但它的校验对象就是火/烟两类构件的
+ * 能力闭包，属领域装配知识而非内核机制，故随内核解耦迁到 {@code fire} 包
+ * （见 {@code LayerBoundaryTest} 的 A 类例外）。
  */
 public final class ComponentWiring {
 

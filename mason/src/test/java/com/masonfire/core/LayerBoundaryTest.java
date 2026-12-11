@@ -1,0 +1,156 @@
+package com.masonfire.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * 分层边界守卫（V1.2 内核解耦的第一道护栏，对应 PRD-PROD §5.1 P1「内核零领域引用」）。
+ *
+ * <p>AC/TC 编号待 V1.2 定稿时分配（V1.2 目前只是 §5.1 的方向挂账，尚无冻结的 AC 条目，
+ * 故不预先占用编号，避免出现"测试有编号、PRD 无对应 AC"的悬空引用）。
+ *
+ * <p>本用例直接读源码文本判断包间引用，不依赖编译产物或第三方架构测试库（离线依赖里没有
+ * ArchUnit）。守卫的是单向依赖：**内核包不得 import 领域包与应用层**，反向（领域 → 内核）是
+ * 允许的，因为领域构件本就建立在内核契约之上。
+ *
+ * <p>分层口径与 `docs/internal/platform-evolution-plan.md` §5 P0 一致：
+ * <ul>
+ *   <li>内核：{@code core / grid / output / analysis / reproduce / experiment / util}；
+ *   <li>领域：{@code fire / agent / facility / bim / env}；
+ *   <li>应用层：{@code server / cli}；
+ *   <li>{@code config} 暂不定性，故不在两侧任何集合里（它同时被内核与领域引用）。
+ * </ul>
+ *
+ * <p>当前存在 9 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
+ * <ul>
+ *   <li>新增任何一处 → 失败（不许技术债继续加）；</li>
+ *   <li>修好一处却没从 {@link #KNOWN} 删掉 → 也失败（不许陈旧例外累积）；
+ *   <li>因此消除顺序必须「改代码 + 删清单条目」同时发生。
+ * </ul>
+ */
+public class LayerBoundaryTest {
+
+    /** 内核包：可以依赖彼此，不得依赖领域与应用层。 */
+    private static final Set<String> KERNEL = setOf(
+            "core", "grid", "output", "analysis", "reproduce", "experiment", "util");
+
+    /** 禁区：领域包 + 应用层（内核一律不得 import）。 */
+    private static final Set<String> FOREIGN = setOf(
+            "fire", "agent", "facility", "bim", "env", "server", "cli");
+
+    /**
+     * 已知违规基线（V1.2 待消除）。键 = {@code 相对源码根的路径|被引用的包}，值 = 处置方式。
+     * 消一处就删一条，不得只删不改，也不得只改不删。
+     */
+    private static final Map<String, String> KNOWN = new LinkedHashMap<String, String>();
+
+    static {
+        // A 类：位置错误——领域知识放进了内核包，搬迁即可，不需要抽象
+        // （已消除：core/ComponentWiring.java|fire —— 已迁到 com.masonfire.fire.ComponentWiring）
+        // C 类：只读视图——内核对领域数据的观察面，需抽只读访问器
+        KNOWN.put("output/FrameRenderer.java|fire",
+                "抽只读视图：渲染只需火焰强度/烟气浓度的逐 cell 取值，不持有模型");
+        KNOWN.put("analysis/MetricsCollector.java|agent",
+                "抽只读视图：统计只需在场人数/状态计数，不持有 AgentModule");
+        // B 类：结构性耦合——内核上下文与调度器直接持有领域构件类型
+        KNOWN.put("core/SimContext.java|agent", "B 类：构造期注入的 SPI 化（AgentModule → 中立行为契约）");
+        KNOWN.put("core/SimContext.java|bim", "B 类：几何降为 Object/中立场景几何视图（仅可视化消费）");
+        KNOWN.put("core/SimContext.java|fire", "B 类：火/烟降为中立场模型契约（steppable + 只读场视图）");
+        KNOWN.put("core/SimEngine.java|agent", "B 类：调度改为遍历中立行为契约列表");
+        KNOWN.put("core/SimEngine.java|facility", "B 类：设施调度改为遍历中立设施契约列表");
+        KNOWN.put("core/SimEngine.java|fire", "B 类：火/烟步进改为中立场模型接口");
+    }
+
+    @Test
+    void kernelDoesNotImportDomainOrApp() throws IOException {
+        Path root = Paths.get("src", "main", "java", "com", "masonfire");
+        assertTrue(Files.isDirectory(root),
+                "找不到生产源码目录 " + root.toAbsolutePath()
+                        + "（本用例须在 mason 模块根执行，依赖 working directory）");
+
+        Set<String> actual = new LinkedHashSet<String>();
+        try (Stream<Path> files = Files.walk(root)) {
+            List<Path> javas = files.filter(p -> p.toString().endsWith(".java")).collect(Collectors.toList());
+            for (Path p : javas) {
+                String text = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                String pkg = packageOf(text);
+                if (pkg == null || !KERNEL.contains(pkg)) {
+                    continue;
+                }
+                String rel = root.relativize(p).toString().replace('\\', '/');
+                for (String target : importsOf(text)) {
+                    if (FOREIGN.contains(target)) {
+                        actual.add(rel + "|" + target);
+                    }
+                }
+            }
+        }
+
+        List<String> added = new ArrayList<String>();
+        for (String a : actual) {
+            if (!KNOWN.containsKey(a)) {
+                added.add(a);
+            }
+        }
+        List<String> stale = new ArrayList<String>();
+        for (String k : KNOWN.keySet()) {
+            if (!actual.contains(k)) {
+                stale.add(k);
+            }
+        }
+
+        if (!added.isEmpty()) {
+            fail("内核新增了对领域/应用层的依赖（" + added.size() + " 处）：\n  "
+                    + String.join("\n  ", added)
+                    + "\n内核包（" + KERNEL + "）不得 import " + FOREIGN
+                    + "。请改为在内核侧定义接口、由领域实现，或把领域知识移出内核包。");
+        }
+        if (!stale.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (String k : stale) {
+                sb.append("\n  ").append(k).append("  ——").append(KNOWN.get(k));
+            }
+            fail("已知例外里有 " + stale.size() + " 条已经不再违规，请从 KNOWN 删除："
+                    + sb + "\n（棘轮规则：消除必须与删条目同时完成，避免清单变成永久豁免）");
+        }
+    }
+
+    /** 取文件所属的二级包名；非 {@code com.masonfire.X} 形式返回 null。 */
+    private static String packageOf(String text) {
+        Matcher m = Pattern.compile("(?m)^\\s*package\\s+com\\.masonfire\\.([a-z0-9]+)\\s*;").matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** 取文件全部 {@code import com.masonfire.X.*} 的二级包名（去重、排序）。 */
+    private static Set<String> importsOf(String text) {
+        Set<String> out = new LinkedHashSet<String>();
+        Matcher m = Pattern.compile("(?m)^\\s*import\\s+(?:static\\s+)?com\\.masonfire\\.([a-z0-9]+)\\.").matcher(text);
+        while (m.find()) {
+            out.add(m.group(1));
+        }
+        return out;
+    }
+
+    private static Set<String> setOf(String... items) {
+        return new LinkedHashSet<String>(Arrays.asList(items));
+    }
+}

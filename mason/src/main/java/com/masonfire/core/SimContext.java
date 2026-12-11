@@ -7,6 +7,7 @@ import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
+import com.masonfire.fire.ComponentWiring;
 import com.masonfire.fire.FireModel;
 import com.masonfire.fire.SmokeModel;
 import com.masonfire.grid.Grid2D;
