@@ -1,5 +1,7 @@
 package com.masonfire.fire;
 
+import com.masonfire.spi.FireBlockChange;
+
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.grid.Grid2D;
@@ -64,7 +66,7 @@ class FireModelTest {
         ScenarioConfig c = config(10, 0.0);
         FireModel f = belt(g, c);
         for (int step = 0; step < 50; step++) {
-            List<FireModel.FireBlockChange> changes = f.step(step, step * DT);
+            List<FireBlockChange> changes = f.step(step, step * DT);
             if (step > 0) {
                 assertTrue(changes.isEmpty(), "no new fire_block_changed events after step 0");
             }
@@ -96,7 +98,7 @@ class FireModelTest {
         ScenarioConfig c = config(10, 0.0);
         FireModel f = belt(g, c);
         int idx = g.index(2, 1);
-        List<FireModel.FireBlockChange> changes = f.step(0, 0.0);
+        List<FireBlockChange> changes = f.step(0, 0.0);
         assertEquals(1, changes.size());
         assertEquals(idx, changes.get(0).cellIndex);
         assertTrue(changes.get(0).blocked);
@@ -149,9 +151,9 @@ class FireModelTest {
     @Test
     @DisplayName("§6.2.1 整数累加器使用 half-even 取整")
     void halfEvenRounding() {
-        assertEquals(2, FireModel.roundHalfEven(2.5));
-        assertEquals(4, FireModel.roundHalfEven(3.5));
-        assertEquals(100, FireModel.roundHalfEven(1.0 * 1000 * 0.1));
+        assertEquals(2, com.masonfire.spi.FireModel.roundHalfEven(2.5));
+        assertEquals(4, com.masonfire.spi.FireModel.roundHalfEven(3.5));
+        assertEquals(100, com.masonfire.spi.FireModel.roundHalfEven(1.0 * 1000 * 0.1));
     }
 
     @Test

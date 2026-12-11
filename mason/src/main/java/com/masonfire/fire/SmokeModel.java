@@ -18,7 +18,7 @@ import java.util.List;
  *   <li>浓度不参与 cell 坐标判定（§6.2.14）。</li>
  * </ul>
  */
-public interface SmokeModel {
+public interface SmokeModel extends com.masonfire.spi.SmokeModel {
 
     /** {@code $.smoke.model="none"} 的构件标识。 */
     String NONE_ID = "none";

@@ -1,5 +1,7 @@
 package com.masonfire.core;
 
+import com.masonfire.spi.FireBlockChange;
+
 import com.masonfire.agent.AgentModule;
 import com.masonfire.agent.AgentModuleConfig;
 import com.masonfire.agent.AgentModuleRegistry;
@@ -65,8 +67,8 @@ public final class SimContext implements AutoCloseable {
      * 设施效果产生的火焰阻断变化（FR-13 AC-13-04）。内核实现在第 7 步统一排空并写
      * {@code fire_block_changed} 事件、在第 8 步据此触发 L1 重算。
      */
-    public final java.util.List<com.masonfire.fire.FireModel.FireBlockChange> pendingFireBlockChanges =
-            new java.util.ArrayList<com.masonfire.fire.FireModel.FireBlockChange>();
+    public final java.util.List<com.masonfire.spi.FireBlockChange> pendingFireBlockChanges =
+            new java.util.ArrayList<com.masonfire.spi.FireBlockChange>();
 
     /** FR-14 AC-14-07：初始启用出口数（动态出口变更前的基线）。 */
     public int exitCountInitial;

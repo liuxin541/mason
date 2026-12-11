@@ -1,5 +1,7 @@
 package com.masonfire.facility;
 
+import com.masonfire.spi.FireBlockChange;
+
 import com.masonfire.core.SimContext;
 import com.masonfire.fire.FireModel;
 
@@ -70,7 +72,7 @@ public final class HydrantPlugin implements FacilityPlugin {
             if (dist > spec.range) {
                 continue;
             }
-            List<FireModel.FireBlockChange> cleared =
+            List<FireBlockChange> cleared =
                     ctx.sim.fire.applyExtinguish(spec.ix, spec.iy, (int) Math.round(spec.range), spec.magnitude);
             ctx.sim.pendingFireBlockChanges.addAll(cleared);
             used++;

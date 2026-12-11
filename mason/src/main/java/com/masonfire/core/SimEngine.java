@@ -1,5 +1,7 @@
 package com.masonfire.core;
 
+import com.masonfire.spi.FireBlockChange;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.masonfire.agent.AgentMetrics;
@@ -318,14 +320,14 @@ public final class SimEngine {
         ctx.time = time;
 
         // 1. 火焰更新
-        List<FireModel.FireBlockChange> changes = ctx.fire.step(step, time);
+        List<FireBlockChange> changes = ctx.fire.step(step, time);
 
         // 2. 烟气更新（读的是本步已更新的火焰强度）
         ctx.smoke.step(ctx.dt);
 
         // 3. 设施更新（FR-13/14/16）：插件可改变 fireBlocked（extinguish）与出口集合（window/close）
         updateFacilities(step, time);
-        List<FireModel.FireBlockChange> facilityChanges = drainFacilityFireChanges();
+        List<FireBlockChange> facilityChanges = drainFacilityFireChanges();
 
         // 4~6. Agent 感知→决策→移动：统一委托给 AgentModule（其内部完成子步骤）
         perceive();
@@ -384,12 +386,12 @@ public final class SimEngine {
     }
 
     /** 排空设施效果造成的 fireBlocked 变化（AC-13-04）。 */
-    private List<FireModel.FireBlockChange> drainFacilityFireChanges() {
+    private List<FireBlockChange> drainFacilityFireChanges() {
         if (ctx.pendingFireBlockChanges.isEmpty()) {
             return java.util.Collections.emptyList();
         }
-        List<FireModel.FireBlockChange> out =
-                new java.util.ArrayList<FireModel.FireBlockChange>(ctx.pendingFireBlockChanges);
+        List<FireBlockChange> out =
+                new java.util.ArrayList<FireBlockChange>(ctx.pendingFireBlockChanges);
         ctx.pendingFireBlockChanges.clear();
         return out;
     }
@@ -446,8 +448,8 @@ public final class SimEngine {
      * Phase 3 出口选择评分使用（两次重算之间为过时快照，预期行为）。
      */
     private void maybeRecomputeFlowField(int step, double time,
-                                         List<FireModel.FireBlockChange> fireChanges,
-                                         List<FireModel.FireBlockChange> facilityChanges) {
+                                         List<FireBlockChange> fireChanges,
+                                         List<FireBlockChange> facilityChanges) {
         if (!fireChanges.isEmpty() || !facilityChanges.isEmpty()) {
             flowTrigger.markFireBlockedChanged();
         }
@@ -461,8 +463,8 @@ public final class SimEngine {
         }
     }
 
-    private void collectMetrics(List<FireModel.FireBlockChange> changes, int step, double time) {
-        for (FireModel.FireBlockChange c : changes) {
+    private void collectMetrics(List<FireBlockChange> changes, int step, double time) {
+        for (FireBlockChange c : changes) {
             Map<String, Object> extras = new LinkedHashMap<String, Object>();
             int[] cell = {ctx.grid.ix(c.cellIndex), ctx.grid.iy(c.cellIndex)};
             extras.put("cell", cell);
@@ -472,8 +474,8 @@ public final class SimEngine {
     }
 
     /** 设施 extinguish 造成的阻断清除，事件 reason 与火焰自身变化区分（AC-13-04）。 */
-    private void collectFacilityMetrics(List<FireModel.FireBlockChange> changes, int step, double time) {
-        for (FireModel.FireBlockChange c : changes) {
+    private void collectFacilityMetrics(List<FireBlockChange> changes, int step, double time) {
+        for (FireBlockChange c : changes) {
             Map<String, Object> extras = new LinkedHashMap<String, Object>();
             int[] cell = {ctx.grid.ix(c.cellIndex), ctx.grid.iy(c.cellIndex)};
             extras.put("cell", cell);

@@ -1,5 +1,7 @@
 package com.masonfire.fire;
 
+import com.masonfire.spi.FireBlockChange;
+
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.grid.Direction;
 import com.masonfire.grid.Grid2D;
@@ -91,7 +93,8 @@ public final class DefaultFireModel implements FireModel {
         for (int i = 0; i < intensity.length; i++) {
             stepBurning[i] = intensity[i] > 0f;
         }
-        int increment = FireModel.roundHalfEven(cfg.fire.spreadRate * 1000.0 * cfg.simulation.timeStep);
+        // 接口静态方法不被继承（V1.2），须经 SPI 契约显式调用。
+        int increment = com.masonfire.spi.FireModel.roundHalfEven(cfg.fire.spreadRate * 1000.0 * cfg.simulation.timeStep);
         if (increment > 0) {
             for (int i = 0; i < intensity.length; i++) {
                 if (!stepBurning[i]) {
