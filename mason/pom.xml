@@ -127,7 +127,12 @@
 					<excludes>
 						<exclude>**/*PerfTest.java</exclude>
 					</excludes>
-					<argLine>${surefireArgLine}</argLine>
+					<!-- @{} 是 surefire 的运行期插值：jacoco:prepare-agent 要到 initialize 阶段才把
+					     -javaagent 写进 surefireArgLine，用 ${} 会在模型构建期就解析成 properties 里的
+					     空串，agent 从未挂上——jacoco.exec 不生成，verify 的 jacoco-check 因
+					     "missing execution data" 静默跳过，覆盖率门禁形同虚设。
+					     2026-12-11 修正：此前报告用的都是 target 下陈旧的 exec，server 包 0 覆盖即由此而来。 -->
+					<argLine>@{surefireArgLine}</argLine>
 				</configuration>
 				<executions>
 					<execution>

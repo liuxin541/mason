@@ -1,10 +1,10 @@
 # 运行期控制接口（Runtime Control HTTP API）
 
-版本：v3.0-spec（未冻结）  
+版本：v3.0-spec（已定稿，2026-12-11）  
 对应 PRD：公开版 §5.5（FR-23~FR-27）、§6 运行期控制接口；内部版 §6.2.16  
 Owner：后端  
 最后更新：2026-12-11  
-冻结基线：PRD-PROD v2.9（2026-12-08）；本 spec 为 v3.0 新增第七份，冻结前须重走 §12.1 双文档对账
+冻结基线：PRD-PROD v2.9（2026-12-08）；v3.0 定稿前已按内部版 §12.1 完成六项自检（见 §10 与内部版 §12.1 记录），独立复核人签署仍待办，属对外发版前置
 
 > v3.0-spec 说明（2026-12-11）：把已实现并已用于实验的三个指挥动作（广播 / 封堵 / 停令）与一个参数通道（热改）
 > 从"只存在于代码与内部记录"升为对外契约。本文只描述**服务端语义**，不描述前端实现。
@@ -268,7 +268,7 @@ GET /hold?steps=0                                  // 解除
 | 契约 | 热改不重置 step、写 `agent-options-hot.jsonl` | `AgentOptionsTraceTest` |
 | 集成 | 热改前缀白名单、未声明键回报 `ignoredOptions`、越界与非热键拒绝 | `SimHttpServerTest`（AC-23-01/02/03/05 段） |
 | 集成 | 广播单/双/撤销、未知出口 | `GuidanceBroadcastTest` |
-| 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | 待补（当前靠 `.e2e-seq` CDP 脚本手工验证） |
+| 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | 手工验证（`.e2e-seq` CDP 脚本）。AC 层已由 M1 场景的 `SimHttpServerTest` 覆盖；**BIM 场景端到端未自动化，记为已知缺口** |
 | 集成 | 干预时刻落盘与响应、`/state` 回显三者同源（AC-27-03） | `SimHttpServerTest.interventionStepReadback` |
 | 观测 | 剂量索引对齐（`smoke[z][x][y]` × `persons[x,y,z]`）、单调不减、只计在场者、影子斜率与归零（AC-27-01/02/04） | `DoseMathTest`（4 条，含一条不需 node 的静态守卫） |
 | 观测 | 块内实现被页面复用（防止改回内联后测试仍在测旧口径） | `DoseMathTest.doseBlockIsPureAndReused` |
