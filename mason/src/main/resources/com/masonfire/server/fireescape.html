@@ -693,7 +693,16 @@
         <div class="right-panel">
             <!-- ★ 实时统计（紧凑版） -->
             <div class="info-box"><h3>📊 实时统计</h3><div class="info-content" id="infoContent">加载中...</div></div>
-            <div class="plan-box">
+                        <!-- ★ 干预台：常驻右栏。
+                 这四块（模块读数 / 指挥广播 / 就地避险 / 参数预设 + 剂量曲线）原先放在「🗺️ 地图」弹窗里，
+                 弹窗默认 display:none，等于本轮所有新干预功能都看不见。这里给常驻容器，
+                 由 mountInterventionDock() 把节点搬过来（HTML 仍留在原处，避免大段搬移出错）。 -->
+            <div class="info-box" id="interventionDock" style="flex: 0 1 auto; max-height: 62%; overflow-y: auto;">
+                <h3>🎯 干预台（实时）</h3>
+                <div id="dockBody" style="display: flex; flex-direction: column; gap: 6px;">
+                    <div id="dockEmpty" style="font-size: 12px; color: #888;">正在装载干预控件…</div>
+                </div>
+            </div><div class="plan-box">
                 <h3>🗺️ 楼层平面图</h3>
                 <!-- ★ 楼层信息条 -->
                 <div id="floor-info-bar">
@@ -741,11 +750,9 @@
                     <div class="lg-row"><span class="lg-swatch" style="background:#ffffff"></span>人员</div>
                     <div class="lg-row" id="lg-monitor"><span class="lg-swatch" style="background:#00aaff"></span>监控点</div>
                 </div>
-            </div>
+            </div>            </div>
         </div>
     </div>
-
-    <!-- ★ 全屏放大弹窗 -->
     <div id="zoom-modal" class="zoom-modal" style="display:none;">
         <div class="zoom-modal-header">
             <span id="zoom-modal-title">2D 俯视图 - 放大模式</span>
@@ -841,7 +848,7 @@
                            style="width:62px; background:#1b1b22; color:#eee; border:1px solid #444; padding:1px 4px;"></label>
             </div>
             <div id="moduleInfo" style="margin-top:6px; font-size:12px; color:#9cf;"></div>
-            <div style="margin-top:10px; padding-top:8px; border-top:1px dashed #333; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <div id="gdRow" style="margin-top:10px; padding-top:8px; border-top:1px dashed #333; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                 <span style="font-size:12px; color:#f3b;">指挥干预</span>
                 <select id="gdExitSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px;"></select>
                 <button id="gdSetBtn">广播引导</button>
@@ -852,7 +859,7 @@
             <!-- 就地避险：POST /hold?steps&scope&period&stagger。
                  period=0 是一次性停令；period>0 变成占空比（每 period 步停 steps 步），
                  stagger 只在占空比下有意义：0 全员同相、1 按序号错相位。 -->
-            <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #333; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <div id="hdRow" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                 <span style="font-size:12px; color:#f3b;">就地避险</span>
                 <label style="font-size:12px;" title="停多少步；0 = 解除停令">停
                     <input id="hdSteps" type="number" min="0" max="200" step="1" value="5"
@@ -875,6 +882,27 @@
                 <button id="hdApplyBtn">下发停令</button>
                 <button id="hdClearBtn">解除停令</button>
                 <span id="hdStatus" style="font-size:12px; color:#9cf;">未下发</span>
+            </div>
+            <!-- 参数预设：一键把「三通道 + 行为零件」拨到实验里验证过的档位。
+                 走 POST /reconfigure（hot），停令走 POST /hold；每次应用都会在剂量曲线上打一个变更点。 -->
+            <div id="psRow" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="font-size:12px; color:#f3b;">参数预设</span>
+                <select id="psSel" style="background:#1b1b22; color:#eee; border:1px solid #444; padding:2px 6px; max-width:260px;">
+                </select>
+                <button id="psApplyBtn">一键应用</button>
+                <span id="psStatus" style="font-size:12px; color:#9cf;">未应用</span>
+            </div>
+            <!-- 剂量曲线：实线 = 累计剂量（Σ 每人所在格烟浓度 · 步），虚线 = 影子基线（变更前斜率外推），竖线 = 变更点 -->
+            <div id="doseRow">
+                <div style="display:flex; justify-content:space-between; align-items:baseline;">
+                    <span style="font-size:12px; color:#f3b;">剂量曲线</span>
+                    <span id="doseStat" style="font-size:12px; color:#9cf;">等待采样…</span>
+                </div>
+                <canvas id="dose-canvas" width="440" height="120"
+                        style="width:100%; height:120px; margin-top:4px; background:#0f0f14; border:1px solid #333; border-radius:4px;"></canvas>
+                <div style="font-size:11px; color:#888; margin-top:2px;">
+                    实线 累计剂量 · 虚线 影子基线（改参数前的斜率外推） · 竖线 + 标签 参数变更点
+                </div>
             </div>
             <p style="font-size:12px; color:#aaa; margin:6px 0 0;">
                 人员颜色表示「知道往哪走」：<span style="color:#fff;">白</span> 还没打听到出口、
@@ -2110,6 +2138,7 @@
             .then(r => r.json())
             .then(d => {
                 currentData = d;
+                doseSample(d);
                 updateStats(d);
                 if (typeof refreshGuidance === 'function') refreshGuidance(d);
                 detectRooms();
@@ -5203,7 +5232,10 @@
     // 新引擎地址按「当前页面的主机名 + 8089」自适应：同机换端口也能连，不再写死 localhost
     // （写死会让卡片一点就"连不上"，很容易被误判成"新引擎没有功能"）。
     const ENG_NEW_PORT = 8089;
+    // 页面若本身就是新引擎吐出来的（端口不是老的 8088），就直接回到同源，避免"自己连自己却连到 8089"。
     function engDefaultNewBase() {
+        const cur = location.port || '';
+        if (cur && cur !== '80' && cur !== '8088') return location.origin;
         return location.protocol + '//' + location.hostname + ':' + ENG_NEW_PORT;
     }
     const ENG_BUILTIN = [
@@ -6128,6 +6160,7 @@
         if (!box) return;
         fetch('/components').then(r => r.json()).then(d => {
             const cur = d.current || {};
+            lastCurAgents = cur.agents || lastCurAgents;
             const info = cur.moduleInfo;
             if (!info) { box.textContent = ''; return; }
             const parts = [];
@@ -6259,6 +6292,309 @@
             refreshModuleInfo();
             fetchState();
         }).catch(e => addLog('停令请求失败: ' + e, 'error'));
+    }
+
+    // ====== 剂量曲线 + 影子基线 ======
+    // 口径：每步对每个在场人员取其所在格的烟浓度并求和（Σ c），逐步累加 = 人·浓度·步。
+    // 与后端 trajectory.jsonl 里 smokeExposure 的累加口径同源（少了楼层内插），量级可直接对照。
+    // 影子基线 = 以「最后一次参数变更」为分叉点，用变更前 10 个采样的平均斜率外推，
+    // 用来回答「如果不动参数，剂量本该长成什么样」，分叉后实线与虚线之间的开口就是这次干预的净效果。
+    var doseSamples = null;      // [{step, dose, rate, head}]
+    var doseLastStep = -1;
+    var doseAcc = 0;
+    var doseFork = null;         // {step, dose, slope, label}
+    var lastCurAgents = '';
+    var DOSE_WINDOW = 240;       // 曲线只画最近 240 步，早期点留在数组里
+    var DOSE_MAX = 2000;
+
+    function doseSmokeAt(d, p) {
+        const layers = d && d.smoke;
+        if (!layers || !layers.length) return 0;
+        const xn = (layers[0] && layers[0].length) || 0;
+        const yn = (xn && layers[0][0] && layers[0][0].length) || 0;
+        if (!xn || !yn) return 0;
+        const st = d.stride || 1;
+        // smoke 的内存布局是 smoke[z][x][y]（先 x 后 y），person 是 [x, y, z]
+        const xi = Math.min(xn - 1, Math.max(0, Math.floor((p[0] || 0) / st)));
+        const yi = Math.min(yn - 1, Math.max(0, Math.floor((p[1] || 0) / st)));
+        const zi = Math.min(layers.length - 1, Math.max(0, Math.floor(p[2] || 0)));
+        const row = layers[zi] && layers[zi][xi];
+        if (!row) return 0;
+        const v = row[yi];
+        return typeof v === 'number' ? v : 0;
+    }
+
+    function doseSample(d) {
+        if (!d || typeof d.step !== 'number') return;
+        if (!doseSamples) { doseSamples = []; doseLastStep = -1; doseAcc = 0; }
+        if (d.step === doseLastStep) return;        // 同一步轮询多次只记一次
+        doseLastStep = d.step;
+        const ps = d.persons || [];
+        let sum = 0, head = 0;
+        for (let i = 0; i < ps.length; i++) {
+            const p = ps[i];
+            if (!p) continue;
+            sum += doseSmokeAt(d, p);
+            head++;
+        }
+        doseAcc += sum;
+        doseSamples.push({ step: d.step, dose: doseAcc, rate: sum, head: head });
+        while (doseSamples.length > DOSE_MAX) doseSamples.shift();
+        drawDoseChart();
+        updateDoseStat();
+    }
+
+    // 变更前的平均斜率（剂量/步），窗口取最近 10 个采样
+    function doseSlopeBefore(idx) {
+        const b = doseSamples[idx];
+        const a = doseSamples[Math.max(0, idx - 10)];
+        if (!a || !b || b.step <= a.step) return 0;
+        return (b.dose - a.dose) / (b.step - a.step);
+    }
+
+    function doseMarkFork(label) {
+        if (!doseSamples) { doseSamples = []; doseLastStep = -1; doseAcc = 0; }
+        if (!doseSamples.length) {
+            addLog('剂量曲线还没采到点，等仿真跑几步再标变更点', 'warn');
+            return;
+        }
+        const last = doseSamples[doseSamples.length - 1];
+        doseFork = {
+            step: last.step,
+            dose: last.dose,
+            slope: doseSlopeBefore(doseSamples.length - 1),
+            label: label || '参数变更'
+        };
+        drawDoseChart();
+        updateDoseStat();
+    }
+
+    function fmtDose(v) {
+        if (!isFinite(v)) return '--';
+        if (Math.abs(v) >= 10000) return Math.round(v).toLocaleString('en-US');
+        if (Math.abs(v) >= 100) return String(Math.round(v));
+        return v.toFixed(1);
+    }
+
+    function updateDoseStat() {
+        const el = document.getElementById('doseStat');
+        if (!el) return;
+        if (!doseSamples || !doseSamples.length) { el.textContent = '等待采样…'; return; }
+        const last = doseSamples[doseSamples.length - 1];
+        let txt = '剂量 ' + fmtDose(last.dose) + ' ｜ 本步 ' + fmtDose(last.rate) + ' ｜ ' + last.head + ' 人';
+        if (doseFork) {
+            const base = doseFork.dose + doseFork.slope * (last.step - doseFork.step);
+            const diff = last.dose - base;
+            const pct = base > 0 ? (diff / base) * 100 : 0;
+            txt += ' ｜ 影子 ' + fmtDose(base) + (base > 0 ? '（' + (diff >= 0 ? '+' : '') + pct.toFixed(1) + '%）' : '');
+        }
+        el.textContent = txt;
+    }
+
+    function drawDoseChart() {
+        const cv = document.getElementById('dose-canvas');
+        if (!cv) return;
+        const ctx = cv.getContext('2d');
+        const W = cv.width, H = cv.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(0, 0, W, H);
+        const padL = 46, padR = 8, padT = 10, padB = 16;
+        if (!doseSamples || doseSamples.length < 2) {
+            ctx.fillStyle = '#666';
+            ctx.font = '11px sans-serif';
+            ctx.fillText('等待采样…', padL, H / 2);
+            return;
+        }
+        const lastStep = doseSamples[doseSamples.length - 1].step;
+        const firstStep = Math.max(doseSamples[0].step, lastStep - DOSE_WINDOW);
+        const win = [];
+        for (let i = 0; i < doseSamples.length; i++) {
+            if (doseSamples[i].step >= firstStep) win.push(doseSamples[i]);
+        }
+        const span = Math.max(1, lastStep - firstStep);
+        // 纵向范围：实线最大值与影子基线终点，留 8% 余量
+        let vmax = 0;
+        win.forEach(s => { if (s.dose > vmax) vmax = s.dose; });
+        if (doseFork && doseFork.step >= firstStep) {
+            const bv = doseFork.dose + doseFork.slope * (lastStep - doseFork.step);
+            if (bv > vmax) vmax = bv;
+        }
+        if (vmax <= 0) vmax = 1;
+        vmax *= 1.08;
+        const X = s => padL + (s - firstStep) / span * (W - padL - padR);
+        const Y = v => H - padB - (v / vmax) * (H - padT - padB);
+        // 横向网格 + 纵轴刻度
+        ctx.strokeStyle = '#26262e';
+        ctx.fillStyle = '#777';
+        ctx.font = '9px sans-serif';
+        ctx.lineWidth = 1;
+        for (let g = 0; g <= 2; g++) {
+            const v = vmax * g / 2;
+            const y = Y(v);
+            ctx.beginPath();
+            ctx.moveTo(padL, y);
+            ctx.lineTo(W - padR, y);
+            ctx.stroke();
+            ctx.fillText(fmtDose(v), 3, y + 3);
+        }
+        // 影子基线（虚线）
+        if (doseFork && doseFork.step >= firstStep - span) {
+            const x0 = X(Math.max(firstStep, doseFork.step));
+            const y0 = Y(doseFork.dose + doseFork.slope * (Math.max(firstStep, doseFork.step) - doseFork.step));
+            const x1 = X(lastStep);
+            const y1 = Y(doseFork.dose + doseFork.slope * (lastStep - doseFork.step));
+            ctx.save();
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = '#e0b040';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+            ctx.restore();
+        }
+        // 实线：累计剂量
+        ctx.strokeStyle = '#4fd1c5';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        win.forEach((s, i) => {
+            const x = X(s.step), y = Y(s.dose);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        // 变更点竖线 + 标签
+        if (doseFork && doseFork.step >= firstStep && doseFork.step <= lastStep) {
+            const x = X(doseFork.step);
+            ctx.strokeStyle = '#f472b6';
+            ctx.setLineDash([2, 2]);
+            ctx.beginPath();
+            ctx.moveTo(x, padT);
+            ctx.lineTo(x, H - padB);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#f472b6';
+            ctx.font = '9px sans-serif';
+            const label = doseFork.label + ' @' + doseFork.step;
+            const tw = ctx.measureText(label).width;
+            const lx = Math.min(W - padR - tw - 2, Math.max(padL + 1, x + 3));
+            ctx.fillText(label, lx, padT + 8);
+        }
+        // 横轴：起止步
+        ctx.fillStyle = '#666';
+        ctx.font = '9px sans-serif';
+        ctx.fillText('步 ' + firstStep, padL, H - 4);
+        const endLabel = String(lastStep);
+        ctx.fillText(endLabel, W - padR - ctx.measureText(endLabel).width, H - 4);
+    }
+
+    // ====== 参数预设：一键复现实验里验过的档位 ======
+    // 每档只写「热参数」的差量，其余保持原值；hold 给了就下发停令，没给就解除停令，
+    // 保证同一个按钮点两次得到同一条曲线（参数通道确定、指令通道看时机，这点在 §56 已量化）。
+    // 键名必须是 mason.* 命名空间，/reconfigure 只收这个前缀（其余整条忽略）
+    const DOSE_PRESETS = [
+        { id: 'base', label: '基线：三通道全关（不动行为零件）',
+          opts: { 'mason.behavior.stopDuty': '0', 'mason.behavior.crowdSlowdown': '0', 'mason.behavior.holdSteps': '0' } },
+        { id: 'duty10', label: '停止 10%：便宜段（BIM +93%）',
+          opts: { 'mason.behavior.stopDuty': '0.10', 'mason.behavior.crowdSlowdown': '0' } },
+        { id: 'duty20', label: '停止 20%：免费台阶起点（+188%）',
+          opts: { 'mason.behavior.stopDuty': '0.20', 'mason.behavior.crowdSlowdown': '0' } },
+        { id: 'duty30', label: '停止 30%：台阶顶，同时停 6 人',
+          opts: { 'mason.behavior.stopDuty': '0.30', 'mason.behavior.crowdSlowdown': '0' } },
+        { id: 'duty40', label: '停止 40%：明显变贵（+333%）',
+          opts: { 'mason.behavior.stopDuty': '0.40', 'mason.behavior.crowdSlowdown': '0' } },
+        { id: 'crowd60', label: '拥挤减速 0.60（≈ 停止 5.4%）',
+          opts: { 'mason.behavior.crowdSlowdown': '0.60', 'mason.behavior.stopDuty': '0' } },
+        { id: 'hold820', label: '指令通道：占空比停 8/20 错峰',
+          opts: { 'mason.behavior.stopDuty': '0', 'mason.behavior.crowdSlowdown': '0' },
+          hold: { steps: 8, scope: 'all', period: 20, stagger: true } },
+        { id: 'layersAll', label: '行为零件全开（从众 + 侧向避让 + 救援引导）',
+          opts: { 'mason.behavior.layers': 'herding,lateral,rescue' } },
+        { id: 'herd', label: '只留从众（关掉侧向避让 / 救援引导）',
+          opts: { 'mason.behavior.layers': 'herding' } }
+    ];
+
+    function psApply() {
+        const sel = document.getElementById('psSel');
+        const p = DOSE_PRESETS.filter(x => x.id === (sel && sel.value))[0];
+        if (!p) return;
+        if (!lastCurAgents) {
+            // 还没取过 /components（刚开页面就点预设）：先拿模块 id 再回来执行，避免"点了没反应"
+            fetch('/components').then(r => r.json()).then(d => {
+                lastCurAgents = (d && d.current && d.current.agents) || '';
+                if (lastCurAgents) psApply();
+                else addLog('当前服务没报出智能体模块，预设不可用（老引擎请切到 SimEngine）', 'warn');
+            }).catch(e => addLog('取模块信息失败: ' + e, 'error'));
+            return;
+        }
+        const stEl = document.getElementById('psStatus');
+        const body = { agents: lastCurAgents, hot: true, opts: p.opts || {} };
+        fetch('/reconfigure', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        }).then(r => r.json()).then(d => {
+            if (!d.ok) {
+                addLog('预设应用失败：' + (d.error || ''), 'error');
+                return;
+            }
+            const h = p.hold || { steps: 0 };
+            let q = '/hold?steps=' + h.steps + '&scope=' + encodeURIComponent(h.scope || 'all');
+            if (h.period > 0) {
+                q += '&period=' + h.period;
+                if (h.stagger) q += '&stagger=1';
+            }
+            return fetch(q, { method: 'POST' }).then(r => r.json()).then(hd => {
+                if (!hd.ok) {
+                    addLog('预设的参数已生效，但停令失败：' + (hd.error || ''), 'warn');
+                }
+                doseMarkFork(p.label);
+                if (stEl) {
+                    stEl.textContent = '已应用：' + p.label + '（第 ' + doseLastStep + ' 步）';
+                    stEl.style.color = '#8f8';
+                }
+                addLog('参数预设：' + p.label + ' @第 ' + doseLastStep + ' 步（曲线已打变更点）', 'warn');
+                refreshModuleInfo();
+                fetchState();
+            });
+        }).catch(e => addLog('预设请求失败: ' + e, 'error'));
+    }
+
+    // 把干预控件从「🗺️ 地图」弹窗搬到常驻右栏。
+    // 弹窗默认 display:none，不搬的话本轮所有干预功能都只在打开弹窗后才可见（这也是"前端看不出更新"的主因）。
+    // 深链复现：?engine=new&preset=duty20&at=120 —— 打开链接就自动拨到同一档，
+    // at=N 表示等到第 N 步再下手（不给就到当前步立刻应用），复现条件全在 URL 里。
+    function psDeepLink() {
+        const q = new URLSearchParams(location.search);
+        const id = q.get('preset');
+        if (!id) return;
+        const at = parseInt(q.get('at') || '0', 10) || 0;
+        let armed = true;
+        const tick = setInterval(function () {
+            if (!armed) return;
+            const st = (typeof currentData !== 'undefined' && currentData && currentData.step) || 0;
+            if (at > 0 && st < at) return;
+            armed = false;
+            clearInterval(tick);
+            const sel = document.getElementById('psSel');
+            if (sel) sel.value = id;
+            addLog('深链预设：' + id + (at > 0 ? ' @第 ' + at + ' 步' : ''), 'info');
+            psApply();
+        }, 300);
+    }
+
+    function mountInterventionDock() {
+        const body = document.getElementById('dockBody');
+        if (!body) return;
+        // 顺序：曲线与预设优先（看效果最快），读数与广播/停令在后（内容长时可滚动）
+        ['doseRow', 'psRow', 'moduleInfo', 'gdRow', 'hdRow'].forEach(function (id) {
+            const n = document.getElementById(id);
+            if (!n) return;
+            body.appendChild(n);          // appendChild 会自动从原父节点摘下
+            const empty = document.getElementById('dockEmpty');
+            if (empty) empty.remove();
+        });
+        drawDoseChart();
     }
 
     function loadCompareScenarios() {
@@ -6535,6 +6871,23 @@
     if (hdApplyBtn) hdApplyBtn.onclick = function () { holdCommand(false); };
     const hdClearBtn = document.getElementById('hdClearBtn');
     if (hdClearBtn) hdClearBtn.onclick = function () { holdCommand(true); };
+    // 参数预设下拉 + 一键应用（首次绑定即填好选项，不依赖 /components 返回）
+    const psSel = document.getElementById('psSel');
+    if (psSel) {
+        DOSE_PRESETS.forEach(function (p) {
+            const o = document.createElement('option');
+            o.value = p.id;
+            o.textContent = p.label;
+            psSel.appendChild(o);
+        });
+    }
+    const psApplyBtn = document.getElementById('psApplyBtn');
+    if (psApplyBtn) psApplyBtn.onclick = psApply;
+    mountInterventionDock();
+    drawDoseChart();
+    // 开页面就先拉一次模块读数，干预台的 moduleInfo 与预设的模块 id 都靠它
+    refreshModuleInfo();
+    psDeepLink();
     document.getElementById('drawBoundaryBtn').onclick = function() {
         isDrawingBoundary = !isDrawingBoundary;
         boundaryPoints = [];
