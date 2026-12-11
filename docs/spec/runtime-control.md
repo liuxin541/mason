@@ -268,7 +268,7 @@ GET /hold?steps=0                                  // 解除
 | 契约 | 热改不重置 step、写 `agent-options-hot.jsonl` | `AgentOptionsTraceTest` |
 | 集成 | 热改前缀白名单、未声明键回报 `ignoredOptions`、越界与非热键拒绝 | `SimHttpServerTest`（AC-23-01/02/03/05 段） |
 | 集成 | 广播单/双/撤销、未知出口 | `GuidanceBroadcastTest` |
-| 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | 手工验证（`.e2e-seq` CDP 脚本）。AC 层已由 M1 场景的 `SimHttpServerTest` 覆盖；**BIM 场景端到端未自动化，记为已知缺口** |
+| 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | `BimRuntimeControlTest`（IFC 派生出口 + 广播/停令/封堵三记录 + `agent-options-hot.jsonl` 旁挂，且下发后仿真仍能推进） |
 | 集成 | 干预时刻落盘与响应、`/state` 回显三者同源（AC-27-03） | `SimHttpServerTest.interventionStepReadback` |
 | 观测 | 剂量索引对齐（`smoke[z][x][y]` × `persons[x,y,z]`）、单调不减、只计在场者、影子斜率与归零（AC-27-01/02/04） | `DoseMathTest`（4 条，含一条不需 node 的静态守卫） |
 | 观测 | 块内实现被页面复用（防止改回内联后测试仍在测旧口径） | `DoseMathTest.doseBlockIsPureAndReused` |
