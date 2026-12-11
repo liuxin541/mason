@@ -701,71 +701,19 @@ public final class SimHttpServer {
             if (ctx == null) {
                 return "SIM-002: 仿真未加载";
             }
-            int steps;
+            com.masonfire.core.HoldSpec spec;
             try {
-                steps = Integer.parseInt(stepsRaw == null ? "" : stepsRaw.trim());
-            } catch (NumberFormatException e) {
-                return "CFG-001: steps 必须是整数";
+                spec = com.masonfire.core.HoldSpec.parse(stepsRaw, scopeRaw, periodRaw, staggerRaw);
+            } catch (com.masonfire.core.HoldSpec.Invalid e) {
+                return e.getMessage();
             }
-            if (steps < 0 || steps > 200) {
-                return "CFG-001: steps 必须在 0..200";
-            }
-            int period = 0;
-            if (periodRaw != null && !periodRaw.trim().isEmpty()) {
-                try {
-                    period = Integer.parseInt(periodRaw.trim());
-                } catch (NumberFormatException e) {
-                    return "CFG-001: period 必须是整数";
-                }
-                if (period < 0 || period > 200) {
-                    return "CFG-001: period 必须在 0..200";
-                }
-                if (period > 0 && steps > period) {
-                    return "CFG-001: steps 不能大于 period";
-                }
-            }
-            String scope = scopeRaw == null ? "all" : scopeRaw.trim().toLowerCase(java.util.Locale.ROOT);
-            int scopeCode;
-            if ("all".equals(scope) || scope.isEmpty()) {
-                scopeCode = 0;
-            } else if ("odd".equals(scope)) {
-                scopeCode = 1;
-            } else if ("even".equals(scope)) {
-                scopeCode = 2;
-            } else if ("smoky".equals(scope)) {
-                scopeCode = 3;
-            } else if ("clean".equals(scope)) {
-                scopeCode = 4;
-            } else if ("queue".equals(scope)) {
-                scopeCode = 5;
-            } else if ("flow".equals(scope)) {
-                scopeCode = 6;
-            } else {
-                return "CFG-001: scope 必须是 all|odd|even|smoky|clean|queue|flow";
-            }
-            int stagger = 0;
-            if (staggerRaw != null && !staggerRaw.trim().isEmpty()) {
-                try {
-                    stagger = Integer.parseInt(staggerRaw.trim());
-                } catch (NumberFormatException e) {
-                    return "CFG-001: stagger 必须是 0 或 1";
-                }
-                if (stagger != 0 && stagger != 1) {
-                    return "CFG-001: stagger 必须是 0 或 1";
-                }
-                if (period == 0) {
-                    return "CFG-001: stagger 只用于占空比（period>0）";
-                }
-            }
-            ctx.orderHoldSteps = steps;
-            ctx.orderHoldScope = scopeCode;
-            ctx.orderHoldPeriod = period;
-            ctx.orderHoldStagger = stagger;
+            ctx.orderHoldSteps = spec.steps;
+            ctx.orderHoldScope = spec.scope;
+            ctx.orderHoldPeriod = spec.period;
+            ctx.orderHoldStagger = spec.stagger;
             ctx.orderHoldStep = ctx.step;
             ctx.orderHoldVersion++;
-            appendIntervention(steps == 0 ? "hold_clear" : (period > 0 ? "hold_duty" : "hold_order"),
-                    scope + ":" + steps + (period > 0 ? "/" + period + (stagger > 0 ? "@stagger" : "") : ""),
-                    -1);
+            appendIntervention(spec.logType(), spec.logDetail(), -1);
             return null;
         }
 
