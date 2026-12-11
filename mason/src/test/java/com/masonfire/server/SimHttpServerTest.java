@@ -1286,6 +1286,38 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("AC-23-01: 非 mason.* 键在解析阶段整条丢弃——只有它时拒绝，混在合法键里时静默忽略")
+    void hotOptionDropsForeignNamespace() throws Exception {
+        command("pause");
+        JsonNode seed = postJson("/reconfigure", "{\"agents\":\"perception\"}");
+        assertTrue(seed.path("ok").asBoolean(), "先就位 perception：" + seed);
+
+        // 只有外部命名空间：过滤后 opts 为空 → 拒绝，且不留任何覆盖
+        JsonNode only = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,\"opts\":{\"foo.bar\":\"1\",\"other.key\":\"2\"}}");
+        assertFalse(only.path("ok").asBoolean(), only.toString());
+        assertTrue(only.path("error").asText().contains("没有要热改的参数"), only.toString());
+        assertEquals(0, json("/components").path("agentOptionsHot").size(),
+                "被前缀过滤的键不得留下覆盖记录");
+
+        // 混在合法键里：外部键静默丢弃、合法键照常生效，且不占 ignoredOptions
+        int stepBefore = json("/state").path("step").asInt();
+        JsonNode mixed = postJson("/reconfigure",
+                "{\"agents\":\"perception\",\"hot\":true,"
+                        + "\"opts\":{\"foo.bar\":\"1\",\"mason.perception.radiusCells\":\"11\"}}");
+        assertTrue(mixed.path("ok").asBoolean(), mixed.toString());
+        assertEquals(1, mixed.path("applied").size(), mixed.toString());
+        assertEquals("mason.perception.radiusCells", mixed.path("applied").get(0).asText());
+        assertEquals(0, mixed.path("ignoredOptions").size(),
+                "前缀过滤先于 spec 校验，外部键不该混进 ignoredOptions");
+        assertEquals("11", json("/components").path("agentOptionsHot")
+                .path("mason.perception.radiusCells").asText(),
+                "合法键应落进热改覆盖，与启动配置分开记录");
+        assertEquals(stepBefore, mixed.path("step").asInt(), "热改不重置步数");
+        command("pause");
+    }
+
+    @Test
     @DisplayName("AC-M1-35c: 热改不支持同时切换智能体模块")
     void hotOptionRejectsModuleSwitch() throws Exception {
         command("pause");

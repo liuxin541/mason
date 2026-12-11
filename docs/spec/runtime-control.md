@@ -265,6 +265,7 @@ GET /hold?steps=0                                  // 解除
 | 单元 | 封堵不变量（cell 全不可通行、引导失效） | `ExitBlockTest` |
 | 单元 | 参数 spec 类型/范围（CFG-009） | `AgentOptionSpecTest` |
 | 契约 | 热改不重置 step、写 `agent-options-hot.jsonl` | `AgentOptionsTraceTest` |
+| 集成 | 热改前缀白名单、未声明键回报 `ignoredOptions`、越界与非热键拒绝 | `SimHttpServerTest`（AC-23-01/02/03/05 段） |
 | 集成 | 广播单/双/撤销、未知出口 | `GuidanceBroadcastTest` |
 | 集成 | 四通道在 BIM 场景下真下发并回读 `interventions.jsonl` | 待补（当前靠 `.e2e-seq` CDP 脚本手工验证） |
 | 观测 | 剂量索引对齐、单调性、影子斜率归零 | 待补（前端实现，暂无自动化用例） |
