@@ -238,6 +238,8 @@ public final class SimHttpServer {
         server.createContext("/llm/advice/latest", cors(new LlmAdviceHandler()));
         server.createContext("/llm/analyze", cors(new LlmAnalyzeHandler()));
         server.createContext("/llm/advice/apply", cors(new LlmAdviceApplyHandler()));
+        // V1.3 M4：在线指挥员（off|heuristic|llm；默认 off）
+        server.createContext("/llm/commander", cors(new LlmCommanderHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
@@ -324,6 +326,8 @@ public final class SimHttpServer {
         com.masonfire.llm.digest.DigestCollector digestCollector;
         /** V1.3：实时分析师（只读旁路；未配置 MASON_LLM_API_KEY 时为 disabled，不发起任何调用）。 */
         com.masonfire.llm.advice.AnalystService analyst;
+        /** V1.3 M4：在线指挥员（默认 off；heuristic=规则基线，llm=模型指挥，落地走 applyAdviceAction）。 */
+        com.masonfire.llm.command.CommanderService commander;
 
         /** 构件选择（null = 跟随场景文件）；reset/重载时据此重新套用，避免选中项被文件覆盖。 */
         String selAgents;
@@ -473,18 +477,32 @@ public final class SimHttpServer {
                     newCtx.runDir.resolve("llm").resolve("calls.jsonl"));
             com.masonfire.llm.advice.AnalystService newAnalyst = new com.masonfire.llm.advice.AnalystService(
                     newCollector, llmClient, newCtx.runDir.resolve("llm-analysis.jsonl"));
+            // V1.3 M4：在线指挥员（默认 off）。LLM 决策异步产出、下一步经 controller 收口落地（与人工点击同一条路）。
+            com.masonfire.llm.command.CommanderService newCommander = new com.masonfire.llm.command.CommanderService(
+                    newCollector, llmClient, newCtx.runDir.resolve("llm-decisions.jsonl"),
+                    new com.masonfire.llm.command.CommanderService.Applier() {
+                        @Override
+                        public String apply(String action, java.util.Map<String, String> params) {
+                            return applyAdviceAction(action, params);
+                        }
+                    });
             EnvironmentSpec newEnv = buildEnvironment(loaded, newCtx);
             stopAuto();
             SimContext old = this.ctx;
             com.masonfire.llm.advice.AnalystService oldAnalyst = this.analyst;
+            com.masonfire.llm.command.CommanderService oldCommander = this.commander;
             this.cfg = loaded;
             this.ctx = newCtx;
             this.engine = newEngine;
             this.environment = newEnv;
             this.digestCollector = newCollector;
             this.analyst = newAnalyst;
+            this.commander = newCommander;
             this.finalized = false;
             this.finalSnapshot = null;
+            if (oldCommander != null) {
+                try { oldCommander.close(); } catch (RuntimeException ignored) { /* 关闭异常不阻断 */ }
+            }
             if (oldAnalyst != null) {
                 try { oldAnalyst.close(); } catch (RuntimeException ignored) { /* 关闭异常不阻断 */ }
             }
@@ -552,6 +570,13 @@ public final class SimHttpServer {
                     try {
                         a.tick();
                     } catch (RuntimeException ignored) { /* 分析旁路失败不影响仿真 */ }
+                }
+                // V1.3 M4：指挥员（默认 off；heuristic 同步落地，llm 异步决策在下一步的 tick 落地）
+                com.masonfire.llm.command.CommanderService cm = commander;
+                if (cm != null) {
+                    try {
+                        cm.tick();
+                    } catch (RuntimeException ignored) { /* 指挥旁路失败不影响仿真 */ }
                 }
                 if (more) {
                     if (ctx.terminated) {
@@ -820,6 +845,25 @@ public final class SimHttpServer {
             }
         }
 
+        /** V1.3 M4：Map 入参重载（指挥员的 Applier 用它把规范化后的字符串参数交给既有收口）。 */
+        String applyAdviceAction(String action, java.util.Map<String, String> params) {
+            return applyAdviceAction(action, paramNode(params));
+        }
+
+        private com.fasterxml.jackson.databind.node.ObjectNode paramNode(java.util.Map<String, String> params) {
+            com.fasterxml.jackson.databind.node.ObjectNode o = mapper.createObjectNode();
+            if (params != null) {
+                for (java.util.Map.Entry<String, String> e : params.entrySet()) {
+                    if (e.getValue() == null) {
+                        o.putNull(e.getKey());
+                    } else {
+                        o.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            return o;
+        }
+
         private String jsonText(com.fasterxml.jackson.databind.JsonNode n, String key) {
             if (n == null || !n.isObject()) {
                 return null;
@@ -855,6 +899,11 @@ public final class SimHttpServer {
 
         void shutdown() {
             stopAuto();
+            com.masonfire.llm.command.CommanderService cm = this.commander;
+            this.commander = null;
+            if (cm != null) {
+                try { cm.close(); } catch (RuntimeException ignored) { /* ignore */ }
+            }
             com.masonfire.llm.advice.AnalystService a = this.analyst;
             this.analyst = null;
             if (a != null) {
@@ -1860,6 +1909,41 @@ public final class SimHttpServer {
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         } catch (Exception ignored) {
             // 记录失败不影响采纳结果
+        }
+    }
+
+    /**
+     * V1.3 M4：{@code GET /llm/commander} 查状态；{@code POST /llm/commander?mode=off|heuristic|llm} 切换模式。
+     *
+     * <p>默认 off（不改变任何既有数值）。切到 llm 但未配置 MASON_LLM_API_KEY 时返回 ok=false 并保持原模式；
+     * 响应体始终带回完整状态（mode / decisions / actionsApplied / lastDecision / lastError ...）。
+     */
+    final class LlmCommanderHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            com.masonfire.llm.command.CommanderService c = controller.commander;
+            String q = ex.getRequestURI().getQuery();
+            String mode = queryParam(q, "mode");
+            boolean set = "POST".equalsIgnoreCase(ex.getRequestMethod()) && mode != null && !mode.isEmpty();
+            if (c == null) {
+                resp.put("mode", "off").put("llmAvailable", false).put("decisions", 0).put("actionsApplied", 0);
+                if (set) {
+                    resp.put("ok", false).put("error", "SIM-002: 仿真未加载");
+                }
+                sendJson(ex, resp);
+                return;
+            }
+            if (set) {
+                boolean ok = c.setMode(mode);
+                resp.put("ok", ok);
+                if (!ok) {
+                    resp.put("error", c.statusJson().path("lastError").asText("未知错误"));
+                }
+            }
+            resp.setAll(c.statusJson());
+            c.withHint(resp);
+            sendJson(ex, resp);
         }
     }
 

@@ -744,6 +744,18 @@
                     <summary style="cursor:pointer;">📄 模型看到的局面摘要</summary>
                     <pre id="llmDigestPre" style="white-space:pre-wrap; word-break:break-all; font-size:11px; color:#8ab; max-height:180px; overflow:auto; margin:4px 0 0 0;"></pre>
                 </details>
+                <!-- ★ V1.3 M4 在线指挥员（off / heuristic 规则基线 / llm）：默认 off。
+                     切换走 POST /llm/commander?mode=...；决策由服务端在步进线程落地（与人工采纳同一收口）。 -->
+                <hr style="border:none; border-top:1px solid #2e3f50; margin:8px 0;">
+                <h3>🎖️ AI 指挥员 <span id="cmdBadge" style="margin-left:6px; font-size:11px; font-weight:normal; color:#9cf;">--</span></h3>
+                <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px; flex-wrap:wrap;">
+                    <button class="cmd-mode-btn" data-mode="off" style="font-size:12px; padding:3px 8px; cursor:pointer;">关闭</button>
+                    <button class="cmd-mode-btn" data-mode="heuristic" style="font-size:12px; padding:3px 8px; cursor:pointer;">规则基线</button>
+                    <button class="cmd-mode-btn" data-mode="llm" style="font-size:12px; padding:3px 8px; cursor:pointer;">LLM 指挥</button>
+                    <span id="cmdHead" style="font-size:11px; color:#9cf;"></span>
+                </div>
+                <div id="cmdHint" style="font-size:11px; color:#888; line-height:1.5;"></div>
+                <div id="cmdStatus" style="font-size:12px; color:#bcd; line-height:1.5; margin-top:2px;"></div>
             </div>
             </div>
             <div class="rp-page" id="rpPagePlan" style="display:none; gap: 0;">
@@ -7293,6 +7305,92 @@
     })();
 
     // ================================================================
+    // 8.6 V1.3 M4 在线指挥员控件（off / heuristic / llm）
+    // ================================================================
+    const CMD_MODE_TEXT = { off: '未启用', heuristic: '规则基线', llm: 'LLM 指挥' };
+
+    function cmdRender(d) {
+        if (!d) return;
+        const badge = document.getElementById('cmdBadge');
+        const head = document.getElementById('cmdHead');
+        const hint = document.getElementById('cmdHint');
+        const st = document.getElementById('cmdStatus');
+        if (!badge || !st) return;
+        const mode = d.mode || 'off';
+        const modes = (d.modes || 'off|heuristic|llm').split('|');
+        badge.textContent = CMD_MODE_TEXT[mode] || mode;
+        badge.style.color = mode === 'llm' ? '#3cdc78' : (mode === 'heuristic' ? '#fc6' : '#9cf');
+        const bits = [];
+        if (typeof d.decisions === 'number') bits.push('决策 ' + d.decisions);
+        if (typeof d.actionsApplied === 'number') bits.push('落地 ' + d.actionsApplied);
+        if (d.actionsFailed > 0) bits.push('失败 ' + d.actionsFailed);
+        if (typeof d.callsUsed === 'number' && d.callsUsed > 0) bits.push('调用 ' + d.callsUsed + '/' + d.maxCalls);
+        if (d.inFlight) bits.push('思考中…');
+        if (head) head.textContent = bits.join(' · ');
+        const btns = document.querySelectorAll('.cmd-mode-btn');
+        for (let i = 0; i < btns.length; i++) {
+            const m = btns[i].getAttribute('data-mode');
+            const dis = modes.indexOf(m) < 0 || (m === 'llm' && !d.llmAvailable);
+            btns[i].disabled = dis;
+            btns[i].style.opacity = dis ? 0.4 : 1;
+            btns[i].style.cursor = dis ? 'default' : 'pointer';
+            btns[i].style.fontWeight = m === mode ? 'bold' : 'normal';
+        }
+        hint.textContent = d.hint || (mode === 'off'
+            ? '关闭：不做任何指挥（默认，不改变既有数值）。「规则基线」= 无模型的启发式规则；「LLM 指挥」需配置模型。'
+            : '');
+        const lines = [];
+        if (d.lastError) lines.push('<div style="color:#f88;">上次错误：' + llmEsc(String(d.lastError)) + '</div>');
+        const ld = d.lastDecision;
+        if (ld && ld.actions) {
+            lines.push('<div style="color:#9cf;">第 ' + llmEsc(String(ld.step)) + ' 步（'
+                + llmEsc(ld.source === 'llm' ? 'LLM' : '规则') + '）' + (ld.ok ? '' : ' · 失败') + '：</div>');
+            if (!ld.actions.length) {
+                lines.push('<div style="color:#8a8;">未下发动作（保持现状）</div>');
+            }
+            ld.actions.forEach(function (a) {
+                lines.push('<div style="border-left:2px solid #3a4a5a; padding-left:5px; margin:2px 0;">'
+                    + '<b style="color:#cfe;">' + llmEsc(LLM_ACTION_LABEL[a.action] || a.action) + '</b> '
+                    + '<span style="font-size:11px; color:#8ab;">' + llmEsc(llmFormatParams(a.params)) + '</span> '
+                    + (a.ok ? '<span style="color:#3cdc78;">✓</span>' : '<span style="color:#f66;">✗ ' + llmEsc(String(a.error || '')) + '</span>')
+                    + (a.why ? '<div style="font-size:11px; color:#bcd;">依据：' + llmEsc(String(a.why)) + '</div>' : '')
+                    + '</div>');
+            });
+        }
+        st.innerHTML = lines.join('');
+    }
+
+    function cmdSetMode(mode) {
+        fetch('/llm/commander?mode=' + encodeURIComponent(mode), { method: 'POST' })
+            .then(function (r) { return r.json(); }).then(function (d) {
+                if (d.ok === false) {
+                    addLog('切换指挥模式失败：' + (d.error || ''), 'warn');
+                } else if (d.ok === true) {
+                    addLog('指挥模式已切换为：' + (CMD_MODE_TEXT[mode] || mode), 'info');
+                }
+                cmdRender(d);
+            }).catch(function (e) { addLog('指挥模式切换请求失败：' + e, 'error'); });
+    }
+
+    function cmdPollOnce() {
+        fetch('/llm/commander').then(function (r) { return r.json(); }).then(function (d) {
+            cmdRender(d);
+        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+    }
+
+    function pollCommander() {
+        cmdPollOnce();
+        setTimeout(pollCommander, 2000);
+    }
+
+    (function initCommanderPanel() {
+        const btns = document.querySelectorAll('.cmd-mode-btn');
+        for (let i = 0; i < btns.length; i++) {
+            btns[i].onclick = function () { cmdSetMode(this.getAttribute('data-mode')); };
+        }
+    })();
+
+    // ================================================================
     // 9. 启动运行！
     // ================================================================
     setTimeout(resizeCanvas, 100);
@@ -7336,6 +7434,7 @@
     pollSmokeVolume();
     // ★ V1.3：AI 态势分析侧栏轮询（未配置 key 时服务端只回 disabled，开销仅一次本地请求）
     pollLlmAdvice();
+    pollCommander();
 
     // ★ 默认加载简单矩形房间(用户核心需求: 观察烟和火焰模型)
     if (buildingGroup) { scene.remove(buildingGroup); buildingGroup = null; }
