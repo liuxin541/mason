@@ -1,5 +1,7 @@
 package com.masonfire.facility;
 
+import com.masonfire.spi.AgentContext;
+
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
 import com.masonfire.grid.Grid2D;
@@ -142,22 +144,9 @@ public final class WindowPlugin implements FacilityPlugin {
         ctx.sim.runWriter.addEvent("facility_used", ctx.step, ctx.time, extras);
     }
 
-    /** 仍拥有至少一个 EXIT cell 的出口数（关闭的出口不计）。 */
+    /** 仍拥有至少一个 EXIT cell 的出口数（关闭的出口不计）。实现已下沉到 {@link Grid2D#countActiveExits()}，此处保留转发。 */
     public static int countActiveExits(Grid2D grid) {
-        boolean[] seen = new boolean[grid.exitIds().size()];
-        for (int i = 0; i < grid.size(); i++) {
-            short id = grid.exitIndexAt(i);
-            if (id >= 0 && grid.cellTypeAt(i) == Grid2D.EXIT) {
-                seen[id] = true;
-            }
-        }
-        int n = 0;
-        for (boolean b : seen) {
-            if (b) {
-                n++;
-            }
-        }
-        return n;
+        return grid.countActiveExits();
     }
 
     @Override

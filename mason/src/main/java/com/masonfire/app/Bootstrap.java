@@ -6,6 +6,7 @@ import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
+import com.masonfire.facility.FacilityRegistry;
 import com.masonfire.fire.ComponentWiring;
 import com.masonfire.fire.FireModel;
 import com.masonfire.fire.FireModelRegistry;
@@ -101,7 +102,9 @@ public final class Bootstrap {
         // 构件化 V1.1：依赖闭包校验（MOD-003）。缺失即启动失败，避免静默产出错误结果。
         ComponentWiring.validate(cfg, fire, smoke);
 
+        // V1.2：设施子系统也在这里定实现（内核只认 spi.FacilitySystemFactory），
+        // 但实例由 SimEngine.init() 经工厂创建，保持「每次 init 新建注册表」与事件时序不变。
         return new SimContext(cfg, outRoot, runTag, logDir, agentOpts,
-                grid, geometry, fire, smoke, agentModule);
+                grid, geometry, fire, smoke, agentModule, FacilityRegistry::new);
     }
 }

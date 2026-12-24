@@ -1,5 +1,7 @@
 package com.masonfire.facility;
 
+import com.masonfire.spi.AgentContext;
+
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;

@@ -14,9 +14,7 @@ import com.masonfire.field.FlowFieldSet;
 import com.masonfire.analysis.MetricsCollector;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.SimException;
-import com.masonfire.facility.FacilityContext;
-import com.masonfire.facility.FacilityRegistry;
-import com.masonfire.facility.WindowPlugin;
+import com.masonfire.spi.FacilitySystem;
 import com.masonfire.spi.FireModel;
 import com.masonfire.output.FrameRenderer;
 import com.masonfire.output.OutputException;
@@ -40,7 +38,7 @@ import java.util.Map;
  * 模块由 {@link com.masonfire.agent.AgentModuleRegistry} 在 SimContext 构造期加载；
  * 步进异常由内核隔离为 SIM-002，不导致崩溃（FR-07 规则 3）。
  * V0.2 Phase 2：第 8 步按 §6.2.2 L1 触发条件重算全局流场（{@link FlowFieldSet}）。
- * V0.3：第 3 步由 {@link FacilityRegistry} 驱动设施插件（FR-13 消防栓 / FR-14 窗户与动态出口 /
+ * V0.3：第 3 步由 {@link FacilitySystem}（实现由应用层装配的设施注册表）驱动设施插件（FR-13 消防栓 / FR-14 窗户与动态出口 /
  * FR-16 设施配置），设施清除 fireBlocked 与改变出口集合均并入第 7/8 步的事件与 L1 重算判定。
  */
 public final class SimEngine {
@@ -57,7 +55,7 @@ public final class SimEngine {
     private boolean frameRendered;
     private FlowFieldSet flowFields;
     private FlowFieldRecomputeTrigger flowTrigger;
-    private FacilityRegistry facilities;
+    private FacilitySystem facilities;
     private final java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> trajectoryBuffer = new java.util.ArrayList<>();
     private int sampleEvery;
     private int nextSampleStep;
@@ -100,7 +98,7 @@ public final class SimEngine {
 
         // V0.3：设施注册表（FR-13/14/16）。init 期插件异常由注册表隔离为 facility_failed，
         // 只禁用该设施，不影响其他设施与仿真主循环（AC-13-02）。
-        this.facilities = new FacilityRegistry(ctx.config, ctx);
+        this.facilities = ctx.facilitySystemFactory.create(ctx.config, ctx);
         ctx.manifest.exitCountInitial = ctx.exitCountInitial;
 
         // V0.2 Phase 2：初始化全局流场（L1）；后续在每步第 8 步按触发条件重算
@@ -189,7 +187,7 @@ public final class SimEngine {
         // FR-14 AC-14-07：出口数量变化写入 manifest，保证对比实验可追溯
         if (facilities != null) {
             facilities.writeMetrics(ctx.runWriter);
-            ctx.manifest.exitCountFinal = WindowPlugin.countActiveExits(ctx.grid);
+            ctx.manifest.exitCountFinal = ctx.grid.countActiveExits();
         }
 
         // FR-15 AC-15-03：救援队到达时间进入指标（未启用/未到达保持 null）
@@ -360,7 +358,7 @@ public final class SimEngine {
     private void updateFacilities(int step, double time) {
         boolean changed = false;
         if (facilities != null) {
-            facilities.update(new FacilityContext(ctx, ctx.agentView, step, time), ctx.dt);
+            facilities.update(ctx, ctx.dt);
             if (facilities.hasPendingExitChange()) {
                 facilities.clearExitChanges();
                 changed = true;
@@ -380,7 +378,7 @@ public final class SimEngine {
         }
         Map<String, Object> extras = new LinkedHashMap<String, Object>();
         extras.put("reason", "exit_set_changed");
-        extras.put("exitCount", WindowPlugin.countActiveExits(ctx.grid));
+        extras.put("exitCount", ctx.grid.countActiveExits());
         ctx.runWriter.addEvent("agent_reroute", step, time, extras);
     }
 

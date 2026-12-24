@@ -1,5 +1,7 @@
 package com.masonfire.facility;
 
+import com.masonfire.spi.AgentContext;
+
 import com.masonfire.spi.FireBlockChange;
 
 import com.masonfire.core.SimContext;

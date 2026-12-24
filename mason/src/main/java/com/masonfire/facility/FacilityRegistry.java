@@ -3,6 +3,7 @@ package com.masonfire.facility;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
 import com.masonfire.output.RunWriter;
+import com.masonfire.spi.FacilitySystem;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,7 +19,7 @@ import java.util.Map;
  * <p>指标（facility-plugin.md §7）：{@code facility_usage} = 使用次数 / 可用次数 × 100（%）；
  * {@code facility_breach_time} = 窗户破拆累计秒数（FR-14 AC-14-02）。
  */
-public final class FacilityRegistry {
+public final class FacilityRegistry implements FacilitySystem {
 
     private final SimContext sim;
     private final List<FacilityPlugin> plugins = new ArrayList<FacilityPlugin>();
@@ -60,6 +61,15 @@ public final class FacilityRegistry {
             default:
                 return new ExitBlockerPlugin();
         }
+    }
+
+    /**
+     * V1.2 {@link FacilitySystem} 契约入口：内核只传 {@link SimContext}，本类自建领域上下文
+     * （{@code ctx.step}/{@code ctx.time} 由内核在每步第 1 步之前写入，此处必然就位）。
+     */
+    @Override
+    public void update(SimContext sim, double dt) {
+        update(new FacilityContext(sim, sim.agentView, sim.step, sim.time), dt);
     }
 
     /** §6.2.7 第 3 步：更新全部启用设施。 */

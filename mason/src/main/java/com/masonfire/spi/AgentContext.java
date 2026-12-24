@@ -1,7 +1,11 @@
-package com.masonfire.facility;
+package com.masonfire.spi;
 
 /**
- * 设施插件可见的智能体视图（docs/spec/facility-plugin.md §2 {@code AgentContext}）。
+ * 设施插件可见的智能体只读视图（docs/spec/facility-plugin.md §2 {@code AgentContext}）。
+ *
+ * <p>V1.2：接口本身搬到中性契约包 {@code spi}，使 {@code core.SimContext} 可以持有
+ * {@code agentView} 字段而不 import 设施领域包；实现仍由智能体模块在 init 期注册到
+ * {@link com.masonfire.core.SimContext#agentView}。
  *
  * <p>插件不得修改智能体状态，只能查询；实现由智能体模块在 init 期注册到
  * {@link com.masonfire.core.SimContext#agentView}。

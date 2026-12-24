@@ -195,6 +195,30 @@ public final class Grid2D {
     }
 
     /**
+     * 仍拥有至少一个 EXIT cell 的出口数（关闭的出口不计）。
+     *
+     * <p>V1.2：由 {@code facility.WindowPlugin.countActiveExits(Grid2D)} 下沉到网格自身——
+     * 它只读 {@link #cellType}/{@link #exitId} 两个字段，是纯粹的网格查询，内核（出口计数基线、
+     * manifest 的 {@code exitCountFinal}、{@code agent_reroute} 事件）不应为此依赖设施领域包。
+     */
+    public int countActiveExits() {
+        boolean[] seen = new boolean[exitIds.size()];
+        for (int i = 0; i < cellType.length; i++) {
+            short id = exitId[i];
+            if (id >= 0 && cellType[i] == EXIT) {
+                seen[id] = true;
+            }
+        }
+        int n = 0;
+        for (boolean b : seen) {
+            if (b) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
      * 校验每个出口 cell 至少与一个可通行 cell 相邻（§6.2.12 约束 3 / CFG-013）。
      *
      * @return 首个不合法的 exitId，全部合法返回 null

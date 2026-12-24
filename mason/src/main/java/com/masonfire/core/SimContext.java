@@ -3,6 +3,8 @@ package com.masonfire.core;
 import com.masonfire.spi.FireBlockChange;
 
 import com.masonfire.agent.AgentModule;
+import com.masonfire.spi.AgentContext;
+import com.masonfire.spi.FacilitySystemFactory;
 import com.masonfire.spi.SceneGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
@@ -48,15 +50,21 @@ public final class SimContext implements AutoCloseable {
     /** 步数预算体检（只读）：按几何与基础速度推出的参考步数，供面板/日志对照 maxSteps。 */
     public final int stepBudgetEstimate;
 
+    /**
+     * V1.2：设施子系统装配工厂（由应用层 {@code app.Bootstrap} 注入 {@code facility.FacilityRegistry::new}）。
+     * 内核在 {@code SimEngine.init()} 期经它创建实例，自身不 import 设施领域包。
+     */
+    public final FacilitySystemFactory facilitySystemFactory;
+
     public int step;
     public double time;
     public boolean terminated;
 
     /**
      * 设施插件可见的智能体视图（docs/spec/facility-plugin.md §2）。由智能体模块在 init 期注册；
-     * 无模块时保持 {@link com.masonfire.facility.AgentContext#EMPTY}。
+     * 无模块时保持 {@link AgentContext#EMPTY}。V1.2：类型为中立契约 {@code spi.AgentContext}。
      */
-    public com.masonfire.facility.AgentContext agentView = com.masonfire.facility.AgentContext.EMPTY;
+    public AgentContext agentView = AgentContext.EMPTY;
 
     /**
      * 设施效果产生的火焰阻断变化（FR-13 AC-13-04）。内核实现在第 7 步统一排空并写
@@ -198,13 +206,15 @@ public final class SimContext implements AutoCloseable {
      * @param fire      已装配并完成 BIM 燃料覆盖的火模型
      * @param smoke     已装配的烟模型
      * @param agentModule 已装配的智能体模块
+     * @param facilitySystemFactory 设施子系统工厂（V1.2：由应用层注入，内核在 init 期创建）
      */
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir,
                       java.util.Map<String, String> agentOpts,
                       Grid2D grid, SceneGeometry geometry,
                       com.masonfire.spi.FireModel fire,
                       com.masonfire.spi.SmokeModel smoke,
-                      AgentModule agentModule) throws Exception {
+                      AgentModule agentModule,
+                      FacilitySystemFactory facilitySystemFactory) throws Exception {
         this.config = cfg;
         this.dt = cfg.simulation.timeStep;
         this.grid = grid;
@@ -212,11 +222,12 @@ public final class SimContext implements AutoCloseable {
         this.fire = fire;
         this.smoke = smoke;
         this.agentModule = agentModule;
+        this.facilitySystemFactory = facilitySystemFactory;
         if (agentOpts != null && !agentOpts.isEmpty()) {
             this.agentOptions.putAll(agentOpts);
         }
         // 出口计数与步数预算只依赖配置与网格，仍由内核自算（config 不属领域外沿）。
-        this.exitCountInitial = com.masonfire.facility.WindowPlugin.countActiveExits(grid);
+        this.exitCountInitial = grid.countActiveExits();
         this.stepBudgetEstimate = StepBudget.estimate(cfg, grid);
         this.renderer = new FrameRenderer(grid, vizConfig(cfg));
         this.spawnSeed = SeedDeriver.spawnSeed(cfg.agents.seed, cfg.agents.spawnSeed);

@@ -8,7 +8,7 @@ import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.config.SimException;
 import com.masonfire.core.SimContext;
-import com.masonfire.facility.AgentContext;
+import com.masonfire.spi.AgentContext;
 import com.masonfire.grid.Grid2D;
 
 /**
