@@ -34,3 +34,12 @@ export function stageOnEngineSwitch(): void {
 export function stageApplySmokeVolume(data: SmokeVolumeData): void {
   stage?.applySmokeVolume(data)
 }
+
+/** 环境渲染器（bim-glb / procedural / grid2d）：纯前端视图，存 stage + localStorage */
+export function stageSetEnvRenderer(id: string): void {
+  stage?.setEnvRenderer(id)
+}
+
+export function stageGetEnvRenderer(): string {
+  return stage ? stage.getEnvRenderer() : 'bim-glb'
+}

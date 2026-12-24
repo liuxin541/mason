@@ -24,10 +24,14 @@ import { registerTask, startScheduler, stopScheduler } from '@/stores/scheduler'
 import { engRestore, setEngineSwitchHook } from '@/stores/engine'
 import { setActiveStage, stageApplySmokeVolume } from '@/stores/bridge'
 import { applyInitialModelMode } from '@/stores/model'
+import { doseSample } from '@/stores/dose'
+import { psDeepLink, refreshGuidance, refreshModuleInfo } from '@/stores/intervention'
+import type { DoseStateLike } from '@/core/MasonDose'
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 let stage: RenderStage | null = null
 let offState: (() => void) | null = null
+let stopDeepLink: (() => void) | null = null
 
 // 体积烟雾轮询：stride 按网格体素数自适应（小房间 ≤2万体素用 1 全分辨率，大楼用 2/4）
 async function pollSmokeVolumeOnce(): Promise<void> {
@@ -56,6 +60,9 @@ onMounted(() => {
     } catch (e) {
       console.error('[stage] setState', e)
     }
+    // V3-3：剂量采样（同一步去重）与指挥广播出口/状态回显
+    doseSample(d as unknown as DoseStateLike)
+    refreshGuidance(d as unknown as Parameters<typeof refreshGuidance>[0])
   })
   setEngineSwitchHook(() => {
     stage?.onEngineSwitch()
@@ -66,15 +73,21 @@ onMounted(() => {
   registerTask({ name: 'analyst', intervalMs: 2000, fn: pollAnalystOnce })
   registerTask({ name: 'commander', intervalMs: 2000, fn: pollCommanderOnce })
   registerTask({ name: 'generator', intervalMs: 2000, fn: pollGeneratorOnce })
+  registerTask({ name: 'moduleInfo', intervalMs: 5000, fn: refreshModuleInfo })
   // ★ 恢复上次选中的引擎（必须在首次 pollState 之前）
   engRestore()
   startScheduler()
   // ★ 旧页启动默认进入 BIM 大楼模型：渲染层切深色背景 + loadBuildingModel，并向引擎下发 map_building
   applyInitialModelMode()
+  // ★ 协同模块读数（干预台/预设依赖 current.agents）；深链 ?preset=&at= 自动拨档
+  void refreshModuleInfo()
+  stopDeepLink = psDeepLink()
 })
 
 onBeforeUnmount(() => {
   stopScheduler()
+  stopDeepLink?.()
+  stopDeepLink = null
   offState?.()
   offState = null
   setEngineSwitchHook(null)

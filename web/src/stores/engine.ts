@@ -12,6 +12,7 @@ import { addLog } from '@/stores/ui'
 import { resetLlmOnEngineSwitch } from '@/stores/llm'
 import { kickAll } from '@/stores/scheduler'
 import { sendCommand } from '@/stores/sim'
+import { comp, loadComponents } from '@/stores/components'
 
 export interface EngineDef {
   id: string
@@ -67,8 +68,7 @@ export const engine = reactive({
   modalOpen: false,
   addOpen: false,
   addMsg: '',
-  addMsgColor: '#6b7280',
-  compNote: '构件装配（/components 清单、热改、应用）将在 V3-3 随干预台一起迁入。'
+  addMsgColor: '#6b7280'
 })
 
 /** V3-2/V3-3 注册：切引擎时清理 3D 渲染缓存并重建楼体 */
@@ -174,6 +174,10 @@ export function openEngineModal(): void {
       engine.status[e.id] = { state: r.ok ? 'ok' : 'fail', text: r.text }
     })
   })
+  // 构件清单跟随当前生效引擎（旧页 engOpen 末尾 engLoadComponents(engById(engActiveId))）
+  comp.msg = ''
+  comp.msgColor = '#6b7280'
+  void loadComponents()
 }
 
 export function closeEngineModal(): void {

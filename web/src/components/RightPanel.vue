@@ -5,11 +5,14 @@
  * V3-1 迁入：页签切换（含 localStorage 记忆 mason.rightpane.v1）、统计页实时网格（同旧页 updateStats）、
  * AI 分析页（AiPanel）；干预台 / 平面图两页 V3-3 迁移，此处保留容器与占位说明。
  */
-import { computed } from 'vue'
+import { computed, nextTick } from 'vue'
 import { sim } from '@/stores/sim'
 import { ui, setRpTab, type RpTab } from '@/stores/ui'
 import { kickTask } from '@/stores/scheduler'
+import { iv } from '@/stores/intervention'
+import { redrawDoseChart } from '@/stores/dose'
 import AiPanel from '@/components/AiPanel.vue'
+import InterventionDock from '@/components/InterventionDock.vue'
 
 const TABS: { id: RpTab; label: string }[] = [
   { id: 'dock', label: '🎯 干预台' },
@@ -22,6 +25,8 @@ function onTab(tab: RpTab): void {
   setRpTab(tab)
   // 切到 AI 页时立即刷新一次分析面板（同旧页 rpShow('ai') → llmPollOnce）
   if (tab === 'ai') kickTask('analyst')
+  // 隐藏时画布 clientWidth=0，切回干预台必须按新宽度重画一次（旧页 rpShow('dock') → drawDoseChart）
+  if (tab === 'dock') void nextTick(() => redrawDoseChart())
 }
 
 const infoHtml = computed(() => {
@@ -69,19 +74,15 @@ const infoHtml = computed(() => {
       <div class="info-box">
         <h3>📊 实时统计</h3>
         <div class="info-content" id="infoContent" v-html="sim.hasState ? infoHtml : '加载中...'"></div>
-        <!-- V3-3 迁入模块读数后挂到这里（旧页 mountInterventionDock 把 #moduleInfo 搬进统计框） -->
-        <div id="moduleInfo" style="margin-top: 6px; font-size: 12px; color: #9cf;"></div>
+        <!-- 旧页 mountInterventionDock 把 #moduleInfo 从地图弹窗搬进统计框：协同模块运行期读数 -->
+        <div id="moduleInfo" style="margin-top: 6px; font-size: 12px; color: #9cf;">{{ iv.moduleInfoText }}</div>
       </div>
     </div>
 
     <div class="rp-page" id="rpPageDock" :style="{ display: ui.rpTab === 'dock' ? 'flex' : 'none' }">
       <div class="info-box" id="interventionDock" style="flex: 1 1 auto; min-height: 0; overflow-y: auto;">
         <h3>🎯 干预台（实时）</h3>
-        <div id="dockBody" style="display: flex; flex-direction: column; gap: 6px;">
-          <div id="dockEmpty" style="font-size: 12px; color: #888;">
-            干预台（指挥广播 / 就地避险 / 参数预设 / 剂量曲线）将在 V3-3 迁入。
-          </div>
-        </div>
+        <InterventionDock />
       </div>
     </div>
 

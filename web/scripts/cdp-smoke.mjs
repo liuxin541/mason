@@ -82,6 +82,70 @@ const three = await ev(`JSON.stringify((() => {
 })())`);
 console.log('three        :', three);
 
+// V3-3a：干预台四块（默认页签 dock）— 剂量曲线 / 参数预设 / 指挥广播 / 就地避险 + 统计页模块读数 + __doseDebug
+const dock = await ev(`JSON.stringify((() => {
+  const t = id => { const e = document.getElementById(id); return e ? (e.textContent || '').trim() : null; };
+  const cv = document.getElementById('dose-canvas');
+  const dd = (typeof window.__doseDebug === 'function') ? window.__doseDebug() : null;
+  const inDock = id => { const e = document.getElementById(id); return !!(e && e.closest('#dockBody')); };
+  return {
+    dockOrder: Array.from(document.querySelectorAll('#dockBody > *')).map(e => e.id),
+    inDockOk: ['doseRow', 'psRow', 'gdRow', 'hdRow'].every(inDock),
+    dockPageDisplay: (document.getElementById('rpPageDock') || { style: {} }).style.display,
+    hasModuleInfo: !!document.querySelector('#rpPageInfo #moduleInfo'),
+    moduleInfoText: t('moduleInfo'),
+    doseCanvas: cv ? { w: cv.width, h: cv.height, cw: cv.clientWidth } : null,
+    doseStat: t('doseStat'),
+    psOptions: document.querySelectorAll('#psSel option').length,
+    psSel: (document.getElementById('psSel') || {}).value,
+    psStatus: t('psStatus'),
+    gdOptions: document.querySelectorAll('#gdExitSel option').length,
+    gdExitSel: (document.getElementById('gdExitSel') || {}).value,
+    gdStatus: t('gdStatus'),
+    hdOptions: document.querySelectorAll('#hdScope option').length,
+    hdSteps: (document.getElementById('hdSteps') || {}).value,
+    hdStatus: t('hdStatus'),
+    dose: dd ? { n: dd.n, first: dd.first, tail: dd.tail, fork: dd.fork } : null
+  };
+})())`);
+console.log('dock         :', dock);
+
+// 真引擎交互：参数预设一键应用（/reconfigure hot + /hold + 剂量变更点）与指挥广播/撤销
+let ivx = null;
+if (engine === 'new') {
+  // 新引擎会在打开页面后几十秒内把预算跑完（终止后 guidance 不回显）→ 先 pause/reset 再手动推步，交互才可复现
+  await ev(`(async () => {
+    const p = c => fetch('/command', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'cmd=' + c });
+    await p('pause'); await new Promise(r => setTimeout(r, 400));
+    await p('reset'); await new Promise(r => setTimeout(r, 1200));
+    await p('pause'); for (let i = 0; i < 3; i++) await p('step');
+  })()`);
+  await sleep(1400);
+  await ev(`document.getElementById('psApplyBtn').click()`);
+  await sleep(1500);
+  await ev(`document.getElementById('gdSetBtn').click()`);
+  await sleep(1000);
+  await ev(`(async () => {
+    const p = c => fetch('/command', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'cmd=' + c });
+    await p('step'); await p('step');
+  })()`);
+  await sleep(1600);
+  ivx = await ev(`JSON.stringify((() => {
+    const t = id => { const e = document.getElementById(id); return e ? (e.textContent || '').trim() : null; };
+    const col = id => { const e = document.getElementById(id); return e ? e.style.color : null; };
+    const dd = window.__doseDebug ? window.__doseDebug() : null;
+    return {
+      psStatus: t('psStatus'), psColor: col('psStatus'),
+      gdStatus: t('gdStatus'), gdColor: col('gdStatus'),
+      fork: dd ? dd.fork : null, n: dd ? dd.n : -1
+    };
+  })())`);
+  console.log('ivx          :', ivx);
+  await ev(`document.getElementById('gdClearBtn').click()`);
+  await sleep(1400);
+  console.log('ivxClear     :', await ev(`JSON.stringify({ gdStatus: (document.getElementById('gdStatus') || {}).textContent, fork: (window.__doseDebug() || {}).fork })`));
+}
+
 // 切到 AI 页：等一轮轮询（2s）让三块面板落状态
 await ev(`document.querySelector('#rpTabs .rp-tab[data-rp="ai"]').click()`);
 await sleep(2800);
@@ -125,9 +189,43 @@ const eng = await ev(`JSON.stringify({
   modalDisplay: (document.getElementById('engineModal') || { style: {} }).style.display,
   rows: document.querySelectorAll('#engList label').length,
   tests: Array.from(document.querySelectorAll('#engList button[data-act="test"]')).length,
-  compNote: (document.getElementById('engComponents') || {}).textContent
+  compText: ((document.getElementById('engComponents') || {}).textContent || '').trim().slice(0, 120),
+  compSels: ['engCompAgents','engCompFire','engCompSmoke','engCompEnv','engCompEnvRenderer'].filter(id => document.getElementById(id)),
+  agentOpts: document.querySelectorAll('[data-agentopt]').length,
+  agentOptTypes: Array.from(new Set(Array.from(document.querySelectorAll('[data-agentopt]')).map(e => e.getAttribute('data-agentopt-type')))),
+  applyDisabled: (document.getElementById('engCompApply') || {}).disabled,
+  hotDisabled: (document.getElementById('engCompHot') || {}).disabled,
+  compMsg: ((document.getElementById('engCompMsg') || {}).textContent || '').trim()
 })`);
 console.log('engineModal  :', eng);
+// 新引擎：改一个「热」数字参数 → ⚡ 立即生效（不清零）→ 应回「已热更新 1 项」并在面板出现「运行期覆盖」
+let hotRes = null;
+if (engine === 'new') {
+  hotRes = await ev(`(async () => {
+    const nums = Array.from(document.querySelectorAll('#engAgentOpts input[type="number"][data-agentopt]'));
+    const hot = nums.filter(el => {
+      const row = el.parentElement && el.parentElement.parentElement && el.parentElement.parentElement.parentElement;
+      return row && row.textContent.indexOf('热') >= 0;
+    });
+    if (!hot.length) return JSON.stringify({ ok: false, why: 'no hot number', nums: nums.length });
+    const el = hot[0];
+    const key = el.getAttribute('data-agentopt');
+    const old = el.value;
+    const mx = el.max !== '' ? Number(el.max) : 100;
+    const mn = el.min !== '' ? Number(el.min) : 0;
+    const step = el.step === 'any' ? Math.max(0.05, (mx - mn) / 20) : 1;
+    let nv = Number(old) + step;
+    if (nv > mx) nv = Math.max(mn, Number(old) - step);
+    nv = Number(nv.toFixed(3));
+    el.value = String(nv);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(r => setTimeout(r, 250));
+    document.getElementById('engCompHot').click();
+    await new Promise(r => setTimeout(r, 1800));
+    return JSON.stringify({ ok: true, key, old, nv, msg: ((document.getElementById('engCompMsg')||{}).textContent||'').trim(), hasOverride: (document.getElementById('engComponents')||{}).textContent.indexOf('运行期覆盖') >= 0 });
+  })()`);
+  console.log('hotUpdate    :', hotRes);
+}
 await ev(`document.getElementById('engCancelBtn').click()`);
 
 const checks = [];
@@ -156,6 +254,33 @@ if (engine === 'noai') {
   push('three-world-populated', th.info && (th.info.voxelCount > 0 || th.info.building || th.info.persons > 0), JSON.stringify(th.info && { vox: th.info.voxelCount, b: th.info.building, p: th.info.persons }));
   push('three-smoke-volume-mesh', th.info && th.info.smokeMesh === true, JSON.stringify(th.info && th.info.smokeDims));
   push('three-camera-framed', th.info && th.info.cameraFramed === true, String(th.info && th.info.cameraFramed));
+}
+
+// V3-3a：干预台 DOM 契约（三引擎同构）
+const dk = JSON.parse(dock);
+push('dock-four-rows-order', dk.inDockOk && JSON.stringify(dk.dockOrder) === JSON.stringify(['doseRow', 'psRow', 'gdRow', 'hdRow']), JSON.stringify(dk.dockOrder));
+push('dock-page-flex', dk.dockPageDisplay === 'flex', dk.dockPageDisplay);
+push('dock-dose-canvas', dk.doseCanvas && dk.doseCanvas.w > 0 && dk.doseCanvas.h > 0 && dk.doseCanvas.cw >= 200, JSON.stringify(dk.doseCanvas));
+push('dock-dose-sampled', dk.dose && dk.dose.n >= 1 && dk.dose.first && typeof dk.dose.first.dose === 'number', JSON.stringify(dk.dose && { n: dk.dose.n, first: dk.dose.first }));
+push('dock-dose-stat', !!dk.doseStat && dk.doseStat.indexOf('剂量 ') === 0 && dk.doseStat.indexOf(' 人') > 0, (dk.doseStat || '').slice(0, 60));
+push('dock-presets-9', dk.psOptions === 9 && dk.psSel === 'base', dk.psOptions + '/' + dk.psSel);
+push('dock-hold-form', dk.hdOptions === 7 && dk.hdSteps === '5' && dk.hdStatus === '未下发', dk.hdOptions + '/' + dk.hdSteps + '/' + dk.hdStatus);
+push('moduleInfo-in-info-page', dk.hasModuleInfo, String(dk.hasModuleInfo));
+if (engine === 'new') {
+  push('dock-exit-select-populated', dk.gdOptions >= 1 && !!dk.gdExitSel, dk.gdOptions + '/' + dk.gdExitSel);
+  push('dock-guidance-idle', (dk.gdStatus || '').indexOf('无指引') === 0, dk.gdStatus);
+} else {
+  // legacy 的 /state 不带 exits（无指挥广播原语）；noai 桩同样不带：下拉为空、状态保持「无指引」
+  push('dock-exits-empty-' + engine, dk.gdOptions === 0 && (dk.gdStatus || '').indexOf('无指引') === 0, dk.gdOptions + '/' + dk.gdStatus);
+}
+if (engine === 'new') {
+  push('moduleInfo-text-clean', (dk.moduleInfoText || '').indexOf('协同模块（default）') === 0 && dk.moduleInfoText.indexOf('undefined') < 0, (dk.moduleInfoText || '').slice(0, 80));
+}
+if (engine === 'new' && ivx) {
+  const x = JSON.parse(ivx);
+  push('new-preset-applied', (x.psStatus || '').indexOf('已应用：基线') === 0 && x.psColor === 'rgb(136, 255, 136)', x.psStatus + ' / ' + x.psColor);
+  push('new-preset-dose-fork', !!x.fork && (x.fork.label || '').indexOf('基线') >= 0 && x.fork.slope >= 0, JSON.stringify(x.fork));
+  push('new-guidance-broadcast', (x.gdStatus || '').indexOf('指引：') === 0, x.gdStatus);
 }
 
 const a = JSON.parse(ai);
@@ -195,6 +320,23 @@ push('info-tab-switch-on', inf.tabOn === 'info', inf.tabOn);
 
 const e = JSON.parse(eng);
 push('engine-modal-opens', e.modalDisplay !== 'none' && e.rows >= 2 && e.tests >= 2, JSON.stringify(e));
+// V3-3a：引擎弹窗构件区 —— 新引擎出完整清单（智能体+参数控件）；老引擎只支持环境构件（节点选择+渲染器）；
+// noai 桩 /components 回退 HTML → 明确提示不支持且按钮禁用
+if (engine === 'new') {
+  push('comp-list-loaded', e.compSels.indexOf('engCompAgents') >= 0 && e.agentOpts > 0 && e.compText.indexOf('没有 /components') < 0, JSON.stringify({ sels: e.compSels, n: e.agentOpts, t: e.compText }));
+  push('comp-option-controls', e.agentOptTypes.length >= 1 && ['boolean', 'layer', 'enum', 'int', 'float'].some(t => e.agentOptTypes.indexOf(t) >= 0), JSON.stringify(e.agentOptTypes));
+  push('comp-buttons-enabled', e.applyDisabled === false && e.hotDisabled === false, JSON.stringify({ a: e.applyDisabled, h: e.hotDisabled }));
+  if (hotRes) {
+    const h = JSON.parse(hotRes);
+    push('comp-hot-update', h.ok && (h.msg || '').indexOf('已热更新 1 项') === 0 && h.hasOverride === true, JSON.stringify(h));
+  }
+} else if (engine === 'legacy') {
+  push('comp-env-only-legacy', JSON.stringify(e.compSels) === JSON.stringify(['engCompEnv', 'engCompEnvRenderer']) && e.compText.indexOf('环境构件') >= 0 && e.agentOpts === 0, JSON.stringify({ sels: e.compSels, n: e.agentOpts, t: e.compText.slice(0, 60) }));
+  push('comp-buttons-enabled', e.applyDisabled === false && e.hotDisabled === false, JSON.stringify({ a: e.applyDisabled, h: e.hotDisabled }));
+} else {
+  push('comp-unsupported-notice', e.compText.indexOf('没有 /components 接口') >= 0, e.compText);
+  push('comp-buttons-disabled', e.applyDisabled === true && e.hotDisabled === true, JSON.stringify({ a: e.applyDisabled, h: e.hotDisabled }));
+}
 
 const external = requests.filter(u => !/^(https?:\/\/(127\.0\.0\.1|localhost)([:/]|$)|data:|blob:|about:)/.test(u));
 push('no-external-requests', external.length === 0, JSON.stringify(external.slice(0, 5)));

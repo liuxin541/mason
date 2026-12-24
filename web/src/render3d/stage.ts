@@ -43,6 +43,9 @@ export interface RenderStage {
   frameScene(d?: RenderState | null): void
   resetScene(): void
   onEngineSwitch(): void
+  /** 切换环境渲染器（纯前端视图；存 localStorage 并按当前 ENV 重绘） */
+  setEnvRenderer(id: string): void
+  getEnvRenderer(): string
   getInfo(): StageInfo
   dispose(): void
 }
@@ -556,6 +559,22 @@ class RenderStageImpl implements RenderStage {
     )
     this.cameraFramed = false
     this.frameScene(this.currentData)
+  }
+
+  /** 环境渲染器（旧页 setEnvRenderer）：只换视图不清零仿真；ENV 尚未加载时下次加载生效 */
+  setEnvRenderer(id: string): void {
+    if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d') return
+    this.envRenderer = id
+    try {
+      localStorage.setItem(ENV_RENDERER_KEY, id)
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    this.renderEnvironment(this.ENV)
+  }
+
+  getEnvRenderer(): string {
+    return this.envRenderer
   }
 
   // ------------------------------------------------------------ 状态驱动更新
