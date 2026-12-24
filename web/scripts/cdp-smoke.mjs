@@ -412,6 +412,47 @@ const blender = await ev(`(async () => {
 })()`);
 console.log('blender      :', blender);
 
+// V3-7：教学楼精细模型（/models/teaching_building.glb）+ 按 C 剖切（隐藏 Exterior_*/Windows_*，不隐藏整栋）
+const teaching = await ev(`(async () => {
+  const h = window.__mason3d ? window.__mason3d() : null;
+  if (!h || typeof h.setEnvRenderer !== 'function' || typeof window.__stageInfo !== 'function') {
+    return JSON.stringify({ ok: false, why: 'no renderer handle' });
+  }
+  const prev = h.getEnvRenderer();
+  h.setEnvRenderer('teaching-glb');
+  let info = null;
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    info = window.__stageInfo();
+    if (info && info.buildingSource === 'teaching-glb') break;
+    if (info && info.buildingSource === null && info.building === false && i > 10) break; // noai
+  }
+  let cut = null;
+  if (info && info.buildingSource === 'teaching-glb') {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    await new Promise(r => setTimeout(r, 300));
+    const g = window.__mason3d().buildingGroup;
+    const shellHidden = [];
+    const innerHidden = [];
+    g.traverse(o => {
+      if (!o.name) return;
+      if (/^(Exterior_|Windows_)/.test(o.name)) shellHidden.push(!o.visible);
+      else if (/^(Interior_|Stair_|Furniture_|Exit_|Slabs_)/.test(o.name)) innerHidden.push(!o.visible);
+    });
+    cut = { shell: shellHidden.length, shellHidden: shellHidden.filter(Boolean).length, inner: innerHidden.length, innerHidden: innerHidden.filter(Boolean).length, groupVisible: g.visible };
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    await new Promise(r => setTimeout(r, 300));
+    const g2 = window.__mason3d().buildingGroup;
+    let restored = 0, shellN = 0;
+    g2.traverse(o => { if (o.name && /^(Exterior_|Windows_)/.test(o.name)) { shellN++; if (o.visible) restored++; } });
+    cut.restored = restored; cut.shellN = shellN;
+  }
+  h.setEnvRenderer(prev);
+  await new Promise(r => setTimeout(r, 600));
+  return JSON.stringify({ ok: true, prev, info, cut });
+})()`);
+console.log('teaching     :', teaching);
+
 const checks = [];
 const push = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
 const sh = JSON.parse(shell);
@@ -429,12 +470,21 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
   if (engine === 'noai') {
     push('blender-glb-fallback-noai', bl.ok && bl.info && bl.info.buildingSource !== 'blender-glb' && bl.info.building === false,
       JSON.stringify(bl.info && { src: bl.info.buildingSource, b: bl.info.building }));
+    const tg = JSON.parse(teaching);
+    push('teaching-glb-fallback-noai', tg.ok && tg.info && tg.info.buildingSource !== 'teaching-glb' && tg.info.building === false,
+      JSON.stringify(tg.info && { src: tg.info.buildingSource, b: tg.info.building }));
   } else {
     push('blender-glb-option', Array.isArray(en.envRenderers) && en.envRenderers.indexOf('blender-glb') >= 0, JSON.stringify(en.envRenderers));
     push('blender-glb-loaded', bl.ok && bl.info && bl.info.buildingSource === 'blender-glb' && bl.info.building === true,
       JSON.stringify(bl.info && { src: bl.info.buildingSource, b: bl.info.building }));
     push('blender-glb-restore', bl.back && bl.back.src === bl.prev && bl.back.src !== 'blender-glb',
       JSON.stringify({ prev: bl.prev, back: bl.back }));
+    const tg = JSON.parse(teaching);
+    push('teaching-glb-option', Array.isArray(en.envRenderers) && en.envRenderers.indexOf('teaching-glb') >= 0, JSON.stringify(en.envRenderers));
+    push('teaching-glb-loaded', tg.ok && tg.info && tg.info.buildingSource === 'teaching-glb' && tg.info.building === true,
+      JSON.stringify(tg.info && { src: tg.info.buildingSource, b: tg.info.building }));
+    push('teaching-glb-cutaway', tg.cut && tg.cut.shell > 0 && tg.cut.shellHidden === tg.cut.shell && tg.cut.inner > 0 && tg.cut.innerHidden === 0 &&
+      tg.cut.groupVisible === true && tg.cut.restored === tg.cut.shellN, JSON.stringify(tg.cut));
   }
 }
 

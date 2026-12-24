@@ -676,6 +676,7 @@ public class FireEscapeHttpServer {
             addRendererOpt(rends, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry");
             addRendererOpt(rends, "grid2d", "俯视调试网格", "只画 obstacles / exits");
             addRendererOpt(rends, "blender-glb", "Blender 外观模型", "读取 /models/three_story_building.glb，失败自动回退程序化几何");
+            addRendererOpt(rends, "teaching-glb", "Blender 教学楼（精细）", "读取 /models/teaching_building.glb（含内墙/楼梯/出口分组），按 C 剖切隐藏外壳");
             root.put("componentsLimited", true);
             root.put("restartRequired", false);
             root.put("environmentReadOnly", true);

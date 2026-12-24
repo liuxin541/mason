@@ -1077,14 +1077,19 @@ class SimHttpServerTest {
 
         // 阶段 2/3：环境构件与渲染器清单也由 /components 统一给出
         assertEquals(3, d.path("options").path("environment").size());
-        assertEquals(4, d.path("options").path("environmentRenderers").size());
+        assertEquals(5, d.path("options").path("environmentRenderers").size());
         boolean hasBlenderRenderer = false;
+        boolean hasTeachingRenderer = false;
         for (JsonNode r : d.path("options").path("environmentRenderers")) {
             if ("blender-glb".equals(r.path("id").asText())) {
                 hasBlenderRenderer = true;
             }
+            if ("teaching-glb".equals(r.path("id").asText())) {
+                hasTeachingRenderer = true;
+            }
         }
         assertTrue(hasBlenderRenderer, "渲染器清单应包含 blender-glb（Blender 外观模型）");
+        assertTrue(hasTeachingRenderer, "渲染器清单应包含 teaching-glb（Blender 教学楼）");
         assertTrue(d.path("current").path("environment").asText().length() > 0);
         assertTrue(d.path("selection").asText().contains("env="),
                 "环境选择写进 components: 签名段，不改冻结 Schema");
@@ -1103,6 +1108,12 @@ class SimHttpServerTest {
         assertEquals("glTF", new String(data, 0, 4, StandardCharsets.US_ASCII));
         assertEquals(404, request("GET", "/models/missing.glb", null, false).statusCode());
         assertEquals(404, request("GET", "/models/sub/three_story_building.glb", null, false).statusCode());
+        // V3-7：教学楼精细模型同样由 /models 提供
+        HttpResponse<byte[]> t = request("GET", "/models/teaching_building.glb", null, false);
+        assertEquals(200, t.statusCode());
+        byte[] tb = bodyOf(t);
+        assertTrue(tb.length > 100000, "教学楼 glb 不应为空");
+        assertEquals("glTF", new String(tb, 0, 4, StandardCharsets.US_ASCII));
     }
 
     @Test

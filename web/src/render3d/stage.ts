@@ -68,13 +68,14 @@ export interface RenderStage {
   dispose(): void
 }
 
-type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d' | 'blender-glb'
+type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d' | 'blender-glb' | 'teaching-glb'
+type BlenderModelId = 'blender-glb' | 'teaching-glb'
 
 /** V3-6：Blender 导出的外观模型（classpath 资源，由 /models 静态路由提供） */
-const BLENDER_MODEL_REL = '/models/three_story_building.glb'
-/** 该 glb 的原始足迹（X 向 12 m、Z 向 8 m，底面中心在原点，Y 向上）——用于按仿真足迹自动缩放居中 */
-const BLENDER_FOOTPRINT_W = 12
-const BLENDER_FOOTPRINT_D = 8
+const BLENDER_MODELS: Record<BlenderModelId, { rel: string; label: string }> = {
+  'blender-glb': { rel: '/models/three_story_building.glb', label: 'Blender 三层小楼' },
+  'teaching-glb': { rel: '/models/teaching_building.glb', label: 'Blender 教学楼' }
+}
 type LightWithBase = T_PointLight & { baseIntensity?: number }
 
 function fireSourcesKey(srcs: FireSource[] | undefined): string {
@@ -105,7 +106,7 @@ class RenderStageImpl implements RenderStage {
   private personDummy = new T_Object3D()
   private personColor = new T_Color()
   private buildingGroup: T_Group | null = null
-  private buildingSource: 'bim-glb' | 'blender-glb' | 'procedural' | 'grid2d' | null = null
+  private buildingSource: 'bim-glb' | 'blender-glb' | 'teaching-glb' | 'procedural' | 'grid2d' | null = null
   /** 环境渲染器切换令牌：异步 glb 回来时若已切走则丢弃，避免旧模型盖住新视图 */
   private envLoadToken = 0
 
@@ -158,7 +159,7 @@ class RenderStageImpl implements RenderStage {
   constructor(private readonly canvas: HTMLCanvasElement) {
     const savedEnv = (localStorage.getItem(ENV_RENDERER_KEY) || 'bim-glb') as EnvRendererId
     this.envRenderer =
-      savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' || savedEnv === 'blender-glb'
+      savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' || savedEnv === 'blender-glb' || savedEnv === 'teaching-glb'
         ? savedEnv
         : 'bim-glb'
 
@@ -402,7 +403,7 @@ class RenderStageImpl implements RenderStage {
     try {
       if (id === 'procedural') this.renderProcedural(env)
       else if (id === 'grid2d') this.renderGrid2d(env)
-      else if (id === 'blender-glb') this.renderBlenderGlb(env)
+      else if (id === 'blender-glb' || id === 'teaching-glb') this.renderBlenderGlb(env, id)
       else this.renderBimGlb(env)
     } catch (e) {
       addLog(`[环境] 渲染器 ${id} 失败：${e instanceof Error ? e.message : String(e)}`, 'error')
@@ -410,23 +411,31 @@ class RenderStageImpl implements RenderStage {
   }
 
   /**
-   * V3-6：Blender 外观模型（three_story_building.glb）——独立外观壳，与 BIM 1F 语义无关。
-   * 按仿真网格足迹等比缩放并居中（x/z 平面），底面落在 y=0；加载失败自动回退程序化几何；
-   * 没有 /models 路由的引擎（如 noai 桩）同样安全回退，不抛 console error。
+   * V3-6：Blender 导出的外观模型（three_story_building.glb / teaching_building.glb）——独立外观壳/精细教学楼。
+   * 按 glb 实际包围盒自动等比缩放并居中到仿真足迹（x/z 平面），底面落在 y=0；
+   * 加载失败自动回退程序化几何；没有 /models 路由的引擎（如 noai 桩）同样安全回退，不抛 console error。
    */
-  private renderBlenderGlb(env: EnvContract | null): void {
+  private renderBlenderGlb(env: EnvContract | null, id: BlenderModelId): void {
     const token = this.envLoadToken
+    const spec = BLENDER_MODELS[id]
+    const rel = spec.rel
     const base = getApiBase()
-    const glbPath = base && BLENDER_MODEL_REL.charAt(0) === '/' ? base + BLENDER_MODEL_REL : BLENDER_MODEL_REL
+    const glbPath = base && rel.charAt(0) === '/' ? base + rel : rel
     const loader = new GLTFLoader()
     loader.load(
       glbPath,
       (gltf) => {
         if (this.disposed || token !== this.envLoadToken) return
         const group = gltf.scene
-        // 仿真足迹：优先取环境契约 grid（nx × ny @cellSizeM），其次 /state 网格
-        let simW = BLENDER_FOOTPRINT_W
-        let simD = BLENDER_FOOTPRINT_D
+        // glb 自身包围盒（Y 向上；x/z 为足迹，min.y 为底面）——不同模型尺寸无需写死常量
+        const modelBox = new T_Box3().setFromObject(group)
+        const modelSize = modelBox.getSize(new T_Vector3())
+        const modelCenter = modelBox.getCenter(new T_Vector3())
+        const mw = Math.max(0.01, modelSize.x)
+        const md = Math.max(0.01, modelSize.z)
+        // 仿真足迹：优先取环境契约 grid（nx × ny @cellSizeM），其次 /state 网格；都没有就按模型原尺寸 1:1
+        let simW = mw
+        let simD = md
         const g = env && env.grid
         const cs = Number(g && g.cellSizeM) || this.dx
         if (g && g.nx && g.ny) {
@@ -436,18 +445,19 @@ class RenderStageImpl implements RenderStage {
           simW = this.currentData.width * this.dx
           simD = this.currentData.height * this.dz
         }
-        const fit = Math.max(0.2, Math.min(6, Math.min(simW / BLENDER_FOOTPRINT_W, simD / BLENDER_FOOTPRINT_D)))
+        const fit = Math.max(0.05, Math.min(8, Math.min(simW / mw, simD / md)))
         group.scale.setScalar(fit)
-        group.position.set(simW / 2, 0, simD / 2)
+        group.position.set(simW / 2 - modelCenter.x * fit, -modelBox.min.y * fit, simD / 2 - modelCenter.z * fit)
         group.traverse((obj) => {
           const mesh = obj as T_Mesh
           if (mesh.isMesh) mesh.renderOrder = 1 // 建筑在体积烟雾之前渲染
         })
         this.buildingGroup = group
-        this.buildingSource = 'blender-glb'
+        this.buildingSource = id
         this.scene.add(group)
+        if (this.clipMode && id === 'teaching-glb') this.applyTeachingCutaway(true)
         addLog(
-          `✅ Blender 外观模型加载成功（${BLENDER_MODEL_REL}，缩放 ${fit.toFixed(2)}×，足迹 ${simW.toFixed(1)}×${simD.toFixed(1)} m）`,
+          `✅ ${spec.label}加载成功（${rel}，模型 ${mw.toFixed(1)}×${md.toFixed(1)} m → 缩放 ${fit.toFixed(2)}×，仿真足迹 ${simW.toFixed(1)}×${simD.toFixed(1)} m）`,
           'info'
         )
         this.cameraFramed = false
@@ -456,12 +466,21 @@ class RenderStageImpl implements RenderStage {
       undefined,
       () => {
         if (this.disposed || token !== this.envLoadToken) return
-        addLog('[WARN] Blender 外观模型加载失败（/models 不可用或文件缺失），回退程序化几何', 'warn')
+        addLog(`[WARN] ${spec.label}加载失败（/models 不可用或文件缺失），回退程序化几何`, 'warn')
         if (env && env.geometry && env.geometry.solids && env.geometry.solids.length) {
           this.renderProcedural(env)
         }
       }
     )
+  }
+
+  /** 教学楼剖切：隐藏外壳（外墙/屋顶/女儿墙/外窗），保留楼板/内墙/楼梯/门/家具/出口标识 */
+  private applyTeachingCutaway(cut: boolean): void {
+    if (!this.buildingGroup) return
+    this.buildingGroup.traverse((obj) => {
+      const n = obj.name || ''
+      if (/^(Exterior_|Windows_)/.test(n)) obj.visible = !cut
+    })
   }
 
   private renderBimGlb(env: EnvContract | null): void {
@@ -669,7 +688,7 @@ class RenderStageImpl implements RenderStage {
 
   /** 环境渲染器（旧页 setEnvRenderer）：只换视图不清零仿真；ENV 尚未加载时下次加载生效 */
   setEnvRenderer(id: string): void {
-    if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d' && id !== 'blender-glb') return
+    if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d' && id !== 'blender-glb' && id !== 'teaching-glb') return
     this.envRenderer = id
     try {
       localStorage.setItem(ENV_RENDERER_KEY, id)
@@ -975,16 +994,25 @@ class RenderStageImpl implements RenderStage {
       e.preventDefault()
       this.clipMode = !this.clipMode
       this.clearVoxelMesh()
-      if (this.buildingGroup) this.buildingGroup.visible = !this.clipMode
+      if (this.buildingSource === 'teaching-glb' && this.buildingGroup) {
+        // 教学楼：剖切只隐藏外壳（外墙/屋顶/外窗），保留楼板/内墙/楼梯/家具，方便看内部疏散
+        this.applyTeachingCutaway(this.clipMode)
+        addLog(
+          this.clipMode ? '🔪 教学楼剖面：已隐藏外墙/屋顶/外窗，可观察教室/走廊/楼梯' : '🏠 教学楼剖面关闭（外壳已恢复）',
+          'info'
+        )
+      } else {
+        if (this.buildingGroup) this.buildingGroup.visible = !this.clipMode
+        addLog(
+          this.clipMode
+            ? this.buildingSource === 'blender-glb'
+              ? '🔪 外观模型已隐藏，可观察内部人员/烟雾'
+              : '🔪 剖面模式：前墙已隐藏，可观察内部烟雾'
+            : '🏠 剖面模式关闭',
+          'info'
+        )
+      }
       this.lastWallGridKey = null
-      addLog(
-        this.clipMode
-          ? this.buildingSource === 'blender-glb'
-            ? '🔪 外观模型已隐藏，可观察内部人员/烟雾'
-            : '🔪 剖面模式：前墙已隐藏，可观察内部烟雾'
-          : '🏠 剖面模式关闭',
-        'info'
-      )
       return
     }
     if (!this.walkMode) return

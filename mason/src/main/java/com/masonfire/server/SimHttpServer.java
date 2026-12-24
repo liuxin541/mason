@@ -2542,6 +2542,7 @@ public final class SimHttpServer {
             addRenderer(envRenderers, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry，可复现");
             addRenderer(envRenderers, "grid2d", "俯视调试网格", "只画 obstacles / exits，便于对齐排错");
             addRenderer(envRenderers, "blender-glb", "Blender 外观模型", "读取 /models/three_story_building.glb，失败自动回退程序化几何");
+            addRenderer(envRenderers, "teaching-glb", "Blender 教学楼（精细）", "读取 /models/teaching_building.glb（含内墙/楼梯/出口分组），按 C 剖切隐藏外壳");
 
             ArrayNode facs = options.putArray("facilities");
             for (FacilityType t : FacilityType.values()) {
