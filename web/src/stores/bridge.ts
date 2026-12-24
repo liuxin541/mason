@@ -53,3 +53,8 @@ export function stageGetCamInfo(): StageCamInfo | null {
 export function stageFocusVoxel(vx: number, vy: number, floorZ: number): void {
   stage?.focusVoxel(vx, vy, floorZ)
 }
+
+/** 地图弹窗打开/关闭时禁用/恢复轨道控制 */
+export function stageSetControlsEnabled(enabled: boolean): void {
+  stage?.setControlsEnabled(enabled)
+}

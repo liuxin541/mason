@@ -51,6 +51,8 @@ export interface RenderStage {
   getCamInfo(): StageCamInfo
   /** 点击平面图定位主视图（旧页 focusMainView） */
   focusVoxel(vx: number, vy: number, floorZ: number): void
+  /** 地图弹窗打开时禁用轨道控制（旧页 controls.enabled = false / true） */
+  setControlsEnabled(enabled: boolean): void
   applySmokeVolume(data: SmokeVolumeData): void
   setModelMode(mode: ModelMode): void
   frameScene(d?: RenderState | null): void
@@ -1102,6 +1104,10 @@ class RenderStageImpl implements RenderStage {
       this.controls.update()
       addLog(`🎯 主视图聚焦到体素 (${vx}, ${vy}, z=${floorZ})`, 'info')
     }
+  }
+
+  setControlsEnabled(enabled: boolean): void {
+    this.controls.enabled = enabled
   }
 
   getInfo(): StageInfo {

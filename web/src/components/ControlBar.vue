@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { sendCommand } from '@/stores/sim'
 import { addLog } from '@/stores/ui'
 import { stageFrameScene, stageResetScene } from '@/stores/bridge'
+import { openMapModal as openMapModalDialog } from '@/stores/mapModal'
 
 const personsHidden = ref(false)
 const noFireActive = ref(false)
@@ -33,8 +34,8 @@ function setSpeed(s: number): void {
 }
 
 function openMapModal(): void {
-  // 地图管理弹窗（已保存地图 / 绘制 / 图片生成 / 对比实验）在 V3-3 迁入
-  addLog('🗺️ 地图管理弹窗将在 V3-3 迁入，当前版本暂未开放', 'info')
+  // V3-3b(下)：地图管理弹窗（已保存地图 / 绘制编辑器 / 图片生成 / 对照实验与矩阵）
+  openMapModalDialog()
 }
 
 // V3-2：3D 视角按当前 BIM 包围盒 / 网格重新取全景（旧页 btn-fit3d）

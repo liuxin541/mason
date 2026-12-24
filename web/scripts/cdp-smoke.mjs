@@ -325,6 +325,52 @@ const planX = await ev(`(async () => {
 })()`);
 console.log('planX        :', planX);
 
+// V3-3b(下)：地图管理弹窗（#mapBtn 打开 → DOM 契约 → 编辑器开关 → 关闭）
+const mapM = await ev(`(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const modal = document.getElementById('mapModal');
+  const before = modal ? modal.style.display : null;
+  document.getElementById('mapBtn').click();
+  await sleep(900);
+  const q = id => document.getElementById(id);
+  const canv = q('editorCanvas');
+  let painted = -1;
+  if (canv && canv.width && canv.height) {
+    try {
+      const d = canv.getContext('2d').getImageData(0, 0, canv.width, canv.height).data;
+      let n = 0, tot = 0;
+      for (let i = 0; i < d.length; i += 4 * 97) { tot++; if (d[i] > 20 || d[i+1] > 20 || d[i+2] > 20) n++; }
+      painted = tot ? Math.round(100 * n / tot) : 0;
+    } catch (e) { painted = -2; }
+  }
+  // 边界按钮开关（文本切换）
+  const bb = q('drawBoundaryBtn');
+  const bTxt0 = bb ? (bb.textContent || '').trim() : null;
+  if (bb) bb.click();
+  await sleep(120);
+  const bTxt1 = bb ? (bb.textContent || '').trim() : null;
+  if (bb) bb.click();
+  await sleep(80);
+  const fb = q('drawFireBtn');
+  const f0 = fb ? (fb.textContent || '').trim() : null;
+  if (fb) fb.click();
+  await sleep(80);
+  const f1 = fb ? (fb.textContent || '').trim() : null;
+  if (fb) fb.click();
+  const md = (typeof window.__mapModalDebug === 'function') ? window.__mapModalDebug() : null;
+  const afterOpen = modal ? modal.style.display : null;
+  const reqIds = ['mapList','agentModuleSel','exitFlowChk','coordDiscover','coordShare','coordTrust','cmpScenarioSel','cmpRunBtn','cmpSeeds','cmpMatrixBtn','cmpMatrixCancelBtn','cmpMatrixResumeBtn','cmpStatus','cmpMatrixStatus','editorCanvas','drawEmptyBtn','drawWallBtn','drawCombustBtn','drawDoorBtn','drawExitBtn','drawBoundaryBtn','drawFireBtn','clearMapBtn','newMapName','saveNewMapBtn','imageInput','thresholdSlider','generateMapBtn'];
+  const missing = reqIds.filter(id => !q(id));
+  const headerText = ((modal && modal.querySelector('.modal-header h2')) || {}).textContent || '';
+  const closeBtn = modal ? modal.querySelector('.close') : null;
+  if (closeBtn) closeBtn.click();
+  await sleep(150);
+  const afterClose = modal ? modal.style.display : null;
+  const mdClosed = (typeof window.__mapModalDebug === 'function') ? window.__mapModalDebug() : null;
+  return JSON.stringify({ before, afterOpen, afterClose, missing, headerText: headerText.trim(), bTxt0, bTxt1, f0, f1, painted, canv: canv ? { w: canv.width, h: canv.height } : null, md, mdClosedOpen: mdClosed ? mdClosed.open : null });
+})()`);
+console.log('mapModal     :', mapM);
+
 const checks = [];
 const push = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
 const sh = JSON.parse(shell);
@@ -468,6 +514,20 @@ if (engine === 'new') {
   // 多层场景：▲ 应切到 F2；单层场景：保持 F1（不越界）
   if (pl.pd && pl.pd.floors.length > 1) push('plan-zoom-floor-step', px.fl0 === 'F1' && px.fl1 === 'F2', px.fl0 + '→' + px.fl1);
   else push('plan-zoom-floor-single-stays', px.fl0 === 'F1' && px.fl1 === 'F1', px.fl0 + '→' + px.fl1);
+}
+
+// V3-3b(下)：地图管理弹窗
+const mp = JSON.parse(mapM);
+push('map-modal-opens', mp.before === 'none' && mp.afterOpen === 'block' && mp.headerText === '🗺️ 地图管理', mp.before + '→' + mp.afterOpen + ' / ' + mp.headerText);
+push('map-modal-dom-complete', mp.missing.length === 0, 'missing=' + mp.missing.join(','));
+push('map-modal-editor-canvas', mp.canv && mp.canv.w === 600 && mp.canv.h === 400 && mp.painted >= 0, JSON.stringify(mp.canv) + ' painted=' + mp.painted);
+push('map-modal-boundary-toggle', mp.bTxt0 === '🟨 边界' && mp.bTxt1 === '🟨 取消边界', mp.bTxt0 + '→' + mp.bTxt1);
+push('map-modal-fire-toggle', mp.f0 === '🔥 火源' && mp.f1 === '🔥 取消火源', mp.f0 + '→' + mp.f1);
+push('map-modal-debug-exposed', !!mp.md && mp.md.open === true && Array.isArray(mp.md.maps) && Array.isArray(mp.md.modules), mp.md ? JSON.stringify({ maps: mp.md.maps.length, modules: mp.md.modules.length }) : 'null');
+push('map-modal-closes', mp.afterClose === 'none' && mp.mdClosedOpen === false, mp.afterClose + ' / open=' + mp.mdClosedOpen);
+if (engine === 'new') {
+  push('map-modal-new-modules', mp.md && mp.md.modules.indexOf('default') >= 0 && mp.md.modules.indexOf('mock') < 0 && mp.md.curModuleQuery.indexOf('module=') >= 0, mp.md ? JSON.stringify({ m: mp.md.modules, q: mp.md.curModuleQuery }) : 'null');
+  push('map-modal-new-scenarios', mp.md && mp.md.cmpScenarios.length >= 1 && !!mp.md.cmpSel && mp.md.editorReady === true, mp.md ? JSON.stringify({ n: mp.md.cmpScenarios.length, sel: mp.md.cmpSel, er: mp.md.editorReady }) : 'null');
 }
 
 // 截图前回到平面图页（让截图展示 V3-3b 交付面）

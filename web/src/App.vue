@@ -15,6 +15,7 @@ import TopBar from '@/components/TopBar.vue'
 import ControlBar from '@/components/ControlBar.vue'
 import RightPanel from '@/components/RightPanel.vue'
 import EngineModal from '@/components/EngineModal.vue'
+import MapModal from '@/components/MapModal.vue'
 import { mountStage, type RenderStage } from '@/render3d/stage'
 import type { SmokeVolumeData } from '@/render3d/types'
 import { getJson } from '@/api/http'
@@ -123,5 +124,6 @@ onBeforeUnmount(() => {
     </div>
     <ControlBar />
     <EngineModal />
+    <MapModal />
   </div>
 </template>
