@@ -1,5 +1,7 @@
 package com.masonfire.core;
 
+import com.masonfire.spi.AgentOutput;
+
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ConfigLoader;
 import com.masonfire.config.ScenarioConfig;
@@ -93,7 +95,7 @@ class BimEvacuationTest {
 
     private static int countState(SimContext ctx, String state) {
         int n = 0;
-        for (com.masonfire.agent.AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {
+        for (AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {
             if (state.equals(f.state)) {
                 n++;
             }

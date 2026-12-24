@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.masonfire.agent.AgentModuleRegistry;
 import com.masonfire.agent.AgentOptionSpec;
-import com.masonfire.agent.AgentOutput;
+import com.masonfire.spi.AgentOutput;
 import com.masonfire.bim.BuildingGeometry;
 import com.masonfire.bim.Solid3D;
 import com.masonfire.bim.Storey;

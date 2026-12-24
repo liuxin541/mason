@@ -1,7 +1,7 @@
 package com.masonfire.core;
 
 import com.masonfire.TestFixtures;
-import com.masonfire.agent.AgentOutput;
+import com.masonfire.spi.AgentOutput;
 import com.masonfire.config.ConfigLoader;
 import com.masonfire.config.ScenarioConfig;
 import org.junit.jupiter.api.DisplayName;

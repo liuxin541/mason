@@ -1,4 +1,4 @@
-package com.masonfire.agent;
+package com.masonfire.spi;
 
 import com.masonfire.config.ScenarioConfig;
 
@@ -6,7 +6,8 @@ import com.masonfire.config.ScenarioConfig;
  * 传入 {@link AgentModule#init} 的配置子集（docs/spec/agent-module.md）。
  *
  * <p>仅持有模块所需的 behavior / pathing / agents / 几何，避免模块直接依赖整份
- * ScenarioConfig，降低耦合，便于契约测试独立构造。
+ * ScenarioConfig，降低耦合，便于契约测试独立构造。V1.2：与 {@link AgentModule} 一并搬到中立契约包，
+ * 内核（{@code SimEngine.init()}）可构造它而不 import {@code com.masonfire.agent}。
  */
 public class AgentModuleConfig {
 

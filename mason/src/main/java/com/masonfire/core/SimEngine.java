@@ -4,10 +4,9 @@ import com.masonfire.spi.FireBlockChange;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.masonfire.agent.AgentMetrics;
-import com.masonfire.agent.AgentModule;
-import com.masonfire.agent.AgentModuleConfig;
-import com.masonfire.agent.AgentOutput;
+import com.masonfire.spi.AgentModule;
+import com.masonfire.spi.AgentModuleConfig;
+import com.masonfire.spi.AgentOutput;
 import com.masonfire.field.ExitFlowModel;
 import com.masonfire.field.FlowFieldRecomputeTrigger;
 import com.masonfire.field.FlowFieldSet;
@@ -199,8 +198,7 @@ public final class SimEngine {
         // FR-09 / §9 指标字典：疏散/出口流量/拥堵/暴露/重选/失能/stuck/waiting
         double flowWindow = (ctx.config.outputs != null && ctx.config.outputs.exitFlowWindowSeconds > 0)
                 ? ctx.config.outputs.exitFlowWindowSeconds : 10.0;
-        AgentMetrics rawMetrics = ctx.agentModule.metrics();
-        MetricsCollector.write(ctx, rawMetrics == null ? null : rawMetrics.toSnapshot(),
+        MetricsCollector.write(ctx, ctx.agentModule.metricSnapshot(),
                 ctx.time, ctx.dt, flowWindow);
 
         // V0.2：采集模块输出并校验（非整数/越界 cell → MOD-003）
@@ -527,7 +525,7 @@ public final class SimEngine {
             return ctx.config.agents == null ? 0 : ctx.config.agents.count;
         }
         int active = 0;
-        for (com.masonfire.agent.AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {
+        for (AgentOutput.AgentFrame f : ctx.agentModule.collectOutput().frames) {
             if (!"evacuated".equals(f.state) && !"incapacitated".equals(f.state)) {
                 active++;
             }

@@ -1,5 +1,8 @@
 package com.masonfire.agent;
 
+import com.masonfire.spi.AgentOutput;
+import com.masonfire.spi.AgentModuleConfig;
+
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.SimException;
 import com.masonfire.core.SimContext;

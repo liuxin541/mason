@@ -40,11 +40,12 @@ import static org.junit.jupiter.api.Assertions.fail;
  *   <li>{@code config} 暂不定性，故不在两侧任何集合里（它同时被内核与领域引用）。
  * </ul>
  *
- * <p>当前存在 2 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
+ * <p>V1.2 收口：内核包对领域包与 {@code app} 的引用已全部清零，{@link #KNOWN} 为空表。
+ * 规则是**棘轮**：
  * <ul>
- *   <li>新增任何一处 → 失败（不许技术债继续加）；</li>
- *   <li>修好一处却没从 {@link #KNOWN} 删掉 → 也失败（不许陈旧例外累积）；
- *   <li>因此消除顺序必须「改代码 + 删清单条目」同时发生。
+ *   <li>新增任何一处 → 失败（不许技术债回流）；</li>
+ *   <li>不许再加例外条目——清单为空即目标达成，任何新违规都必须直接改代码消除；</li>
+ *   <li>因此若将来确实需要临时例外，必须同时在本注释里写明处置动因与消除期限。</li>
  * </ul>
  */
 public class LayerBoundaryTest {
@@ -74,8 +75,10 @@ public class LayerBoundaryTest {
         // （已消除：core/SimContext.java|facility —— agentView 改持 spi.AgentContext，
         //   出口计数下沉为 Grid2D.countActiveExits()；已消除：core/SimEngine.java|facility ——
         //   设施调度改经 spi.FacilitySystem / FacilitySystemFactory）
-        KNOWN.put("core/SimContext.java|agent", "B 类：构造期注入的 SPI 化（AgentModule → 中立行为契约）");
-        KNOWN.put("core/SimEngine.java|agent", "B 类：调度改为遍历中立行为契约列表");
+        // （已消除：core/SimContext.java|agent、core/SimEngine.java|agent —— 构造期注入与调度
+        //   改经 spi.AgentModule / spi.AgentModuleConfig / spi.AgentOutput，指标改吃
+        //   spi.AgentModule.metricSnapshot() 返回的 analysis.MetricSnapshot）
+        // 当前基线：0 条。
     }
 
     @Test

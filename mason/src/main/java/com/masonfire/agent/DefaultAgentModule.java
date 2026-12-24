@@ -1,5 +1,8 @@
 package com.masonfire.agent;
 
+import com.masonfire.spi.AgentOutput;
+import com.masonfire.spi.AgentModuleConfig;
+
 import com.masonfire.field.FlowFieldSet;
 import com.masonfire.field.FlowFieldRecomputeTrigger;
 import com.masonfire.field.ExitFlowModel;

@@ -2,7 +2,7 @@ package com.masonfire.core;
 
 import com.masonfire.spi.FireBlockChange;
 
-import com.masonfire.agent.AgentModule;
+import com.masonfire.spi.AgentModule;
 import com.masonfire.spi.AgentContext;
 import com.masonfire.spi.FacilitySystemFactory;
 import com.masonfire.spi.SceneGeometry;

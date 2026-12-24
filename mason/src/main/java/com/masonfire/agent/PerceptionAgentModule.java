@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.spi.AgentModuleConfig;
+
 import com.masonfire.field.FlowFieldSet;
 
 import com.masonfire.config.ConfigException;

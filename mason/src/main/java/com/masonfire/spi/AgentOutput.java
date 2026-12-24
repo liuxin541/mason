@@ -1,4 +1,4 @@
-package com.masonfire.agent;
+package com.masonfire.spi;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -8,6 +8,9 @@ import java.util.List;
  *
  * <p>{@code cell} 必须为整数坐标 {@code [ix,iy]}；非整数或越界由引擎在
  * {@code collectOutput} 时校验（MOD-003）。
+ *
+ * <p>V1.2：与 {@link AgentModule} 一并搬到中立契约包，内核（{@code SimEngine} 的逐帧校验、
+ * trajectory 采样、终帧补录）与 Web 服务端都只引用本类型。
  */
 public class AgentOutput {
 
