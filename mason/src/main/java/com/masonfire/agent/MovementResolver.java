@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.ExitFlowModel;
+
 import com.masonfire.grid.Grid2D;
 
 /**

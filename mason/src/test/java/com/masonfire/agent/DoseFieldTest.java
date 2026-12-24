@@ -1,5 +1,9 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowField;
+import com.masonfire.field.DoseField;
+import com.masonfire.field.SmokePenalty;
+
 import com.masonfire.grid.Grid2D;
 
 import org.junit.jupiter.api.Test;

@@ -1,5 +1,8 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowField;
+import com.masonfire.field.FlowFieldSet;
+
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
 import com.masonfire.grid.Grid2D;

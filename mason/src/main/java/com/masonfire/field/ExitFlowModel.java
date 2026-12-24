@@ -1,4 +1,4 @@
-package com.masonfire.agent;
+package com.masonfire.field;
 
 /**
  * 出口通行能力模型（V1.1 起为默认疏散语义）。

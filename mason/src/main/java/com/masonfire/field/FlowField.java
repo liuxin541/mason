@@ -1,4 +1,4 @@
-package com.masonfire.agent;
+package com.masonfire.field;
 
 import com.masonfire.grid.Grid2D;
 
@@ -284,8 +284,8 @@ public final class FlowField {
         return settleOrder;
     }
 
-    /** 方向数组（包级热路径，供 DoseField 直接读取，避免逐 cell 方法调用）。 */
-    short[] dirArray() {
+    /** 方向数组（迁移到 {@code com.masonfire.field} 后为跨包热路径，供 DoseField / CrowdField 直接读取）。 */
+    public short[] dirArray() {
         return dir;
     }
 

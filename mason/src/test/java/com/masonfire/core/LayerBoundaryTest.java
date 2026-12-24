@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *
  * <p>分层口径与 `docs/internal/platform-evolution-plan.md` §5 P0 一致：
  * <ul>
- *   <li>内核：{@code core / grid / output / analysis / reproduce / experiment / util}；
+ *   <li>内核：{@code core / grid / output / analysis / reproduce / experiment / util / field}；
  *   <li>领域：{@code fire / agent / facility / bim / env}；
  *   <li>应用层：{@code server / cli}；
  *   <li>{@code config} 暂不定性，故不在两侧任何集合里（它同时被内核与领域引用）。
@@ -51,7 +51,7 @@ public class LayerBoundaryTest {
 
     /** 内核包：可以依赖彼此，不得依赖领域与应用层。 */
     private static final Set<String> KERNEL = setOf(
-            "core", "grid", "output", "analysis", "reproduce", "experiment", "util");
+            "core", "grid", "output", "analysis", "reproduce", "experiment", "util", "field");
 
     /** 禁区：领域包 + 应用层（内核一律不得 import）。 */
     private static final Set<String> FOREIGN = setOf(

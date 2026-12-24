@@ -1,5 +1,8 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowField;
+import com.masonfire.field.FlowFieldSet;
+
 /**
  * PRD-PROD v2.6 §6.2 规则 8 出口选择加权评分（Phase 3c）。
  *

@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.SmokePenalty;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

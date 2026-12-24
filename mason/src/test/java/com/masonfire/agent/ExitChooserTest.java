@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowFieldSet;
+
 import com.masonfire.grid.Grid2D;
 import org.junit.jupiter.api.Test;
 

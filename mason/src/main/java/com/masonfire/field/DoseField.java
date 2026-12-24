@@ -1,4 +1,4 @@
-package com.masonfire.agent;
+package com.masonfire.field;
 
 import com.masonfire.grid.Grid2D;
 

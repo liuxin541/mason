@@ -1,5 +1,9 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowFieldSet;
+import com.masonfire.field.FlowFieldRecomputeTrigger;
+import com.masonfire.field.ExitFlowModel;
+
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.config.SimException;

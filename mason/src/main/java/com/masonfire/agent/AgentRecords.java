@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.ExitFlowModel;
+
 import java.util.Arrays;
 
 /**

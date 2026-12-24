@@ -1,5 +1,8 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowField;
+import com.masonfire.field.FlowFieldSet;
+
 import com.masonfire.grid.Grid2D;
 
 import java.util.Arrays;

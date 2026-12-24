@@ -1,5 +1,7 @@
 package com.masonfire.agent;
 
+import com.masonfire.field.FlowFieldSet;
+
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.core.SimContext;
