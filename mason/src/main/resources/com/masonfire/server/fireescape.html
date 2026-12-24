@@ -706,6 +706,7 @@
                 <button class="rp-tab" data-rp="dock">🎯 干预台</button>
                 <button class="rp-tab" data-rp="info">📊 统计</button>
                 <button class="rp-tab" data-rp="plan">🗺️ 平面图</button>
+                <button class="rp-tab" data-rp="ai">🤖 AI 分析</button>
             </div>
             <div class="rp-page" id="rpPageInfo" style="display:none">
             <!-- ★ 实时统计（紧凑版） -->
@@ -721,6 +722,28 @@
                 <div id="dockBody" style="display: flex; flex-direction: column; gap: 6px;">
                     <div id="dockEmpty" style="font-size: 12px; color: #888;">正在装载干预控件…</div>
                 </div>
+            </div>
+            </div>
+            <div class="rp-page" id="rpPageAi" style="display:none; gap:0;">
+            <!-- ★ V1.3 LLM 实时分析师侧栏（M3）：只读旁路。轮询 /llm/advice/latest 展示；
+                 建议必须人工点「采纳」才经 /llm/advice/apply 落到既有干预通道（与服务端第二遍校验配合）。
+                 未配置 MASON_LLM_API_KEY 时服务端返回 enabled=false，这里只显示配置提示、不发起任何调用。 -->
+            <div class="info-box" style="flex: 1 1 auto; min-height: 0; overflow-y: auto;">
+                <h3>🤖 AI 态势分析 <span id="llmBadge" style="margin-left:6px; font-size:11px; font-weight:normal; color:#9cf;">--</span></h3>
+                <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px;">
+                    <button id="llmAnalyzeBtn" style="font-size:12px; padding:3px 10px; cursor:pointer;">🔍 立即分析</button>
+                    <span id="llmHead" style="font-size:11px; color:#9cf;">尚未获取</span>
+                </div>
+                <div id="llmHint" style="font-size:12px; color:#888; line-height:1.5;">未配置 LLM：设置环境变量 MASON_LLM_API_KEY 后重启服务即可启用。</div>
+                <div id="llmAdvice" style="display:none; font-size:12px; line-height:1.5;">
+                    <div id="llmSituation" style="color:#ddd; margin:4px 0;"></div>
+                    <div id="llmRisks" style="color:#fa6;"></div>
+                    <div id="llmSuggestions"></div>
+                </div>
+                <details id="llmDigestBox" style="margin-top:6px; font-size:12px; color:#8ab;">
+                    <summary style="cursor:pointer;">📄 模型看到的局面摘要</summary>
+                    <pre id="llmDigestPre" style="white-space:pre-wrap; word-break:break-all; font-size:11px; color:#8ab; max-height:180px; overflow:auto; margin:4px 0 0 0;"></pre>
+                </details>
             </div>
             </div>
             <div class="rp-page" id="rpPagePlan" style="display:none; gap: 0;">
@@ -6676,7 +6699,7 @@
     // 之前三块挤在一列里，干预台被压到 400px 高、内部再滚动，曲线和预设都看不见。
     const RP_LS = 'mason.rightpane.v1';
     function rpShow(which, remember) {
-        const ids = { dock: 'rpPageDock', info: 'rpPageInfo', plan: 'rpPagePlan' };
+        const ids = { dock: 'rpPageDock', info: 'rpPageInfo', plan: 'rpPagePlan', ai: 'rpPageAi' };
         if (!ids[which]) which = 'dock';
         Object.keys(ids).forEach(function (k) {
             const el = document.getElementById(ids[k]);
@@ -6694,6 +6717,7 @@
             if (typeof ensurePlanViewReady === 'function' && currentData) ensurePlanViewReady(currentData);
             if (typeof drawMinimap === 'function') drawMinimap();
         }
+        if (which === 'ai' && typeof llmPollOnce === 'function') llmPollOnce();
     }
 
     // 把干预控件从「🗺️ 地图」弹窗搬到右栏：弹窗默认 display:none，
@@ -7016,7 +7040,7 @@
         let init = 'dock';
         try {
             const saved = localStorage.getItem(RP_LS);
-            if (saved === 'dock' || saved === 'info' || saved === 'plan') init = saved;
+            if (saved === 'dock' || saved === 'info' || saved === 'plan' || saved === 'ai') init = saved;
         } catch (e) { }
         rpShow(init, false);
     })();
@@ -7060,6 +7084,215 @@
     };
 
     // ================================================================
+    // 8.5 V1.3 LLM 实时分析师侧栏（M3）
+    //   GET  /llm/advice/latest → 只读展示（状态 / 严重度 / 态势 / 风险 / 建议 / 摘要卡）
+    //   POST /llm/analyze       → 立即分析
+    //   POST /llm/advice/apply  → 采纳一条建议（服务端再校验一遍后走既有干预通道）
+    //   未配置 key 时 enabled=false：只显示配置提示，不发起任何模型调用。
+    // ================================================================
+    const LLM_ACTION_LABEL = {
+        guidance: '指挥广播', hold: '就地避险', blockExit: '封堵出口',
+        clearGuidance: '撤销广播', clearHold: '解除避险'
+    };
+    const LLM_STATUS_TEXT = {
+        disabled: '未启用', idle: '待命', running: '分析中…', ok: '已完成',
+        error: '分析失败', budget_exhausted: '预算耗尽', no_run: '未加载'
+    };
+    const LLM_SEV_COLOR = { info: '#3cdc78', warning: '#fa6', critical: '#f66' };
+    let llmLastAdvice = null;
+    let llmLastStatus = '';
+    let llmLastStep = -1;
+
+    function llmEsc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+
+    function llmFormatParams(p) {
+        if (!p || typeof p !== 'object') return '';
+        return Object.keys(p).map(function (k) {
+            const v = p[k];
+            return k + '=' + (v == null ? '' : v);
+        }).join(' ');
+    }
+
+    function llmRender(d) {
+        const badge = document.getElementById('llmBadge');
+        const head = document.getElementById('llmHead');
+        const hint = document.getElementById('llmHint');
+        const box = document.getElementById('llmAdvice');
+        if (!badge || !head || !hint || !box) return;
+        const status = d.status || 'no_run';
+        const enabled = !!d.enabled;
+        // 新的一次分析完成（步号变了且 status=ok）时顺手提示，便于知道结果已刷新
+        if (enabled && status === 'ok' && d.advice && (llmLastStep !== d.step || llmLastStatus !== 'ok')) {
+            addLog('AI 态势分析已更新（第 ' + d.step + ' 步，严重度 ' + (d.advice.severity || 'info') + '）', 'info');
+        }
+        llmLastStatus = status;
+        if (status === 'ok') llmLastStep = d.step;
+        badge.textContent = LLM_STATUS_TEXT[status] || status;
+        badge.style.color = status === 'ok' ? '#3cdc78'
+            : (status === 'error' || status === 'budget_exhausted' ? '#f66' : '#9cf');
+        const btn = document.getElementById('llmAnalyzeBtn');
+        if (btn) {
+            btn.disabled = !enabled || status === 'running';
+            btn.style.opacity = btn.disabled ? 0.45 : 1;
+            btn.style.cursor = btn.disabled ? 'default' : 'pointer';
+        }
+        const bits = [];
+        if (d.step != null && d.step >= 0) bits.push('第 ' + d.step + ' 步');
+        if (d.latencyMs > 0) bits.push((d.latencyMs / 1000).toFixed(1) + 's');
+        if (d.callsUsed > 0) bits.push('已调用 ' + d.callsUsed + ' 次');
+        if (d.model) bits.push(d.model);
+        if (d.updatedAtMs > 0) bits.push(new Date(d.updatedAtMs).toLocaleTimeString());
+        head.textContent = bits.join(' · ') || '尚未获取';
+
+        if (!enabled) {
+            hint.style.display = '';
+            hint.style.color = '#888';
+            hint.textContent = status === 'no_run'
+                ? '仿真尚未加载，加载场景后可用。'
+                : '未配置 LLM：设置环境变量 MASON_LLM_API_KEY 后重启服务即可启用（当前不发起任何模型调用）。';
+            box.style.display = 'none';
+        } else if (d.error) {
+            hint.style.display = '';
+            hint.style.color = '#f88';
+            hint.textContent = '上次分析失败：' + d.error + '（可点「立即分析」重试）';
+        } else {
+            hint.style.display = 'none';
+        }
+
+        // 摘要卡：让用户看到「模型看到的事实」，便于判断建议是否离谱
+        const pre = document.getElementById('llmDigestPre');
+        const g = d.digest;
+        if (pre && g) {
+            const pop = g.population || {};
+            const lines = [];
+            lines.push('步 ' + g.step + ' · 模块 ' + (g.module || '-') + ' · 终止=' + !!g.terminated);
+            lines.push('人口：总 ' + (pop.total || 0) + ' / 在场 ' + (pop.active || 0) + ' / 已撤离 ' + (pop.evacuated || 0)
+                + ' / 失能 ' + (pop.incapacitated || 0) + ' / 停滞 ' + (pop.stuck || 0) + ' / 改道 ' + (pop.totalReroutes || 0));
+            if (g.smokeExposure) {
+                lines.push('烟气暴露：均值 ' + g.smokeExposure.mean + ' · P90 ' + g.smokeExposure.p90 + ' · 最大 ' + g.smokeExposure.max);
+            }
+            (g.exits || []).forEach(function (e) {
+                lines.push('出口 ' + e.id + '：在场指派 ' + e.assignedActive + ' · 已撤 ' + e.evacuated
+                    + ' · 近窗流量 ' + e.recentFlowPerSec + '/s');
+            });
+            if (g.congestion) {
+                lines.push('拥堵：单格最大 ' + g.congestion.maxCellOccupancy + ' 人 · 拥挤格 ' + g.congestion.crowdedCells);
+            }
+            if (g.events && g.events.length) {
+                lines.push('事件：' + g.events.map(function (ev) { return ev.type + '(' + ev.detail + ')'; }).join('，'));
+            }
+            pre.textContent = lines.join('\n') + '\n\n' + JSON.stringify(g, null, 1);
+        }
+
+        // 建议（仅当 enabled 且已有结果时展示）
+        const a = d.advice;
+        if (!enabled) { llmLastAdvice = null; return; }
+        if (!a) {
+            if (status === 'ok') {
+                box.style.display = '';
+                document.getElementById('llmSituation').textContent = '（模型未返回可解析的建议）';
+                document.getElementById('llmRisks').innerHTML = '';
+                document.getElementById('llmSuggestions').innerHTML = '';
+            } else {
+                box.style.display = 'none';
+            }
+            return;
+        }
+        box.style.display = '';
+        llmLastAdvice = a;
+        const sev = a.severity || 'info';
+        document.getElementById('llmSituation').innerHTML =
+            '<span style="color:' + (LLM_SEV_COLOR[sev] || '#9cf') + ';">[' + llmEsc(sev) + ']</span> ' + llmEsc(a.situation || '');
+        const risks = a.risks || [];
+        document.getElementById('llmRisks').innerHTML = risks.length
+            ? '<div style="margin:3px 0; color:#fa6;">风险：</div><ul style="margin:0 0 4px 16px; padding:0;">'
+                + risks.map(function (r) { return '<li>' + llmEsc(r) + '</li>'; }).join('') + '</ul>'
+            : '';
+        const list = a.suggestions || [];
+        const sug = document.getElementById('llmSuggestions');
+        if (!list.length) {
+            sug.innerHTML = '<div style="color:#8a8; margin:4px 0;">当前无需干预建议。</div>';
+            return;
+        }
+        sug.innerHTML = '<div style="margin:3px 0; color:#9cf;">建议（' + list.length + ' 条 · 点「采纳」才会生效）：</div>'
+            + list.map(function (s, i) {
+                const p = llmFormatParams(s.params);
+                const conf = (typeof s.confidence === 'number') ? Math.round(s.confidence * 100) + '%' : '';
+                return '<div style="border:1px solid #3a4a5a; border-radius:6px; padding:6px; margin:4px 0; background:rgba(30,45,60,0.6);">'
+                    + '<div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">'
+                    + '<b style="color:#cfe;">' + llmEsc(LLM_ACTION_LABEL[s.action] || s.action) + '</b>'
+                    + '<span style="font-size:11px; color:#8ab; flex:1;">' + llmEsc(p) + (conf ? ' · 置信 ' + conf : '') + '</span>'
+                    + '<button class="llm-apply-btn" data-i="' + i + '" style="font-size:12px; padding:2px 8px; cursor:pointer;">采纳</button>'
+                    + '</div>'
+                    + (s.why ? '<div style="color:#bcd; margin-top:3px;">' + llmEsc(s.why) + '</div>' : '')
+                    + (s.expectedEffect ? '<div style="color:#89a; margin-top:2px;">预期：' + llmEsc(s.expectedEffect) + '</div>' : '')
+                    + '</div>';
+            }).join('');
+        const btns = sug.querySelectorAll('.llm-apply-btn');
+        for (let i = 0; i < btns.length; i++) {
+            btns[i].onclick = function () { llmApplySuggestion(parseInt(this.getAttribute('data-i'), 10)); };
+        }
+    }
+
+    function llmApplySuggestion(i) {
+        const a = llmLastAdvice;
+        if (!a || !a.suggestions || !a.suggestions[i]) return;
+        const s = a.suggestions[i];
+        fetch('/llm/advice/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: s.action, params: s.params || {} })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) { addLog('AI 建议采纳失败：' + (d.error || ''), 'error'); return; }
+            addLog('已采纳 AI 建议：' + (LLM_ACTION_LABEL[s.action] || s.action) + ' ' + llmFormatParams(s.params)
+                + '（第 ' + d.step + ' 步）', 'info');
+            // 指挥广播只有 coordinated 模块消费；default 模块下广播不改变个体路径，必须明确提示，避免误以为已生效
+            if (s.action === 'guidance') {
+                fetch('/state').then(function (r) { return r.json(); }).then(function (st) {
+                    const g = st && st.guidance;
+                    if (g && g.exitId && g.consumedByModule === false) {
+                        addLog('注意：当前智能体模块不消费指挥广播（仅 coordinated 模块生效），本次广播不会改变个体路径', 'warn');
+                    }
+                }).catch(function () { });
+            }
+            fetchState();
+        }).catch(function (e) { addLog('AI 建议采纳请求失败：' + e, 'error'); });
+    }
+
+    function llmAnalyzeNow() {
+        fetch('/llm/analyze', { method: 'POST' }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) {
+                addLog('AI 分析不可用：' + (d.error || d.status || '未知原因'), 'warn');
+                llmPollOnce();
+                return;
+            }
+            addLog('已提交 AI 态势分析，等待模型返回…', 'info');
+            llmPollOnce();
+        }).catch(function (e) { addLog('AI 分析请求失败：' + e, 'error'); });
+    }
+
+    function llmPollOnce() {
+        fetch('/llm/advice/latest').then(function (r) { return r.json(); }).then(function (d) {
+            llmRender(d);
+        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+    }
+
+    // 递归 setTimeout 轮询（2s 一次，仅本地只读查询；上一个返回后才发下一个，不堆积）
+    function pollLlmAdvice() {
+        llmPollOnce();
+        setTimeout(pollLlmAdvice, 2000);
+    }
+
+    (function initLlmPanel() {
+        const btn = document.getElementById('llmAnalyzeBtn');
+        if (btn) btn.onclick = llmAnalyzeNow;
+    })();
+
+    // ================================================================
     // 9. 启动运行！
     // ================================================================
     setTimeout(resizeCanvas, 100);
@@ -7101,6 +7334,8 @@
         });
     }
     pollSmokeVolume();
+    // ★ V1.3：AI 态势分析侧栏轮询（未配置 key 时服务端只回 disabled，开销仅一次本地请求）
+    pollLlmAdvice();
 
     // ★ 默认加载简单矩形房间(用户核心需求: 观察烟和火焰模型)
     if (buildingGroup) { scene.remove(buildingGroup); buildingGroup = null; }

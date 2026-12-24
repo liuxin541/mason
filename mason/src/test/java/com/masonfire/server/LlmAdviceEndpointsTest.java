@@ -115,6 +115,21 @@ class LlmAdviceEndpointsTest {
     // ===== 用例 =====
 
     @Test
+    @DisplayName("M3 前端护栏：首页包含 AI 分析侧栏与三端点调用（页签/按钮/采纳/轮询）")
+    void pageContainsAiPanel() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/")).timeout(Duration.ofSeconds(10)).GET().build();
+        HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode());
+        String html = new String(r.body(), StandardCharsets.UTF_8);
+        for (String marker : new String[]{
+                "data-rp=\"ai\"", "id=\"rpPageAi\"", "id=\"llmAnalyzeBtn\"", "id=\"llmSuggestions\"",
+                "id=\"llmDigestPre\"", "ai: 'rpPageAi'", "/llm/advice/latest", "/llm/analyze",
+                "/llm/advice/apply", "function llmApplySuggestion", "function pollLlmAdvice"}) {
+            assertTrue(html.contains(marker), "首页应包含 AI 分析侧栏标记: " + marker);
+        }
+    }
+
+    @Test
     @DisplayName("未配置 key：/llm/advice/latest 返回 enabled=false,status=disabled")
     void latestDisabledWhenNoKey() throws Exception {
         assumeTrue(!keyConfigured(), "本机配置了真实 MASON_LLM_API_KEY，跳过 disabled 断言");
