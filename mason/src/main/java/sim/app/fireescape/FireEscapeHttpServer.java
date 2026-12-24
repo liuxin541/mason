@@ -52,6 +52,9 @@ public class FireEscapeHttpServer {
     private static int[][] customInside = null;
     private static List<int[]> customFireSources = null;
     private static boolean noFireMode = false;  // ★ 无火模式：只观察人员行为，不点火
+    /** V1.3 通用化：老引擎侧的只读实时分析师（与通用页面 fireescape.html 的 AI 页签对齐；无 key 自动 disabled）。 */
+    private static com.masonfire.llm.advice.AnalystService analyst;
+    private static LegacyDigestSource digestSource;
 
     // ---- 一键启动配置参数 ----
     private static int serverPort = 8080;
@@ -62,6 +65,7 @@ public class FireEscapeHttpServer {
     public void start() throws IOException {
         loadHtmlContent();
         initModel();
+        initLlm();
         server = HttpServer.create(new InetSocketAddress(serverPort), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/ifc_output", cors(new StaticFileHandler("ifc_output")));
@@ -79,9 +83,57 @@ public class FireEscapeHttpServer {
         server.createContext("/uploadMapImage", cors(new UploadMapImageHandler()));
         server.createContext("/setBoundary", cors(new SetBoundaryHandler()));
         server.createContext("/setFireSources", cors(new SetFireSourcesHandler()));
+        // V1.3 通用化：与 SimHttpServer 同名同结构的 /llm/* 端点——本引擎（老引擎 MASON）只支持
+        // 只读实时分析师（真实摘要，来源 moduleId=legacy-mason）；指挥与场景生成显式返回不支持 + 切引擎引导。
+        server.createContext("/llm/advice/latest", cors(new LegacyLlmAdviceHandler()));
+        server.createContext("/llm/analyze", cors(new LegacyLlmAnalyzeHandler()));
+        server.createContext("/llm/advice/apply", cors(new LegacyLlmApplyHandler()));
+        server.createContext("/llm/commander", cors(new LegacyLlmCommanderHandler()));
+        server.createContext("/llm/generate", cors(new LegacyLlmGenerateHandler()));
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Web 界面已启动: http://localhost:" + serverPort);
+    }
+
+    /** V1.3：初始化老引擎侧实时分析师（只读旁路；初始化失败不影响仿真与页面）。 */
+    private static void initLlm() {
+        try {
+            digestSource = new LegacyDigestSource(model);
+            com.masonfire.llm.LlmClient llm = com.masonfire.llm.LlmClients.fromEnv(null);
+            if (analyst != null) {
+                try { analyst.close(); } catch (RuntimeException ignored) { /* 关闭异常不阻断 */ }
+            }
+            analyst = new com.masonfire.llm.advice.AnalystService(digestSource, llm, null);
+            System.out.println("[LLM] 老引擎实时分析师已初始化：" + llm.describe());
+        } catch (Throwable t) {
+            System.out.println("[LLM] 老引擎实时分析师初始化失败（不影响仿真）：" + t);
+        }
+    }
+
+    /** 每次步进后调用（异常隔离）：分析旁路按墙钟节流，不阻塞步进线程。 */
+    private static void tickAnalyst() {
+        com.masonfire.llm.advice.AnalystService a = analyst;
+        if (a == null) return;
+        try { a.tick(); } catch (RuntimeException ignored) { /* 分析旁路失败不影响仿真 */ }
+    }
+
+    /** 测试用：实际监听端口（port=0 时由系统分配）。 */
+    static int boundPort() {
+        return server == null ? -1 : server.getAddress().getPort();
+    }
+
+    /** 测试用：停自动步进、停 HTTP、关分析线程。 */
+    static void stopForTest() {
+        stopAutoStep();
+        if (server != null) {
+            server.stop(0);
+            server = null;
+        }
+        com.masonfire.llm.advice.AnalystService a = analyst;
+        analyst = null;
+        if (a != null) {
+            try { a.close(); } catch (RuntimeException ignored) { /* ignore */ }
+        }
     }
 
     /** 跨域包装：允许前端从另一端口（新引擎 8089）访问本服务，实现引擎热切换。 */
@@ -128,7 +180,7 @@ public class FireEscapeHttpServer {
         autoStepRunning = true;
         stepScheduler.scheduleAtFixedRate(() -> {
             try {
-                if (autoStepRunning) model.schedule.step(model);
+                if (autoStepRunning) { model.schedule.step(model); tickAnalyst(); }
             } catch (Throwable t) { System.out.println("[STEP-EX] " + t + " @ " + java.util.Arrays.toString(t.getStackTrace())); }
         }, 0, stepIntervalMs, TimeUnit.MILLISECONDS);
     }
@@ -453,6 +505,101 @@ public class FireEscapeHttpServer {
             exchange.getResponseHeaders().set("Content-Type", "text/html;charset=UTF-8");
             exchange.sendResponseHeaders(200, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) { os.write(bytes); }
+        }
+    }
+
+    // ================================================================
+    // V1.3 通用化：老引擎侧 /llm/* 端点（与 SimHttpServer 同名同结构）
+    //   /llm/advice/latest + /llm/analyze：只读实时分析师（真实摘要，来源 legacy-mason）
+    //   /llm/advice/apply：老引擎没有 guidance/hold/blockExit 原语 → 显式拒绝并引导切新引擎
+    //   /llm/commander：老引擎没有在线指挥 → 固定 off + hint
+    //   /llm/generate：老引擎只加载 .map/体素、不加载场景配置 JSON → 显式不支持 + hint
+    // ================================================================
+
+    static final String LEGACY_NO_APPLY = "当前引擎为老引擎 MASON：不支持干预采纳（无 guidance/hold/blockExit 原语）；"
+            + "AI 建议仅作参考，指挥与采纳请切换到新引擎 SimEngine（8089）";
+    static final String LEGACY_NO_COMMAND = "当前引擎为老引擎 MASON：不支持在线指挥（无干预原语）；"
+            + "请点顶部「⚙️ 引擎」切换到新引擎 SimEngine（8089）使用规则基线与 LLM 指挥";
+    static final String LEGACY_NO_GENERATE = "当前引擎为老引擎 MASON：不支持场景生成（只加载 .map / 体素，不加载场景配置 JSON）；"
+            + "请点顶部「⚙️ 引擎」切换到新引擎 SimEngine（8089）使用 AI 场景生成";
+
+    /** GET /llm/advice/latest：AnalystService.View JSON + 当前摘要卡（与新引擎同字段）。 */
+    static class LegacyLlmAdviceHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            com.masonfire.llm.advice.AnalystService a = analyst;
+            if (a == null) {
+                resp.put("enabled", false).put("status", "no_run");
+            } else {
+                resp.setAll(a.latestJson());
+            }
+            LegacyDigestSource src = digestSource;
+            com.masonfire.llm.digest.StateDigest d = src == null ? null : src.latest();
+            if (d != null) {
+                resp.set("digest", d.toJson());
+            }
+            resp.put("engine", LegacyDigestSource.MODULE_ID);
+            sendJsonBytes(ex, resp);
+        }
+    }
+
+    /** POST /llm/analyze：立即分析（忽略节流）；结果轮询 /llm/advice/latest。 */
+    static class LegacyLlmAnalyzeHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            com.masonfire.llm.advice.AnalystService a = analyst;
+            if (a == null || !a.available()) {
+                resp.put("ok", false).put("enabled", false).put("status", "disabled")
+                        .put("error", "LLM 未配置：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + " 后重启服务");
+                sendJsonBytes(ex, resp);
+                return;
+            }
+            boolean submitted = a.request(true);
+            resp.put("ok", submitted).put("enabled", true).put("status", a.latest().status);
+            sendJsonBytes(ex, resp);
+        }
+    }
+
+    /** POST /llm/advice/apply：老引擎不支持干预采纳。 */
+    static class LegacyLlmApplyHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            resp.put("ok", false).put("error", LEGACY_NO_APPLY).put("engine", LegacyDigestSource.MODULE_ID);
+            sendJsonBytes(ex, resp);
+        }
+    }
+
+    /** GET/POST /llm/commander：老引擎固定 off，切模式返回 ok=false + 原因。 */
+    static class LegacyLlmCommanderHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            if ("POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                resp.put("ok", false).put("error", LEGACY_NO_COMMAND);
+            }
+            resp.put("mode", "off").put("llmAvailable", false)
+                    .put("everySteps", 10).put("maxActions", 2)
+                    .put("callsUsed", 0).put("maxCalls", 0)
+                    .put("decisions", 0).put("actionsApplied", 0).put("actionsFailed", 0).put("inFlight", false)
+                    .put("modes", "off").put("hint", LEGACY_NO_COMMAND)
+                    .put("engine", LegacyDigestSource.MODULE_ID);
+            sendJsonBytes(ex, resp);
+        }
+    }
+
+    /** GET/POST /llm/generate：老引擎不支持场景生成（列表空 + 明确 hint）。 */
+    static class LegacyLlmGenerateHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            boolean post = "POST".equalsIgnoreCase(ex.getRequestMethod());
+            if (post) {
+                resp.put("ok", false).put("error", LEGACY_NO_GENERATE);
+            } else {
+                resp.put("ok", true);
+            }
+            resp.put("enabled", false).put("engineUnsupported", true).put("hint", LEGACY_NO_GENERATE)
+                    .put("engine", LegacyDigestSource.MODULE_ID);
+            resp.putArray("generated");
+            sendJsonBytes(ex, resp);
         }
     }
 
@@ -831,7 +978,7 @@ public class FireEscapeHttpServer {
                         case "start": noFireMode = false; resetModel(); startAutoStep(); break;
                         case "pause": stopAutoStep(); break;
                         case "resume": startAutoStep(); break;
-                        case "step": stopAutoStep(); model.schedule.step(model); break;
+                        case "step": stopAutoStep(); model.schedule.step(model); tickAnalyst(); break;
                         case "reset": noFireMode = false; resetModel(); break;
                         case "togglePersons": model.showPersons = !model.showPersons; break;
                         case "map_simple":

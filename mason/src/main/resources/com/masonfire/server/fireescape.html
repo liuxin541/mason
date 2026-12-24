@@ -5491,6 +5491,11 @@
         sendCommand('start');  // 让目标引擎跑起来
         engUpdateBtn();
         addLog('⚙️ 已切换到引擎：' + e.name + '（' + engAbsBase(e) + '）', 'info');
+        // ★ 通用页面：切引擎后重置并重新探测 AI 能力（老引擎/自定义引擎可能没有 /llm/*）
+        llmUnsupported = false;
+        llmPollOnce();
+        cmdPollOnce();
+        genPollOnce();
     }
 
     // ---------- 构件：清单 / 装配（V1.1） ----------
@@ -7129,6 +7134,75 @@
     let llmLastAdvice = null;
     let llmLastStatus = '';
     let llmLastStep = -1;
+    // ★ 通用页面 × 多引擎（V1.3 通用化）：本页由老引擎 MASON（8088）与新引擎 SimEngine（8089）共用。
+    //   老引擎/自定义引擎的未注册路径会回退成首页 HTML（HTTP 200），不能只看状态码；
+    //   按 /llm/advice/latest 响应能否解析成 JSON 判定当前引擎是否提供 AI 能力，不支持时三块面板统一给出
+    //   「切到新引擎」的明确提示并禁用按钮，而不是静默失败/误报「未配置 LLM」。
+    let llmUnsupported = false;
+
+    function llmUnsupportedMessage() {
+        return '当前引擎不提供 AI 能力（没有 /llm 接口）。AI 分析 / 指挥 / 场景生成由新引擎 SimEngine 提供：'
+            + '点顶部「⚙️ 引擎」切到新引擎（默认 8089，start-dual.bat 可同时启动双引擎）。';
+    }
+
+    function llmRenderUnsupportedUI() {
+        const msg = llmUnsupportedMessage();
+        const setText = function (id, txt, color) {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            el.textContent = txt;
+            if (color) el.style.color = color;
+            return el;
+        };
+        setText('llmBadge', '不支持', '#9cf');
+        setText('llmHead', '');
+        const lh = setText('llmHint', msg, '#fa6');
+        if (lh) lh.style.display = '';
+        const ab = document.getElementById('llmAnalyzeBtn');
+        if (ab) { ab.disabled = true; ab.style.opacity = 0.45; ab.style.cursor = 'default'; }
+        const adv = document.getElementById('llmAdvice');
+        if (adv) adv.style.display = 'none';
+        setText('cmdBadge', '不支持', '#9cf');
+        setText('cmdHead', '');
+        setText('cmdHint', msg, '#fa6');
+        const cb = document.querySelectorAll('.cmd-mode-btn');
+        for (let i = 0; i < cb.length; i++) {
+            cb[i].disabled = true;
+            cb[i].style.opacity = 0.4;
+            cb[i].style.cursor = 'default';
+        }
+        setText('genBadge', '不支持', '#9cf');
+        setText('genStatus', '当前引擎不支持场景生成', '#fa6');
+        setText('genHint', msg, '#fa6');
+        const gb = document.getElementById('genBtn');
+        if (gb) { gb.disabled = true; gb.style.opacity = 0.45; gb.style.cursor = 'default'; }
+    }
+
+    function llmMarkUnsupported() {
+        if (llmUnsupported) return;
+        llmUnsupported = true;
+        llmRenderUnsupportedUI();
+    }
+
+    // 从「不支持 AI」的引擎切回支持 AI 的引擎时，恢复被禁用的按钮与提示区
+    function llmRestoreButtons() {
+        const ab = document.getElementById('llmAnalyzeBtn');
+        if (ab) { ab.disabled = false; ab.style.opacity = 1; ab.style.cursor = 'pointer'; }
+        const cb = document.querySelectorAll('.cmd-mode-btn');
+        for (let i = 0; i < cb.length; i++) {
+            cb[i].disabled = false;
+            cb[i].style.opacity = 1;
+            cb[i].style.cursor = 'pointer';
+        }
+        const gb = document.getElementById('genBtn');
+        if (gb) { gb.style.cursor = 'pointer'; }
+        const lh = document.getElementById('llmHint');
+        if (lh) lh.style.display = 'none';
+        const ch = document.getElementById('cmdHint');
+        if (ch) ch.textContent = '';
+        const gh = document.getElementById('genHint');
+        if (gh) { gh.textContent = ''; gh.style.color = ''; }
+    }
 
     function llmEsc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -7152,6 +7226,7 @@
         if (!badge || !head || !hint || !box) return;
         const status = d.status || 'no_run';
         const enabled = !!d.enabled;
+        const legacyEngine = d.engine === 'legacy-mason';   // 老引擎：只读态势分析（建议仅供参考）
         // 新的一次分析完成（步号变了且 status=ok）时顺手提示，便于知道结果已刷新
         if (enabled && status === 'ok' && d.advice && (llmLastStep !== d.step || llmLastStatus !== 'ok')) {
             addLog('AI 态势分析已更新（第 ' + d.step + ' 步，严重度 ' + (d.advice.severity || 'info') + '）', 'info');
@@ -7186,6 +7261,11 @@
             hint.style.display = '';
             hint.style.color = '#f88';
             hint.textContent = '上次分析失败：' + d.error + '（可点「立即分析」重试）';
+        } else if (legacyEngine) {
+            hint.style.display = '';
+            hint.style.color = '#9cf';
+            hint.textContent = '当前引擎为老引擎 MASON：AI 仅提供只读态势分析（建议仅供参考，不支持采纳/在线指挥/场景生成）；'
+                + '需要完整 AI 能力请点顶部「⚙️ 引擎」切到新引擎 SimEngine（8089）。';
         } else {
             hint.style.display = 'none';
         }
@@ -7249,11 +7329,14 @@
             + list.map(function (s, i) {
                 const p = llmFormatParams(s.params);
                 const conf = (typeof s.confidence === 'number') ? Math.round(s.confidence * 100) + '%' : '';
+                const applyBtn = legacyEngine
+                    ? '<span title="当前引擎为老引擎 MASON：没有干预原语，不支持采纳；请切到新引擎 SimEngine（8089）" style="font-size:11px; padding:2px 6px; border:1px solid #4a5a6a; border-radius:4px; color:#89a; cursor:not-allowed;">仅参考</span>'
+                    : '<button class="llm-apply-btn" data-i="' + i + '" style="font-size:12px; padding:2px 8px; cursor:pointer;">采纳</button>';
                 return '<div style="border:1px solid #3a4a5a; border-radius:6px; padding:6px; margin:4px 0; background:rgba(30,45,60,0.6);">'
                     + '<div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">'
                     + '<b style="color:#cfe;">' + llmEsc(LLM_ACTION_LABEL[s.action] || s.action) + '</b>'
                     + '<span style="font-size:11px; color:#8ab; flex:1;">' + llmEsc(p) + (conf ? ' · 置信 ' + conf : '') + '</span>'
-                    + '<button class="llm-apply-btn" data-i="' + i + '" style="font-size:12px; padding:2px 8px; cursor:pointer;">采纳</button>'
+                    + applyBtn
                     + '</div>'
                     + (s.why ? '<div style="color:#bcd; margin-top:3px;">' + llmEsc(s.why) + '</div>' : '')
                     + (s.expectedEffect ? '<div style="color:#89a; margin-top:2px;">预期：' + llmEsc(s.expectedEffect) + '</div>' : '')
@@ -7291,6 +7374,10 @@
     }
 
     function llmAnalyzeNow() {
+        if (llmUnsupported) {
+            addLog('当前引擎不支持 AI 能力：请先切到新引擎 SimEngine（8089）', 'warn');
+            return;
+        }
         fetch('/llm/analyze', { method: 'POST' }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) {
                 addLog('AI 分析不可用：' + (d.error || d.status || '未知原因'), 'warn');
@@ -7303,9 +7390,27 @@
     }
 
     function llmPollOnce() {
-        fetch('/llm/advice/latest').then(function (r) { return r.json(); }).then(function (d) {
-            llmRender(d);
-        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+        // 用 text + JSON.parse 而不是 r.json()：老引擎/自定义引擎对未知路径会回退成首页 HTML（200），
+        // 必须把「非 JSON」识别成「当前引擎不支持 AI」，不能静默吞掉。
+        fetch('/llm/advice/latest', { cache: 'no-store' })
+            .then(function (r) { return r.text(); })
+            .then(function (t) {
+                let d = null;
+                try { d = JSON.parse(t); } catch (e) { d = null; }
+                if (!d || typeof d !== 'object' || !('enabled' in d || 'status' in d)) {
+                    llmMarkUnsupported();
+                    return;
+                }
+                if (llmUnsupported) {
+                    // 从「不支持」的引擎切回支持 AI 的引擎：恢复按钮并立即刷新另外两块面板
+                    llmUnsupported = false;
+                    llmRestoreButtons();
+                    cmdPollOnce();
+                    genPollOnce();
+                }
+                llmRender(d);
+            })
+            .catch(function () { /* 引擎暂时不可达：保留现状，下一轮再试 */ });
     }
 
     // 递归 setTimeout 轮询（2s 一次，仅本地只读查询；上一个返回后才发下一个，不堆积）
@@ -7376,6 +7481,10 @@
     }
 
     function cmdSetMode(mode) {
+        if (llmUnsupported) {
+            addLog('当前引擎不支持 AI 指挥：请先切到新引擎 SimEngine（8089）', 'warn');
+            return;
+        }
         fetch('/llm/commander?mode=' + encodeURIComponent(mode), { method: 'POST' })
             .then(function (r) { return r.json(); }).then(function (d) {
                 if (d.ok === false) {
@@ -7388,9 +7497,12 @@
     }
 
     function cmdPollOnce() {
-        fetch('/llm/commander').then(function (r) { return r.json(); }).then(function (d) {
-            cmdRender(d);
-        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+        if (llmUnsupported) return;
+        fetch('/llm/commander').then(function (r) { return r.text(); }).then(function (t) {
+            let d = null;
+            try { d = JSON.parse(t); } catch (e) { d = null; }
+            if (d && typeof d === 'object' && 'mode' in d) cmdRender(d);
+        }).catch(function () { /* 引擎暂时不可达时静默 */ });
     }
 
     function pollCommander() {
@@ -7454,26 +7566,36 @@
         const badge = document.getElementById('genBadge');
         const hint = document.getElementById('genHint');
         const btn = document.getElementById('genBtn');
+        const unsupported = !!(d && d.engineUnsupported);
         if (badge) {
-            badge.textContent = d && d.enabled ? '可用' : '未配置';
-            badge.style.color = d && d.enabled ? '#3cdc78' : '#9cf';
+            badge.textContent = unsupported ? '不支持' : (d && d.enabled ? '可用' : '未配置');
+            badge.style.color = (d && d.enabled) ? '#3cdc78' : '#9cf';
         }
         if (btn) {
-            btn.disabled = genBusy || !(d && d.enabled);
+            btn.disabled = unsupported || genBusy || !(d && d.enabled);
             btn.style.opacity = btn.disabled ? 0.45 : 1;
             btn.style.cursor = btn.disabled ? 'default' : 'pointer';
         }
         if (hint) {
             hint.textContent = (d && d.hint) ? d.hint : '';
+            hint.style.color = unsupported ? '#fa6' : '';
+        }
+        if (unsupported) {
+            const stEl = document.getElementById('genStatus');
+            if (stEl) { stEl.style.color = '#fa6'; stEl.textContent = '当前引擎不支持场景生成'; }
         }
     }
 
     function genPollOnce() {
-        fetch('/llm/generate').then(function (r) { return r.json(); }).then(function (d) {
+        if (llmUnsupported) return;
+        fetch('/llm/generate').then(function (r) { return r.text(); }).then(function (t) {
+            let d = null;
+            try { d = JSON.parse(t); } catch (e) { d = null; }
+            if (!d || typeof d !== 'object' || !('enabled' in d || 'engineUnsupported' in d)) return;
             genRenderState(d);
-            if (d && d.generated) genRenderList(d.generated);
-            if (d && d.last && !genBusy) genRenderHistory(d.last);
-        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+            if (d.generated) genRenderList(d.generated);
+            if (d.last && !genBusy) genRenderHistory(d.last);
+        }).catch(function () { /* 引擎暂时不可达时静默 */ });
     }
 
     function genRenderResult(d) {
@@ -7491,6 +7613,10 @@
 
     function runGenerate() {
         if (genBusy) return;
+        if (llmUnsupported) {
+            addLog('当前引擎不支持 AI 场景生成：请先切到新引擎 SimEngine（8089）', 'warn');
+            return;
+        }
         const ta = document.getElementById('genReq');
         const stEl = document.getElementById('genStatus');
         const requirement = ta ? ta.value.trim() : '';

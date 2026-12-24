@@ -49,6 +49,33 @@
 `/llm/generate` 产物落 `scenariosDir/generated/<scenarioId>.json`，`name` 可直接传给
 `/loadScenario?name=`。生成失败不落盘。
 
+### 3.1 引擎能力矩阵（通用页面 × 双引擎）
+
+页面 `mason/src/main/resources/com/masonfire/server/fireescape.html` 由老引擎 MASON
+（`sim.app.fireescape.FireEscapeHttpServer`，默认 8088，`start.bat`）与新引擎 SimEngine
+（`com.masonfire.server.SimHttpServer`，8089，`start-dual.bat`）共用，顶部「⚙️ 引擎」可热切换。
+为让 AI 能力成为**页面能力**而非某个引擎的私有能力，两个引擎注册同名 `/llm/*` 端点：
+
+| 端点 | 新引擎 SimEngine (8089) | 老引擎 MASON (8088) |
+|---|---|---|
+| `GET /llm/advice/latest` | 完整 | 完整，附 `engine:"legacy-mason"`；摘要由 `LegacyDigestSource` 即时构建 |
+| `POST /llm/analyze` | 完整 | 完整（真实调用 `AnalystService`；无 key 返回 `ok:false` + 未配置原因） |
+| `POST /llm/advice/apply` | 完整 | 显式拒绝：`ok:false` + `error` 提示切新引擎（老引擎无 guidance/hold/blockExit 原语） |
+| `GET/POST /llm/commander` | 完整 | 固定 `mode:"off"`、`modes:"off"`、`llmAvailable:false` + `hint` 提示切新引擎；POST 返回 `ok:false` + `error` |
+| `GET /llm/generate` | 完整 | `ok:true, enabled:false, engineUnsupported:true, generated:[], hint`；POST 返回 `ok:false` + `error` |
+
+老引擎摘要卡口径（`LegacyDigestSource`，`moduleId="legacy-mason"`）：人口、出口坐标（按最近边界给
+`exit-<方位>-<序号>` id）、烟气暴露（`Person.getSmokeExposure()` 的 FED 剂量分布，单位与新引擎
+ppm·s 不同，仅作相对量级）取真实模型状态；老引擎不统计的出口宽度/指派/各出口流量、干预、stuck/reroute
+按契约填 `1.0 / 0 / -1 / 空`，**不估算、不编造**。摘要口径由 `digest.module` 区分，模型输出仍走同一
+动作白名单与参数校验（老引擎无 apply 通道，天然只读）。
+
+前端引擎自适应：`/llm/advice/latest` 的响应按**文本 + `JSON.parse`** 判定是否为 JSON——老版本/自定义引擎
+对未注册路径会回退为首页 HTML 且 HTTP 200（`IndexHandler` 兜底），不能只看状态码。拿到非 JSON 时三块
+AI 面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 引擎」切到新引擎 SimEngine（8089）」并禁用按钮、
+停止轮询；`engApply()` 切换引擎时重置标志并立即重新探测；切回支持的引擎后恢复按钮并刷新三块面板。
+在老引擎的只读模式下：建议按钮显示「仅参考」（不发起 apply）、指挥面板显示切引擎提示、生成面板徽标「不支持」。
+
 ## 4. 结构化输出契约
 
 - **建议动作白名单**（`AdviceParser.ACTIONS`）：`guidance` / `clearGuidance` / `hold` /

@@ -17,7 +17,7 @@ import java.util.List;
  * - 并发：{@link #onStep} 在步进线程调用，{@link #latest()} 可被任意线程（LLM 调用线程 / HTTP 线程）读取，
  *   返回的摘要不可变，不存在读写竞争。
  */
-public final class DigestCollector implements StepObserver {
+public final class DigestCollector implements StepObserver, DigestSource {
 
     public static final int DEFAULT_SAMPLE_EVERY_STEPS = 5;
     public static final int DEFAULT_HISTORY_SAMPLES = 60;

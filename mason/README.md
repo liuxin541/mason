@@ -297,6 +297,11 @@ export MASON_LLM_TIMEOUT_MS=15000
 | LLM 指挥员 | 「🎖️ AI 指挥员」 | `GET/POST /llm/commander?mode=off\|heuristic\|llm` | 默认 `off`；每 10 步出手，规则基线 `heuristic` / 模型 `llm` |
 | 场景生成器 | 「🧪 AI 场景生成」 | `GET/POST /llm/generate` | 中文需求 → 场景 JSON（经 `ConfigLoader` 真校验，≤3 轮错误回喂）；产物在 `scenariosDir/generated/`，可一键加载 |
 
+- **跨引擎通用**：通用页面 `fireescape.html` 由老引擎（`FireEscapeHttpServer`，8088，`start.bat` 默认）
+  与新引擎（`SimHttpServer`，8089，`start-dual.bat`）共用。两个引擎都注册同名 `/llm/*` 端点：老引擎提供
+  **只读实时分析师**（真实摘要，`engine:"legacy-mason"`），采纳 / 指挥 / 场景生成显式返回不支持并提示切新引擎；
+  页面遇到完全没有 `/llm/*` 的旧版/自定义引擎会自动显示「不支持 → 切新引擎」并停刷，而不是静默显示「未配置 LLM」。
+  能力矩阵与摘要口径边界见 `docs/spec/llm-layer.md` §3.1。
 - 模型输出视为不可信文本：动作白名单 + 参数区间 + 出口存在性校验；场景配置必须通过 schema/语义
   校验与模块注册校验；前端渲染统一转义。
 - 错误码 `LLM-001`（未配置）… `LLM-006`（解析失败）见 spec §5；无头对照实验入口

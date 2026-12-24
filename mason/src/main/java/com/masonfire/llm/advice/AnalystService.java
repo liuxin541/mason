@@ -7,7 +7,7 @@ import com.masonfire.llm.LlmClient;
 import com.masonfire.llm.LlmException;
 import com.masonfire.llm.LlmReply;
 import com.masonfire.llm.LlmRequest;
-import com.masonfire.llm.digest.DigestCollector;
+import com.masonfire.llm.digest.DigestSource;
 import com.masonfire.llm.digest.StateDigest;
 
 import java.io.IOException;
@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 实时分析师（V1.3）：读 {@link DigestCollector#latest()} 的局面摘要 → 调 LLM → 解析成
+ * 实时分析师（V1.3）：读 {@link DigestSource#latest()} 的局面摘要 → 调 LLM → 解析成
  * {@link Advice}，供前端展示与「一键采纳」。
  *
  * <p>设计要点：
@@ -46,7 +46,7 @@ public final class AnalystService implements AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final DigestCollector collector;
+    private final DigestSource collector;
     private final LlmClient llm;
     private final Path analysisLog;
     private final int maxCalls;
@@ -112,11 +112,11 @@ public final class AnalystService implements AutoCloseable {
         }
     }
 
-    public AnalystService(DigestCollector collector, LlmClient llm, Path analysisLog) {
+    public AnalystService(DigestSource collector, LlmClient llm, Path analysisLog) {
         this(collector, llm, analysisLog, DEFAULT_MAX_CALLS, DEFAULT_MIN_INTERVAL_MS);
     }
 
-    public AnalystService(DigestCollector collector, LlmClient llm, Path analysisLog, int maxCalls, long minIntervalMs) {
+    public AnalystService(DigestSource collector, LlmClient llm, Path analysisLog, int maxCalls, long minIntervalMs) {
         this.collector = collector;
         this.llm = llm;
         this.analysisLog = analysisLog;
