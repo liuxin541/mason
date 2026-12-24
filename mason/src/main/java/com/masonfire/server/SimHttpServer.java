@@ -76,6 +76,10 @@ public final class SimHttpServer {
     private static final ObjectMapper mapper = new ObjectMapper();
     final SimController controller = new SimController();
     private HttpServer server;
+    /** V1.3 M5：LLM 场景生成器（start() 时按 scenariosDir 初始化；未配置 key 时 available=false 直接拒绝）。 */
+    private volatile com.masonfire.llm.generator.SceneGenerator generator;
+    /** 最近一次生成结果（GET /llm/generate 带回，刷新页面也能看到）。 */
+    private volatile ObjectNode lastGenerate;
 
     // ===== 服务端配置（包级可见，便于同包集成测试直接构造） =====
     int port = 8080;
@@ -212,6 +216,37 @@ public final class SimHttpServer {
             controller.load(defaultConfig, outRoot, false);
         }
         restoreJobs();
+        // V1.3 M5：LLM 场景生成器（产物落 scenariosDir/generated/；模块注册表校验由应用层注入）
+        try {
+            com.masonfire.llm.generator.SceneGenerator.ModuleValidator mv =
+                    new com.masonfire.llm.generator.SceneGenerator.ModuleValidator() {
+                        @Override
+                        public String check(ScenarioConfig c) {
+                            if (c.agents == null) {
+                                return null;
+                            }
+                            String id = c.agents.moduleId == null ? "" : c.agents.moduleId;
+                            String ver = com.masonfire.agent.AgentModuleRegistry.versionOf(id);
+                            if (ver == null) {
+                                return "MOD-001: $.agents.moduleId 未注册的智能体模块: " + id + "（可选 default / coordinated）";
+                            }
+                            if (c.agents.moduleVersion != null && !c.agents.moduleVersion.isEmpty()
+                                    && !c.agents.moduleVersion.equals(ver)) {
+                                return "MOD-002: $.agents.moduleVersion 模块 " + id + " 当前版本为 " + ver
+                                        + "（删除 moduleVersion 字段或改为 " + ver + "）";
+                            }
+                            return null;
+                        }
+                    };
+            // 生成整份场景 JSON 比分析/指挥慢：单次超时下限 45s（其余 env 配置不变）
+            this.generator = new com.masonfire.llm.generator.SceneGenerator(
+                    com.masonfire.llm.LlmClients.fromEnvForGeneration(
+                            outRoot.resolve("llm-generate-calls.jsonl"), 45000),
+                    new com.masonfire.config.ConfigLoader(),
+                    scenariosDir.resolve("generated"), 3, mv);
+        } catch (Exception e) {
+            this.generator = null;
+        }
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/state", cors(new StateHandler()));
@@ -240,6 +275,8 @@ public final class SimHttpServer {
         server.createContext("/llm/advice/apply", cors(new LlmAdviceApplyHandler()));
         // V1.3 M4：在线指挥员（off|heuristic|llm；默认 off）
         server.createContext("/llm/commander", cors(new LlmCommanderHandler()));
+        // V1.3 M5：LLM 场景生成器（GET 列表+最近结果 / POST {"requirement":"..."} 生成并落盘）
+        server.createContext("/llm/generate", cors(new LlmGenerateHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
@@ -1909,6 +1946,75 @@ public final class SimHttpServer {
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         } catch (Exception ignored) {
             // 记录失败不影响采纳结果
+        }
+    }
+
+    /**
+     * V1.3 M5：{@code GET /llm/generate} 列出已生成场景与最近一次结果；{@code POST /llm/generate}
+     * （JSON 体 {@code {"requirement":"..."}}）同步生成并校验（错误回喂自修复 ≤3 轮），
+     * 成功时落 {@code scenariosDir/generated/<id>.json}。响应体与
+     * {@link com.masonfire.llm.generator.SceneGenerator.Result#toJson()} 一致，另带 {@code name}
+     * （相对 scenariosDir 的路径，可直接传给 {@code /loadScenario?name=}）。
+     */
+    final class LlmGenerateHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            com.masonfire.llm.generator.SceneGenerator g = generator;
+            boolean enabled = g != null && g.available();
+            if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                resp.put("ok", true);
+                resp.put("enabled", enabled);
+                if (!enabled) {
+                    resp.put("hint", "未配置 LLM：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
+                            + " 后重启服务即可启用场景生成");
+                }
+                ArrayNode arr = mapper.createArrayNode();
+                if (g != null) {
+                    for (String f : g.listGenerated()) {
+                        ObjectNode o = mapper.createObjectNode();
+                        o.put("file", f);
+                        o.put("name", "generated/" + f);
+                        o.put("scenarioId", f.endsWith(".json") ? f.substring(0, f.length() - 5) : f);
+                        arr.add(o);
+                    }
+                }
+                resp.set("generated", arr);
+                ObjectNode last = lastGenerate;
+                if (last != null) {
+                    resp.set("last", last.deepCopy());
+                }
+                sendJson(ex, resp);
+                return;
+            }
+            String body = new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+            String requirement = "";
+            try {
+                com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(body == null ? "" : body);
+                if (root != null && root.isObject()) {
+                    requirement = root.path("requirement").asText("");
+                }
+            } catch (Exception e) {
+                resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
+                sendJson(ex, resp);
+                return;
+            }
+            if (g == null) {
+                resp.put("ok", false).put("enabled", false).put("error", "SIM-002: 场景生成器未初始化");
+                sendJson(ex, resp);
+                return;
+            }
+            com.masonfire.llm.generator.SceneGenerator.Result r = g.generate(requirement);
+            ObjectNode out = r.toJson();
+            out.put("enabled", enabled);
+            if (r.ok) {
+                out.put("name", "generated/" + r.file);
+            } else if (!enabled) {
+                out.put("hint", "未配置 LLM：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
+                        + " 后重启服务即可启用场景生成");
+            }
+            lastGenerate = out;
+            sendJson(ex, out);
         }
     }
 

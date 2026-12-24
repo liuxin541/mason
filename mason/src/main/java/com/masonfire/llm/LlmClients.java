@@ -45,6 +45,22 @@ public final class LlmClients {
         return withRecording(new HttpLlmClient(cfg), recordFile);
     }
 
+    /**
+     * 场景生成专用（V1.3 M5）：沿用环境变量，但把单次超时抬到不低于 {@code minTimeoutMs}。
+     *
+     * <p>为什么要单独一档：分析与指挥的输出通常几百 token（默认 15s 足够），而生成整份场景 JSON
+     * 的输出明显更长、更慢，同一个超时会让生成稳定撞 LLM-004；其余配置（key/base/model/预算）不变。
+     */
+    public static LlmClient fromEnvForGeneration(Path recordFile, int minTimeoutMs) {
+        LlmConfig cfg = LlmConfig.fromEnv();
+        if (!cfg.enabled()) {
+            return unavailable();
+        }
+        int timeout = Math.max(cfg.timeoutMs, minTimeoutMs);
+        return withRecording(new HttpLlmClient(
+                new LlmConfig(cfg.apiKey, cfg.baseUrl, cfg.model, timeout, cfg.maxCalls)), recordFile);
+    }
+
     /** 给定配置构造（测试/嵌入用）：未启用时返回 unavailable。 */
     public static LlmClient fromConfig(LlmConfig cfg, Path recordFile) {
         if (!cfg.enabled()) {
