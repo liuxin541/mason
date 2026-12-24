@@ -281,6 +281,8 @@ public final class SimHttpServer {
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
         server.createContext("/ifc_output", cors(new StaticDirHandler("/ifc_output", "ifc_output")));
+        // Blender 导出的外观模型（classpath com/masonfire/server/models/*.glb），供前端「Blender 外观模型」渲染器加载
+        server.createContext("/models", cors(new ModelsHandler("/models")));
         // ★ 阶段 1：此前这里用精确路径注册了 SemanticInfoHandler，返回全 0 的
         //   originOffset/bbox（且字段名是驼峰，前端读的是 snake_case），按最长前缀匹配
         //   覆盖了静态目录里那份真 semantic_info.json，导致「真 glb 配假坐标」。
@@ -2539,6 +2541,7 @@ public final class SimHttpServer {
             addRenderer(envRenderers, "bim-glb", "BIM glTF 真实模型", "读取 building.glb，视觉保真最高");
             addRenderer(envRenderers, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry，可复现");
             addRenderer(envRenderers, "grid2d", "俯视调试网格", "只画 obstacles / exits，便于对齐排错");
+            addRenderer(envRenderers, "blender-glb", "Blender 外观模型", "读取 /models/three_story_building.glb，失败自动回退程序化几何");
 
             ArrayNode facs = options.putArray("facilities");
             for (FacilityType t : FacilityType.values()) {

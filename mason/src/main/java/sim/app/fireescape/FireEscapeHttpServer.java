@@ -69,6 +69,8 @@ public class FireEscapeHttpServer {
         server = HttpServer.create(new InetSocketAddress(serverPort), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/ifc_output", cors(new StaticFileHandler("ifc_output")));
+        // Blender 外观模型（与主入口同一处理器，classpath 提供 /models/*.glb）
+        server.createContext("/models", cors(new com.masonfire.server.ModelsHandler("/models")));
         // 阶段 1：唯一环境契约（前端不再直接 fetch semantic_info.json）
         server.createContext("/environment", cors(new EnvironmentHandler()));
         // 阶段 2：旧引擎提供最小构件清单/重建端点，只支持环境构件（fire/smoke/agents 是一体化 SimState）。
@@ -673,6 +675,7 @@ public class FireEscapeHttpServer {
             addRendererOpt(rends, "bim-glb", "BIM glTF 真实模型", "读取 building.glb，视觉保真最高");
             addRendererOpt(rends, "procedural", "Java 程序化几何", "用契约 solids 拼 BufferGeometry");
             addRendererOpt(rends, "grid2d", "俯视调试网格", "只画 obstacles / exits");
+            addRendererOpt(rends, "blender-glb", "Blender 外观模型", "读取 /models/three_story_building.glb，失败自动回退程序化几何");
             root.put("componentsLimited", true);
             root.put("restartRequired", false);
             root.put("environmentReadOnly", true);

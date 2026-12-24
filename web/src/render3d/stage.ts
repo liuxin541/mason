@@ -2,7 +2,7 @@
  * V3-2 正式 3D 渲染层：three 场景 + 数据驱动更新（墙体/人员/火焰粒子/体积烟雾/火光）+ 环境楼体。
  *
  * 从旧页（web/legacy/fireescape.v1.html）逐段移植：
- *   5. init3D / loadBuildingModel / applyEnvironment / loadGLTF / EnvRenderers（bim-glb / procedural / grid2d）
+ *   5. init3D / loadBuildingModel / applyEnvironment / loadGLTF / EnvRenderers（bim-glb / procedural / grid2d / blender-glb）
  *   6. update3DWorld / buildPersonMeshes / resizeCanvas / frameScene / animate / 飞行模式 / 剖面模式
  * 约定：三维对象与大数组只存在本模块的普通字段里，绝不进 Vue 响应式；页面只通过 setState / applySmokeVolume 每步推数据。
  * 平面图（minimap）、楼层条、房间监控、漫游以外的 UI 工具仍归 V3-3。
@@ -25,6 +25,8 @@ const ENV_RENDERER_KEY = 'mason.envRenderer'
 export interface StageInfo {
   modelMode: ModelMode
   building: boolean
+  /** 当前楼体来源：bim-glb / blender-glb / procedural / grid2d；无楼体为 null */
+  buildingSource: string | null
   voxel: boolean
   voxelCount: number
   persons: number
@@ -66,7 +68,13 @@ export interface RenderStage {
   dispose(): void
 }
 
-type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d'
+type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d' | 'blender-glb'
+
+/** V3-6：Blender 导出的外观模型（classpath 资源，由 /models 静态路由提供） */
+const BLENDER_MODEL_REL = '/models/three_story_building.glb'
+/** 该 glb 的原始足迹（X 向 12 m、Z 向 8 m，底面中心在原点，Y 向上）——用于按仿真足迹自动缩放居中 */
+const BLENDER_FOOTPRINT_W = 12
+const BLENDER_FOOTPRINT_D = 8
 type LightWithBase = T_PointLight & { baseIntensity?: number }
 
 function fireSourcesKey(srcs: FireSource[] | undefined): string {
@@ -97,6 +105,9 @@ class RenderStageImpl implements RenderStage {
   private personDummy = new T_Object3D()
   private personColor = new T_Color()
   private buildingGroup: T_Group | null = null
+  private buildingSource: 'bim-glb' | 'blender-glb' | 'procedural' | 'grid2d' | null = null
+  /** 环境渲染器切换令牌：异步 glb 回来时若已切走则丢弃，避免旧模型盖住新视图 */
+  private envLoadToken = 0
 
   private currentData: RenderState | null = null
   private lastStep = -1
@@ -146,7 +157,10 @@ class RenderStageImpl implements RenderStage {
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const savedEnv = (localStorage.getItem(ENV_RENDERER_KEY) || 'bim-glb') as EnvRendererId
-    this.envRenderer = savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' ? savedEnv : 'bim-glb'
+    this.envRenderer =
+      savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' || savedEnv === 'blender-glb'
+        ? savedEnv
+        : 'bim-glb'
 
     this.scene = new T_Scene()
     this.scene.background = new T_Color(0xffffff)
@@ -267,6 +281,8 @@ class RenderStageImpl implements RenderStage {
         this.scene.remove(this.buildingGroup)
         this.buildingGroup = null
       }
+      this.buildingSource = null
+      this.envLoadToken++
       this.clearVoxelMesh()
       this.lastWallGridKey = null
       this.cameraFramed = false
@@ -281,6 +297,8 @@ class RenderStageImpl implements RenderStage {
         this.scene.remove(this.buildingGroup)
         this.buildingGroup = null
       }
+      this.buildingSource = null
+      this.envLoadToken++
       this.clearVoxelMesh()
       this.lastWallGridKey = null
       this.cameraFramed = false
@@ -368,11 +386,13 @@ class RenderStageImpl implements RenderStage {
   }
 
   private envClearGroup(): void {
+    this.envLoadToken++ // 使在途的旧 glb 加载回调失效
     if (this.buildingGroup) {
       this.scene.remove(this.buildingGroup)
       this.envDisposeGroup(this.buildingGroup)
       this.buildingGroup = null
     }
+    this.buildingSource = null
   }
 
   /** 按当前选中的渲染器重建环境视图 */
@@ -382,10 +402,66 @@ class RenderStageImpl implements RenderStage {
     try {
       if (id === 'procedural') this.renderProcedural(env)
       else if (id === 'grid2d') this.renderGrid2d(env)
+      else if (id === 'blender-glb') this.renderBlenderGlb(env)
       else this.renderBimGlb(env)
     } catch (e) {
       addLog(`[环境] 渲染器 ${id} 失败：${e instanceof Error ? e.message : String(e)}`, 'error')
     }
+  }
+
+  /**
+   * V3-6：Blender 外观模型（three_story_building.glb）——独立外观壳，与 BIM 1F 语义无关。
+   * 按仿真网格足迹等比缩放并居中（x/z 平面），底面落在 y=0；加载失败自动回退程序化几何；
+   * 没有 /models 路由的引擎（如 noai 桩）同样安全回退，不抛 console error。
+   */
+  private renderBlenderGlb(env: EnvContract | null): void {
+    const token = this.envLoadToken
+    const base = getApiBase()
+    const glbPath = base && BLENDER_MODEL_REL.charAt(0) === '/' ? base + BLENDER_MODEL_REL : BLENDER_MODEL_REL
+    const loader = new GLTFLoader()
+    loader.load(
+      glbPath,
+      (gltf) => {
+        if (this.disposed || token !== this.envLoadToken) return
+        const group = gltf.scene
+        // 仿真足迹：优先取环境契约 grid（nx × ny @cellSizeM），其次 /state 网格
+        let simW = BLENDER_FOOTPRINT_W
+        let simD = BLENDER_FOOTPRINT_D
+        const g = env && env.grid
+        const cs = Number(g && g.cellSizeM) || this.dx
+        if (g && g.nx && g.ny) {
+          simW = g.nx * cs
+          simD = g.ny * cs
+        } else if (this.currentData && this.currentData.width && this.currentData.height) {
+          simW = this.currentData.width * this.dx
+          simD = this.currentData.height * this.dz
+        }
+        const fit = Math.max(0.2, Math.min(6, Math.min(simW / BLENDER_FOOTPRINT_W, simD / BLENDER_FOOTPRINT_D)))
+        group.scale.setScalar(fit)
+        group.position.set(simW / 2, 0, simD / 2)
+        group.traverse((obj) => {
+          const mesh = obj as T_Mesh
+          if (mesh.isMesh) mesh.renderOrder = 1 // 建筑在体积烟雾之前渲染
+        })
+        this.buildingGroup = group
+        this.buildingSource = 'blender-glb'
+        this.scene.add(group)
+        addLog(
+          `✅ Blender 外观模型加载成功（${BLENDER_MODEL_REL}，缩放 ${fit.toFixed(2)}×，足迹 ${simW.toFixed(1)}×${simD.toFixed(1)} m）`,
+          'info'
+        )
+        this.cameraFramed = false
+        this.frameScene(this.currentData)
+      },
+      undefined,
+      () => {
+        if (this.disposed || token !== this.envLoadToken) return
+        addLog('[WARN] Blender 外观模型加载失败（/models 不可用或文件缺失），回退程序化几何', 'warn')
+        if (env && env.geometry && env.geometry.solids && env.geometry.solids.length) {
+          this.renderProcedural(env)
+        }
+      }
+    )
   }
 
   private renderBimGlb(env: EnvContract | null): void {
@@ -413,13 +489,15 @@ class RenderStageImpl implements RenderStage {
     // GLTFLoader 走 XHR，不受集中式 API_BASE 包装影响 → 显式拼成目标引擎绝对地址
     const base = getApiBase()
     const glbPath = base && rel.charAt(0) === '/' ? base + rel : rel
+    const token = this.envLoadToken
     const loader = new GLTFLoader()
     loader.load(
       glbPath,
       (gltf) => {
-        if (this.disposed) return
+        if (this.disposed || token !== this.envLoadToken) return
         const group = gltf.scene
         this.buildingGroup = group
+        this.buildingSource = 'bim-glb'
         // 将 glTF 模型平移，使其原点与体素网格原点对齐（Y-Z 互换后）
         group.position.set(-this.originOffset[0], -this.originOffset[2], -this.originOffset[1])
         // ★ 建筑外壳半透明: 外部视角也能看到内部烟雾
@@ -523,6 +601,7 @@ class RenderStageImpl implements RenderStage {
       meshCount++
     })
     this.buildingGroup = group
+    this.buildingSource = 'procedural'
     this.scene.add(group)
     const truncated = (env && env.geometry && env.geometry.solidsTruncated) ? '（已截断）' : ''
     addLog(`[环境] 程序化楼体：${solids.length} 个 solids${truncated}，${meshCount} 个材质批次`, 'info')
@@ -576,6 +655,7 @@ class RenderStageImpl implements RenderStage {
       group.add(inst)
     }
     this.buildingGroup = group
+    this.buildingSource = 'grid2d'
     this.scene.add(group)
     const scale = env && env.world && env.world.scale
     addLog(
@@ -589,7 +669,7 @@ class RenderStageImpl implements RenderStage {
 
   /** 环境渲染器（旧页 setEnvRenderer）：只换视图不清零仿真；ENV 尚未加载时下次加载生效 */
   setEnvRenderer(id: string): void {
-    if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d') return
+    if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d' && id !== 'blender-glb') return
     this.envRenderer = id
     try {
       localStorage.setItem(ENV_RENDERER_KEY, id)
@@ -897,7 +977,14 @@ class RenderStageImpl implements RenderStage {
       this.clearVoxelMesh()
       if (this.buildingGroup) this.buildingGroup.visible = !this.clipMode
       this.lastWallGridKey = null
-      addLog(this.clipMode ? '🔪 剖面模式：前墙已隐藏，可观察内部烟雾' : '🏠 剖面模式关闭', 'info')
+      addLog(
+        this.clipMode
+          ? this.buildingSource === 'blender-glb'
+            ? '🔪 外观模型已隐藏，可观察内部人员/烟雾'
+            : '🔪 剖面模式：前墙已隐藏，可观察内部烟雾'
+          : '🏠 剖面模式关闭',
+        'info'
+      )
       return
     }
     if (!this.walkMode) return
@@ -1168,6 +1255,7 @@ class RenderStageImpl implements RenderStage {
     return {
       modelMode: this.modelMode,
       building: !!this.buildingGroup,
+      buildingSource: this.buildingSource,
       voxel: !!this.voxelMesh,
       voxelCount: v ? v.count : 0,
       persons: this.personCount,
@@ -1189,7 +1277,9 @@ class RenderStageImpl implements RenderStage {
       camera: this.camera,
       controls: this.controls,
       buildingGroup: this.buildingGroup,
-      frameScene: this.frameScene
+      frameScene: this.frameScene,
+      setEnvRenderer: (id: string): void => this.setEnvRenderer(id),
+      getEnvRenderer: (): string => this.getEnvRenderer()
     }
   }
 

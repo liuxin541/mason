@@ -211,7 +211,8 @@ const eng = await ev(`JSON.stringify({
   agentOptTypes: Array.from(new Set(Array.from(document.querySelectorAll('[data-agentopt]')).map(e => e.getAttribute('data-agentopt-type')))),
   applyDisabled: (document.getElementById('engCompApply') || {}).disabled,
   hotDisabled: (document.getElementById('engCompHot') || {}).disabled,
-  compMsg: ((document.getElementById('engCompMsg') || {}).textContent || '').trim()
+  compMsg: ((document.getElementById('engCompMsg') || {}).textContent || '').trim(),
+  envRenderers: Array.from(document.querySelectorAll('#engCompEnvRenderer option')).map(o => o.value)
 })`);
 console.log('engineModal  :', eng);
 // 新引擎：改一个「热」数字参数 → ⚡ 立即生效（不清零）→ 应回「已热更新 1 项」并在面板出现「运行期覆盖」
@@ -387,6 +388,30 @@ const mapM = await ev(`(async () => {
 })()`);
 console.log('mapModal     :', mapM);
 
+// V3-6：Blender 外观模型（/models/three_story_building.glb）
+//   新引擎 / 老引擎：切到 blender-glb 应加载成功（buildingSource=blender-glb 且有楼体），再切回原渲染器；
+//   noai 桩：没有 /models 路由 → 安全回退（不崩溃、无 console error、buildingSource 不为 blender-glb）。
+const blender = await ev(`(async () => {
+  const h = window.__mason3d ? window.__mason3d() : null;
+  if (!h || typeof h.setEnvRenderer !== 'function' || typeof window.__stageInfo !== 'function') {
+    return JSON.stringify({ ok: false, why: 'no renderer handle' });
+  }
+  const prev = h.getEnvRenderer();
+  h.setEnvRenderer('blender-glb');
+  let info = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    info = window.__stageInfo();
+    if (info && (info.buildingSource === 'blender-glb')) break;
+    if (info && info.buildingSource === null && info.building === false && i > 8) break; // noai：回退后无楼体
+  }
+  h.setEnvRenderer(prev);
+  await new Promise(r => setTimeout(r, 600));
+  const back = window.__stageInfo ? window.__stageInfo() : null;
+  return JSON.stringify({ ok: true, prev, info, back: back ? { src: back.buildingSource, building: back.building } : null });
+})()`);
+console.log('blender      :', blender);
+
 const checks = [];
 const push = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
 const sh = JSON.parse(shell);
@@ -396,6 +421,22 @@ push('topbar-engine-btn', (sh.engineBtn || '').indexOf('⚙️ 引擎：') === 0
 push('rp-tabs-4', JSON.stringify(sh.rpTabs) === JSON.stringify(['dock', 'info', 'plan', 'ai']), JSON.stringify(sh.rpTabs));
 push('control-bar-9+5', sh.controlBtns === 9 && sh.speedBtns === 5, sh.controlBtns + '/' + sh.speedBtns);
 push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'none', sh.modalDisplay);
+
+// V3-6：Blender 外观模型接入 + 程序化回退
+{
+  const en = JSON.parse(eng);
+  const bl = JSON.parse(blender);
+  if (engine === 'noai') {
+    push('blender-glb-fallback-noai', bl.ok && bl.info && bl.info.buildingSource !== 'blender-glb' && bl.info.building === false,
+      JSON.stringify(bl.info && { src: bl.info.buildingSource, b: bl.info.building }));
+  } else {
+    push('blender-glb-option', Array.isArray(en.envRenderers) && en.envRenderers.indexOf('blender-glb') >= 0, JSON.stringify(en.envRenderers));
+    push('blender-glb-loaded', bl.ok && bl.info && bl.info.buildingSource === 'blender-glb' && bl.info.building === true,
+      JSON.stringify(bl.info && { src: bl.info.buildingSource, b: bl.info.building }));
+    push('blender-glb-restore', bl.back && bl.back.src === bl.prev && bl.back.src !== 'blender-glb',
+      JSON.stringify({ prev: bl.prev, back: bl.back }));
+  }
+}
 
 const th = JSON.parse(three);
 push('three-handle-exposed', th.hasHandle && th.hasInfo && th.hasFrameFn, JSON.stringify({ h: th.hasHandle, i: th.hasInfo, f: th.hasFrameFn }));

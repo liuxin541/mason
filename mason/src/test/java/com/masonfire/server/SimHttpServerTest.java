@@ -1077,11 +1077,32 @@ class SimHttpServerTest {
 
         // 阶段 2/3：环境构件与渲染器清单也由 /components 统一给出
         assertEquals(3, d.path("options").path("environment").size());
-        assertEquals(3, d.path("options").path("environmentRenderers").size());
+        assertEquals(4, d.path("options").path("environmentRenderers").size());
+        boolean hasBlenderRenderer = false;
+        for (JsonNode r : d.path("options").path("environmentRenderers")) {
+            if ("blender-glb".equals(r.path("id").asText())) {
+                hasBlenderRenderer = true;
+            }
+        }
+        assertTrue(hasBlenderRenderer, "渲染器清单应包含 blender-glb（Blender 外观模型）");
         assertTrue(d.path("current").path("environment").asText().length() > 0);
         assertTrue(d.path("selection").asText().contains("env="),
                 "环境选择写进 components: 签名段，不改冻结 Schema");
         assertTrue(d.path("environmentReadOnly").asBoolean());
+    }
+
+    @Test
+    @DisplayName("V3-6: /models 提供 Blender 外观模型 glb（200 + model/gltf-binary），缺失/多段路径 404")
+    void modelsRouteServesBlenderGlb() throws Exception {
+        HttpResponse<byte[]> r = request("GET", "/models/three_story_building.glb", null, false);
+        assertEquals(200, r.statusCode());
+        String ct = r.headers().firstValue("Content-Type").orElse("");
+        assertTrue(ct.startsWith("model/gltf-binary"), "Content-Type 应为 model/gltf-binary，实际: " + ct);
+        byte[] data = bodyOf(r);
+        assertTrue(data.length > 1000, "glb 不应为空");
+        assertEquals("glTF", new String(data, 0, 4, StandardCharsets.US_ASCII));
+        assertEquals(404, request("GET", "/models/missing.glb", null, false).statusCode());
+        assertEquals(404, request("GET", "/models/sub/three_story_building.glb", null, false).statusCode());
     }
 
     @Test
