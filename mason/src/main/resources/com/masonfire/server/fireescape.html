@@ -756,6 +756,21 @@
                 </div>
                 <div id="cmdHint" style="font-size:11px; color:#888; line-height:1.5;"></div>
                 <div id="cmdStatus" style="font-size:12px; color:#bcd; line-height:1.5; margin-top:2px;"></div>
+                <!-- ★ V1.3 M6 AI 场景生成器：POST /llm/generate（生成→校验→错误回喂 ≤3 轮），
+                     成功产物落 scenarios/generated/，点「加载」走 /loadScenario?name=generated/<file>。 -->
+                <hr style="border:none; border-top:1px solid #2e3f50; margin:8px 0;">
+                <h3>🧪 AI 场景生成 <span id="genBadge" style="margin-left:6px; font-size:11px; font-weight:normal; color:#9cf;">--</span></h3>
+                <textarea id="genReq" rows="3" placeholder="用中文描述场景，例如：20m×15m 的开放办公室，40 人，北侧和南侧各一个 1.5m 出口，西北角起火 1500kW，用协同模块，最大步数 600" style="width:100%; box-sizing:border-box; background:#121a22; color:#eee; border:1px solid #3a4a5a; border-radius:4px; padding:4px; font-size:12px; resize:vertical;"></textarea>
+                <div style="display:flex; gap:6px; align-items:center; margin-top:4px;">
+                    <button id="genBtn" style="font-size:12px; padding:3px 10px; cursor:pointer;">✨ 生成场景</button>
+                    <span id="genStatus" style="font-size:11px; color:#9cf;">尚未生成</span>
+                </div>
+                <div id="genHint" style="font-size:11px; color:#888; line-height:1.5;"></div>
+                <div id="genHistory" style="font-size:11px; color:#bcd; line-height:1.5; margin-top:3px;"></div>
+                <div style="margin-top:6px;">
+                    <div style="font-size:12px; color:#9cf; margin-bottom:2px;">已生成场景（点「加载」切换仿真）</div>
+                    <div id="genList" style="font-size:12px; color:#bcd;">—</div>
+                </div>
             </div>
             </div>
             <div class="rp-page" id="rpPagePlan" style="display:none; gap: 0;">
@@ -7391,6 +7406,145 @@
     })();
 
     // ================================================================
+    // 8.7 V1.3 M6 AI 场景生成器控件（POST /llm/generate → 每轮尝试历史 → 一键加载）
+    // ================================================================
+    let genBusy = false;
+
+    function genRenderHistory(d) {
+        const box = document.getElementById('genHistory');
+        if (!box) return;
+        if (!d || !d.history || !d.history.length) { box.innerHTML = ''; return; }
+        box.innerHTML = '<div style="color:#9cf; margin:2px 0;">生成过程（' + d.history.length + ' 轮）：</div>'
+            + d.history.map(function (h) {
+                const ok = !!h.ok;
+                const lat = (h.latencyMs > 0) ? '（' + (h.latencyMs / 1000).toFixed(1) + 's）' : '';
+                return '<div style="display:flex; gap:4px; align-items:flex-start; margin:1px 0;">'
+                    + '<span style="color:' + (ok ? '#3cdc78' : '#f66') + '; flex:none;">第 ' + llmEsc(String(h.round)) + ' 轮 ' + (ok ? '✓' : '✗') + '</span>'
+                    + '<span style="flex:1; word-break:break-all; color:' + (ok ? '#8a8' : '#f8a') + ';">'
+                    + llmEsc(ok ? ('通过校验' + lat) : String(h.error || '未通过'))
+                    + '</span></div>';
+            }).join('');
+    }
+
+    function genRenderList(list) {
+        const el = document.getElementById('genList');
+        if (!el) return;
+        const arr = list || [];
+        if (!arr.length) { el.textContent = '（还没有生成过的场景）'; return; }
+        el.innerHTML = '';
+        arr.forEach(function (g) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; gap:6px; align-items:center; margin:2px 0;';
+            const sp = document.createElement('span');
+            sp.style.cssText = 'flex:1; word-break:break-all;';
+            sp.textContent = g.scenarioId || g.file || '';
+            const btn = document.createElement('button');
+            btn.className = 'gen-load-btn';
+            btn.setAttribute('data-name', g.name || ('generated/' + g.file));
+            btn.textContent = '加载';
+            btn.style.cssText = 'font-size:11px; padding:1px 8px; cursor:pointer;';
+            btn.onclick = function () { genLoadScenario(this.getAttribute('data-name')); };
+            row.appendChild(sp);
+            row.appendChild(btn);
+            el.appendChild(row);
+        });
+    }
+
+    function genRenderState(d) {
+        const badge = document.getElementById('genBadge');
+        const hint = document.getElementById('genHint');
+        const btn = document.getElementById('genBtn');
+        if (badge) {
+            badge.textContent = d && d.enabled ? '可用' : '未配置';
+            badge.style.color = d && d.enabled ? '#3cdc78' : '#9cf';
+        }
+        if (btn) {
+            btn.disabled = genBusy || !(d && d.enabled);
+            btn.style.opacity = btn.disabled ? 0.45 : 1;
+            btn.style.cursor = btn.disabled ? 'default' : 'pointer';
+        }
+        if (hint) {
+            hint.textContent = (d && d.hint) ? d.hint : '';
+        }
+    }
+
+    function genPollOnce() {
+        fetch('/llm/generate').then(function (r) { return r.json(); }).then(function (d) {
+            genRenderState(d);
+            if (d && d.generated) genRenderList(d.generated);
+            if (d && d.last && !genBusy) genRenderHistory(d.last);
+        }).catch(function () { /* 服务未加载/端点缺失时静默 */ });
+    }
+
+    function genRenderResult(d) {
+        const stEl = document.getElementById('genStatus');
+        if (!stEl || !d) return;
+        if (d.ok) {
+            stEl.style.color = '#3cdc78';
+            stEl.textContent = '生成成功：' + (d.scenarioId || '') + '（' + d.attempts + ' 轮 · ' + ((d.latencyMs || 0) / 1000).toFixed(1) + 's）';
+        } else {
+            stEl.style.color = '#f88';
+            stEl.textContent = '生成失败：' + (d.error || '未知原因');
+        }
+        genRenderHistory(d);
+    }
+
+    function runGenerate() {
+        if (genBusy) return;
+        const ta = document.getElementById('genReq');
+        const stEl = document.getElementById('genStatus');
+        const requirement = ta ? ta.value.trim() : '';
+        if (!requirement) {
+            if (stEl) { stEl.style.color = '#fa6'; stEl.textContent = '请先填写场景需求'; }
+            return;
+        }
+        genBusy = true;
+        const btn = document.getElementById('genBtn');
+        if (btn) { btn.disabled = true; btn.style.opacity = 0.45; }
+        if (stEl) { stEl.style.color = '#9cf'; stEl.textContent = '正在生成（最多 3 轮，单轮可能 15~45s，请稍候）…'; }
+        fetch('/llm/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requirement: requirement })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            genBusy = false;
+            genRenderResult(d);
+            if (d.ok) {
+                addLog('AI 场景生成成功：' + (d.scenarioId || '') + '（' + d.attempts + ' 轮，' + ((d.latencyMs || 0) / 1000).toFixed(1) + 's）', 'info');
+            } else {
+                addLog('AI 场景生成失败：' + (d.error || '未知原因'), 'warn');
+            }
+            genPollOnce();
+        }).catch(function (e) {
+            genBusy = false;
+            if (stEl) { stEl.style.color = '#f88'; stEl.textContent = '生成请求失败：' + e; }
+            addLog('AI 场景生成请求失败：' + e, 'error');
+            genPollOnce();
+        });
+    }
+
+    function genLoadScenario(name) {
+        if (!name) return;
+        fetch('/loadScenario?name=' + encodeURIComponent(name), { method: 'GET' })
+            .then(function (r) { return r.json(); }).then(function (d) {
+                if (!d || !d.ok) {
+                    addLog('加载生成场景失败：' + ((d && d.error) || '未知原因'), 'warn');
+                    return;
+                }
+                addLog('已加载生成场景：' + (d.scenario || name), 'info');
+                fetchState();
+                if (typeof loadMapList === 'function') {
+                    try { loadMapList(); } catch (e) { /* 列表刷新失败不影响加载 */ }
+                }
+            }).catch(function (e) { addLog('加载生成场景请求失败：' + e, 'error'); });
+    }
+
+    (function initGeneratorPanel() {
+        const btn = document.getElementById('genBtn');
+        if (btn) btn.onclick = runGenerate;
+    })();
+
+    // ================================================================
     // 9. 启动运行！
     // ================================================================
     setTimeout(resizeCanvas, 100);
@@ -7435,6 +7589,7 @@
     // ★ V1.3：AI 态势分析侧栏轮询（未配置 key 时服务端只回 disabled，开销仅一次本地请求）
     pollLlmAdvice();
     pollCommander();
+    genPollOnce();
 
     // ★ 默认加载简单矩形房间(用户核心需求: 观察烟和火焰模型)
     if (buildingGroup) { scene.remove(buildingGroup); buildingGroup = null; }

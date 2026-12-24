@@ -89,6 +89,22 @@ class LlmGenerateEndpointsTest {
     }
 
     @Test
+    @DisplayName("M6 前端护栏：首页包含「AI 场景生成」面板（输入框 / 生成按钮 / 尝试历史 / 已生成列表 / 加载端点）")
+    void pageContainsGeneratorPanel() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/")).timeout(Duration.ofSeconds(10)).GET().build();
+        HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode());
+        String html = new String(r.body(), StandardCharsets.UTF_8);
+        for (String marker : new String[]{
+                "id=\"genReq\"", "id=\"genBtn\"", "id=\"genStatus\"", "id=\"genHistory\"", "id=\"genList\"",
+                "gen-load-btn", "function runGenerate", "function genRenderHistory",
+                "function genLoadScenario", "function genPollOnce", "genPollOnce();",
+                "'/llm/generate'", "/loadScenario?name="}) {
+            assertTrue(html.contains(marker), "首页应包含场景生成面板标记: " + marker);
+        }
+    }
+
+    @Test
     @DisplayName("未配置 key：GET /llm/generate 返回 enabled=false + 配置提示 + 空列表")
     void getDisabledWithoutKey() throws Exception {
         assumeTrue(!keyConfigured(), "本机配置了真实 MASON_LLM_API_KEY，跳过无 key 断言");
