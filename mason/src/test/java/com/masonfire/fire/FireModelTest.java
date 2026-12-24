@@ -1,5 +1,7 @@
 package com.masonfire.fire;
 
+import com.masonfire.core.DivergenceGuard;
+
 import com.masonfire.spi.FireBlockChange;
 
 import com.masonfire.TestFixtures;

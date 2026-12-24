@@ -1,5 +1,7 @@
 package com.masonfire.fire;
 
+import com.masonfire.core.DivergenceGuard;
+
 import com.masonfire.TestFixtures;
 import com.masonfire.config.ScenarioConfig;
 import com.masonfire.grid.Grid2D;

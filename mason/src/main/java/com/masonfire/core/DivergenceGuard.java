@@ -1,7 +1,11 @@
-package com.masonfire.fire;
+package com.masonfire.core;
 
 /**
  * PRD-PROD v2.6 FR-04「发散判据（SIM-001 统一定义，火焰与烟气共用）」。
+ *
+ * <p>V1.2：本判据属内核级仿真约束（火焰与烟气共用、由 SimEngine 捕获并终止仿真），
+ * 不属火灾领域知识，故 2026-12 从 com.masonfire.fire 迁入 com.masonfire.core。
+ * 领域模型（DefaultFireModel / DefaultSmokeModel）调用它属于合法的「领域 → 内核」方向。
  *
  * <p>任一步出现下列任一情况即判定发散，由 SimEngine 终止仿真、保存现场、
  * 输出 manifest 与日志：
