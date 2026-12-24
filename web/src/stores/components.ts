@@ -13,6 +13,7 @@ import { getApiBase, postJson, rawFetch } from '@/api/http'
 import { addLog } from '@/stores/ui'
 import { stageGetEnvRenderer, stageOnEngineSwitch, stageSetEnvRenderer } from '@/stores/bridge'
 import { refreshModuleInfo } from '@/stores/intervention'
+import { syncModelPickFromRenderer } from '@/stores/model'
 
 export interface CompOptionItem {
   id: string
@@ -310,7 +311,11 @@ export async function applyComponents(): Promise<void> {
   if (Object.keys(agentOpts).length) payload.opts = agentOpts
   const rendererId = comp.envRenderer
   const prevRenderer = stageGetEnvRenderer()
-  if (rendererId && rendererId !== prevRenderer) stageSetEnvRenderer(rendererId)
+  if (rendererId && rendererId !== prevRenderer) {
+    stageSetEnvRenderer(rendererId)
+    // V3-7b：弹窗里换渲染器时同步顶栏模型下拉（教学楼/外观模型/BIM）
+    syncModelPickFromRenderer()
+  }
 
   // 只换渲染器：纯前端视图，无需打扰后端，也不需要重建仿真
   if (Object.keys(payload).length === 0) {

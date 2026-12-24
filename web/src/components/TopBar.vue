@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { activeEngine, engAbsBase, openEngineModal } from '@/stores/engine'
-import { modelLabel, modelMode, switchModel } from '@/stores/model'
-import { addLog } from '@/stores/ui'
+import { modelLabel, modelPick, switchModelPick, type ModelPick } from '@/stores/model'
 
 const engineName = computed(() => activeEngine()?.name || '未设置')
 
@@ -11,12 +10,10 @@ function engineTitle(): string {
   return '引擎设置（当前：' + (e ? e.name : '未设置') + (e ? ' @ ' + engAbsBase(e) : '') + '）'
 }
 
-// V3-2：切模式 = 渲染层清理/重建楼体 + 背景与粒子混合模式 + 下发 map_* 命令（见 stores/model.ts）
-function onModelChange(): void {
-  const mode = modelMode.value
-  if (mode !== 'building' && mode !== 'simple') return
-  addLog(mode === 'building' ? '🏢 切换到BIM大楼模型' : '🏠 切换到简单矩形房间 (20x14x8)', 'info')
-  switchModel(mode, { announce: false })
+// V3-7b：顶栏模型下拉直接可选 Blender 模型（教学楼精细 / 三层小楼 / BIM glTF）
+function onModelChange(ev: Event): void {
+  const pick = ((ev.target as HTMLSelectElement | null)?.value || 'building') as ModelPick
+  switchModelPick(pick)
 }
 </script>
 
@@ -30,9 +27,11 @@ function onModelChange(): void {
     >
       ⚙️ 引擎：{{ engineName }}
     </button>
-    <select id="modelSelect" v-model="modelMode" @change="onModelChange">
+    <select id="modelSelect" :value="modelPick" @change="onModelChange">
       <option value="simple">🏠 简单矩形房间</option>
       <option value="building">🏢 BIM 大楼模型</option>
+      <option value="blender">🧱 Blender 外观模型（三层小楼）</option>
+      <option value="teaching">🎓 Blender 教学楼（精细）</option>
     </select>
     <div class="model-name">📌 当前模型: <span id="currentModel">{{ modelLabel }}</span></div>
   </div>

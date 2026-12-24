@@ -153,7 +153,9 @@ await sleep(1200);
 const gateDock = await ev(`(async () => {
   for (let i = 0; i < 60; i++) {
     const p = (window.__perfDebug ? window.__perfDebug() : {}).polls || {};
-    if (p.skipped && (p.skipped.analyst || 0) > 0 && (p.skipped.commander || 0) > 0 && (p.skipped.generator || 0) > 0) break;
+    const skipOk = p.skipped && (p.skipped.analyst || 0) > 0 && (p.skipped.commander || 0) > 0 && (p.skipped.generator || 0) > 0;
+    const stateOk = p.runs && (p.runs.state || 0) > 0;
+    if (skipOk && stateOk) break;
     await new Promise(r => setTimeout(r, 250));
   }
   return JSON.stringify(window.__perfDebug ? window.__perfDebug().polls : null);
@@ -406,8 +408,13 @@ const blender = await ev(`(async () => {
     if (info && info.buildingSource === null && info.building === false && i > 8) break; // noai：回退后无楼体
   }
   h.setEnvRenderer(prev);
-  await new Promise(r => setTimeout(r, 600));
-  const back = window.__stageInfo ? window.__stageInfo() : null;
+  let back = null;
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    back = window.__stageInfo ? window.__stageInfo() : null;
+    if (back && back.buildingSource === prev) break;
+    if (back && back.building === false && i > 10) break; // noai：无 /models 路由
+  }
   return JSON.stringify({ ok: true, prev, info, back: back ? { src: back.buildingSource, building: back.building } : null });
 })()`);
 console.log('blender      :', blender);
@@ -453,6 +460,32 @@ const teaching = await ev(`(async () => {
 })()`);
 console.log('teaching     :', teaching);
 
+// V3-7b：顶栏模型下拉直接可选 Blender 模型（教学楼精细 / 外观模型），不必进引擎弹窗
+const topModel = await ev(`(async () => {
+  const s = document.getElementById('modelSelect');
+  if (!s) return JSON.stringify({ ok: false, why: 'no select' });
+  const opts = Array.from(s.options).map(o => o.value);
+  const label = () => ((document.getElementById('currentModel') || {}).textContent || '').trim();
+  s.value = 'teaching'; s.dispatchEvent(new Event('change', { bubbles: true }));
+  let info = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    info = window.__stageInfo ? window.__stageInfo() : null;
+    if (info && info.buildingSource === 'teaching-glb') break;
+    if (info && info.building === false && i > 12) break; // noai 桩回退
+  }
+  const labelTeaching = label();
+  const srcTeaching = info && info.buildingSource;
+  s.value = 'building'; s.dispatchEvent(new Event('change', { bubbles: true }));
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    info = window.__stageInfo ? window.__stageInfo() : info;
+    if (info && info.buildingSource === 'bim-glb') break;
+  }
+  return JSON.stringify({ ok: true, opts, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null });
+})()`);
+console.log('topModel     :', topModel);
+
 const checks = [];
 const push = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
 const sh = JSON.parse(shell);
@@ -485,6 +518,12 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
       JSON.stringify(tg.info && { src: tg.info.buildingSource, b: tg.info.building }));
     push('teaching-glb-cutaway', tg.cut && tg.cut.shell > 0 && tg.cut.shellHidden === tg.cut.shell && tg.cut.inner > 0 && tg.cut.innerHidden === 0 &&
       tg.cut.groupVisible === true && tg.cut.restored === tg.cut.shellN, JSON.stringify(tg.cut));
+    const tm = JSON.parse(topModel);
+    push('top-model-blender-options', tm.ok && tm.opts.indexOf('blender') >= 0 && tm.opts.indexOf('teaching') >= 0, JSON.stringify(tm.opts));
+    push('top-model-teaching-loads', tm.ok && tm.srcTeaching === 'teaching-glb' && tm.labelTeaching.indexOf('教学楼') >= 0,
+      JSON.stringify({ src: tm.srcTeaching, label: tm.labelTeaching }));
+    push('top-model-back-bim', tm.ok && tm.info && tm.info.buildingSource === 'bim-glb' && tm.labelBack === 'BIM大楼模型',
+      JSON.stringify({ src: tm.info && tm.info.buildingSource, label: tm.labelBack }));
   }
 }
 
