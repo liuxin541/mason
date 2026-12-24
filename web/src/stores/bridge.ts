@@ -2,7 +2,7 @@
  * 渲染层桥（V3-2）：组件/store 不直接 import three 场景类，统一经此单例调用当前挂载的 RenderStage。
  * 这样 TopBar（模型下拉）、ControlBar（重置/3D 适配）、engine store（切引擎钩子）、App（/state、/smokeVolume）解耦。
  */
-import type { ModelMode, RenderStage } from '@/render3d/stage'
+import type { ModelMode, RenderStage, StageCamInfo } from '@/render3d/stage'
 import type { SmokeVolumeData } from '@/render3d/types'
 
 let stage: RenderStage | null = null
@@ -42,4 +42,14 @@ export function stageSetEnvRenderer(id: string): void {
 
 export function stageGetEnvRenderer(): string {
   return stage ? stage.getEnvRenderer() : 'bim-glb'
+}
+
+/** 相机快照（平面图相机标记用）；渲染层未挂载时返回 null */
+export function stageGetCamInfo(): StageCamInfo | null {
+  return stage ? stage.getCamInfo() : null
+}
+
+/** 平面图点击定位主视图 */
+export function stageFocusVoxel(vx: number, vy: number, floorZ: number): void {
+  stage?.focusVoxel(vx, vy, floorZ)
 }

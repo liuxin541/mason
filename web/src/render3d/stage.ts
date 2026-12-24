@@ -36,8 +36,21 @@ export interface StageInfo {
   canvasH: number
 }
 
+/** 平面图相机标记 / 点击定位所需的相机快照（V3-3b） */
+export interface StageCamInfo {
+  x: number
+  z: number
+  yaw: number
+  walkMode: boolean
+  dx: number
+}
+
 export interface RenderStage {
   setState(d: RenderState): void
+  /** 相机快照（平面图相机标记） */
+  getCamInfo(): StageCamInfo
+  /** 点击平面图定位主视图（旧页 focusMainView） */
+  focusVoxel(vx: number, vy: number, floorZ: number): void
   applySmokeVolume(data: SmokeVolumeData): void
   setModelMode(mode: ModelMode): void
   frameScene(d?: RenderState | null): void
@@ -1063,6 +1076,32 @@ class RenderStageImpl implements RenderStage {
     this.renderer.setClearColor(targetBg, 1)
     this.scene.background = null
     this.renderer.render(this.scene, this.camera)
+  }
+
+  getCamInfo(): StageCamInfo {
+    return {
+      x: this.camera.position.x,
+      z: this.camera.position.z,
+      yaw: this.camera.rotation.y,
+      walkMode: this.walkMode,
+      dx: this.dx
+    }
+  }
+
+  /** 旧页 focusMainView：体素坐标 → 主视图（飞行模式直接移动相机；观察模式 OrbitControls 聚焦） */
+  focusVoxel(vx: number, vy: number, floorZ: number): void {
+    const targetX = vx * this.dx
+    const targetZ = vy * this.dx
+    const targetY = floorZ * this.dx + 2
+    if (this.walkMode && this.pointerLockControls) {
+      this.pointerLockControls.getObject().position.set(targetX, targetY, targetZ)
+      addLog(`🎯 飞行至 (${targetX.toFixed(1)}, ${targetY.toFixed(1)}, ${targetZ.toFixed(1)})`, 'info')
+    } else {
+      this.controls.target.set(targetX, floorZ * this.dx, targetZ)
+      this.camera.position.set(targetX + 15, floorZ * this.dx + 15, targetZ + 15)
+      this.controls.update()
+      addLog(`🎯 主视图聚焦到体素 (${vx}, ${vy}, z=${floorZ})`, 'info')
+    }
   }
 
   getInfo(): StageInfo {

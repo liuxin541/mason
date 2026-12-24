@@ -13,6 +13,8 @@ import { iv } from '@/stores/intervention'
 import { redrawDoseChart } from '@/stores/dose'
 import AiPanel from '@/components/AiPanel.vue'
 import InterventionDock from '@/components/InterventionDock.vue'
+import PlanPanel from '@/components/PlanPanel.vue'
+import { planOnShow } from '@/stores/plan'
 
 const TABS: { id: RpTab; label: string }[] = [
   { id: 'dock', label: '🎯 干预台' },
@@ -27,6 +29,8 @@ function onTab(tab: RpTab): void {
   if (tab === 'ai') kickTask('analyst')
   // 隐藏时画布 clientWidth=0，切回干预台必须按新宽度重画一次（旧页 rpShow('dock') → drawDoseChart）
   if (tab === 'dock') void nextTick(() => redrawDoseChart())
+  // 切到平面图页时画布才拿到真实尺寸：重设 canvas 物理像素并重绘（旧页 rpShow('plan') → ensurePlanViewReady + drawMinimap）
+  if (tab === 'plan') void nextTick(() => planOnShow())
 }
 
 const infoHtml = computed(() => {
@@ -91,19 +95,7 @@ const infoHtml = computed(() => {
     </div>
 
     <div class="rp-page" id="rpPagePlan" :style="{ display: ui.rpTab === 'plan' ? 'flex' : 'none', gap: 0 }">
-      <div class="plan-box" style="flex: 1 1 auto; min-height: 0;">
-        <h3>🗺️ 楼层平面图</h3>
-        <div id="floor-info-bar">
-          <span id="fi-floor" class="fi-pill">F1 层</span>
-          <span class="fi-item">📐 建筑面积: <strong id="fi-area">--</strong> m²</span>
-          <span class="fi-item">👥 人员: <strong id="fi-persons">--</strong></span>
-          <span class="fi-item">🚪 出口: <strong id="fi-exits">--</strong></span>
-          <span class="fi-item" id="fi-status-wrap">⚠️ 状态: <strong id="fi-status">正常</strong></span>
-        </div>
-        <div style="font-size: 12px; color: #888; padding: 10px 4px;">
-          楼层平面图（小地图 / 楼层缩略条 / 图例 / 放大查看 / 房间监控）将在 V3-3 迁入。
-        </div>
-      </div>
+      <PlanPanel />
     </div>
   </div>
 </template>

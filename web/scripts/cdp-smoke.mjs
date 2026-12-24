@@ -228,6 +228,103 @@ if (engine === 'new') {
 }
 await ev(`document.getElementById('engCancelBtn').click()`);
 
+// V3-3b：平面图页（楼层信息条 / 小地图 / 工具栏 / 缩略条 / 放大弹窗 / 点击定位）
+await ev(`document.querySelector('#rpTabs .rp-tab[data-rp="plan"]').click()`);
+await sleep(1600);
+const plan = await ev(`JSON.stringify((() => {
+  const t = id => { const e = document.getElementById(id); return e ? (e.textContent || '').trim() : null; };
+  const cv = document.getElementById('minimap');
+  const pd = (typeof window.__planDebug === 'function') ? window.__planDebug() : null;
+  const paintStats = c => {
+    if (!c || !c.width || !c.height) return { w: 0, h: 0, painted: -1 };
+    let painted = -1;
+    try {
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0, tot = 0;
+      for (let i = 0; i < d.length; i += 4 * 97) { tot++; if (d[i] > 20 || d[i+1] > 20 || d[i+2] > 20) n++; }
+      painted = tot ? Math.round(100 * n / tot) : 0;
+    } catch (e) { painted = -2; }
+    return { w: c.width, h: c.height, cw: c.clientWidth, painted };
+  };
+  const strip = document.getElementById('floor-thumb-strip');
+  return {
+    pageDisplay: (document.getElementById('rpPagePlan') || { style: {} }).style.display,
+    minimap: paintStats(cv),
+    toolButtons: ['btn-legend','btn-grid','btn-overlay','btn-scale','btn-fit','btn-focus','btn-zoom','btn-monitor'].filter(id => document.getElementById(id)).length,
+    floorControls: ['floor-down','floor-up','floor-label'].filter(id => document.getElementById(id)).length,
+    fiFloor: t('fi-floor'), fiArea: t('fi-area'), fiPersons: t('fi-persons'), fiExits: t('fi-exits'), fiStatus: t('fi-status'),
+    fiStatusClass: (document.getElementById('fi-status') || {}).className,
+    floorLabel: t('floor-label'),
+    thumbCanvases: strip ? strip.querySelectorAll('canvas').length : -1,
+    thumbDisplay: strip ? strip.style.display : null,
+    legendDisplay: (document.getElementById('minimap-legend') || { style: {} }).style.display,
+    zoomModalDisplay: (document.getElementById('zoom-modal') || { style: {} }).style.display,
+    pd: pd ? { floors: pd.floors, floorRange: pd.floorRange, currentFloorZ: pd.currentFloorZ, scale: pd.scale, hasData: pd.hasData, thumbCount: pd.thumbCount, floorLabel: pd.floorLabel } : null
+  };
+})())`);
+console.log('plan         :', plan);
+
+// 平面图交互：图例开关 → 点击小地图定位（相机移动）→ 放大弹窗（打开/悬停/切层/ESC）→ 悬停体素提示
+const planX = await ev(`(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const cv = document.getElementById('minimap');
+  const camBefore = (() => { try { const h = window.__mason3d(); return { x: h.camera.position.x, z: h.camera.position.z }; } catch (e) { return null; } })();
+  document.getElementById('btn-legend').click();
+  await sleep(120);
+  const legendAfter = (document.getElementById('minimap-legend') || { style: {} }).style.display;
+  document.getElementById('btn-legend').click();
+  const rect = cv.getBoundingClientRect();
+  const cx = rect.left + rect.width * 0.45, cy = rect.top + rect.height * 0.45;
+  cv.dispatchEvent(new MouseEvent('mousemove', { clientX: cx, clientY: cy, bubbles: true }));
+  await sleep(120);
+  const tip = document.getElementById('minimap-tooltip');
+  const tipShow = tip ? tip.style.display : null;
+  const tipHtml = tip ? tip.innerHTML : '';
+  cv.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+  cv.dispatchEvent(new MouseEvent('click', { clientX: cx, clientY: cy, bubbles: true }));
+  await sleep(450);
+  const camAfter = (() => { try { const h = window.__mason3d(); return { x: h.camera.position.x, z: h.camera.position.z }; } catch (e) { return null; } })();
+  document.getElementById('btn-zoom').click();
+  await sleep(750);
+  const zc = document.getElementById('zoom-canvas');
+  let zp = -1;
+  if (zc && zc.width && zc.height) {
+    try {
+      const d = zc.getContext('2d').getImageData(0, 0, zc.width, zc.height).data;
+      let n = 0, tot = 0;
+      for (let i = 0; i < d.length; i += 4 * 97) { tot++; if (d[i] > 20 || d[i+1] > 20 || d[i+2] > 20) n++; }
+      zp = tot ? Math.round(100 * n / tot) : 0;
+    } catch (e) { zp = -2; }
+  }
+  const zoomOpen = {
+    display: (document.getElementById('zoom-modal') || { style: {} }).style.display,
+    canvas: zc ? { w: zc.width, h: zc.height } : null, painted: zp,
+    floorLabel: ((document.getElementById('zoom-floor-label') || {}).textContent || '').trim()
+  };
+  // 放大弹窗悬停 tooltip
+  const zr = zc.getBoundingClientRect();
+  zc.dispatchEvent(new MouseEvent('mousemove', { clientX: zr.left + zr.width * 0.5, clientY: zr.top + zr.height * 0.5, bubbles: true }));
+  await sleep(150);
+  const ztip = document.getElementById('zoom-tooltip');
+  const zoomTip = { show: ztip ? ztip.style.display : null, html: ztip ? ztip.innerHTML : '' };
+  // 楼层切换（多层时标签变化；单层时保持 F1）
+  const fl0 = zoomOpen.floorLabel;
+  document.getElementById('zoom-floor-up').click();
+  await sleep(120);
+  const fl1 = ((document.getElementById('zoom-floor-label') || {}).textContent || '').trim();
+  document.getElementById('zoom-fit').click();
+  await sleep(120);
+  // ESC 关闭
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await sleep(180);
+  const afterEsc = (document.getElementById('zoom-modal') || { style: {} }).style.display;
+  // 监控按钮在旧页默认停用：点击只提示（不应抛错/打开弹窗）
+  document.getElementById('btn-monitor').click();
+  await sleep(80);
+  return JSON.stringify({ legendAfter, tipShow, tipHtml, camBefore, camAfter, zoomOpen, zoomTip, fl0, fl1, afterEsc });
+})()`);
+console.log('planX        :', planX);
+
 const checks = [];
 const push = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); };
 const sh = JSON.parse(shell);
@@ -337,6 +434,45 @@ if (engine === 'new') {
   push('comp-unsupported-notice', e.compText.indexOf('没有 /components 接口') >= 0, e.compText);
   push('comp-buttons-disabled', e.applyDisabled === true && e.hotDisabled === true, JSON.stringify({ a: e.applyDisabled, h: e.hotDisabled }));
 }
+
+// V3-3b：平面图 DOM 契约 + 绘制 + 交互（三引擎同构：legacy/noai 也有 /state 网格或空场景）
+const pl = JSON.parse(plan);
+push('plan-tab-shows-flex', pl.pageDisplay === 'flex', pl.pageDisplay);
+push('plan-minimap-sized', pl.minimap && pl.minimap.w >= 200 && pl.minimap.h >= 200 && pl.minimap.cw > 0, JSON.stringify(pl.minimap));
+push('plan-toolbar-8-buttons', pl.toolButtons === 8 && pl.floorControls === 3, pl.toolButtons + '/' + pl.floorControls);
+push('plan-floor-info-bar', !!pl.fiFloor && /^F\d+ 层$/.test(pl.fiFloor) && pl.fiArea !== '--' && pl.fiArea !== '' && pl.floorLabel === 'F1', JSON.stringify({ f: pl.fiFloor, a: pl.fiArea, l: pl.floorLabel }));
+push('plan-initial-legend-hidden', pl.legendDisplay === 'none' || pl.legendDisplay === '', pl.legendDisplay);
+push('plan-zoom-modal-initial-hidden', pl.zoomModalDisplay === 'none' || pl.zoomModalDisplay === '', pl.zoomModalDisplay);
+push('plan-debug-exposed', !!pl.pd && pl.pd.hasData === true && Array.isArray(pl.pd.floors) && pl.pd.floors.length >= 1, JSON.stringify(pl.pd && pl.pd.floors));
+if (engine === 'new') {
+  // 楼层数与场景有关（单层场景 floors=[0]；多层场景 floors>1 且有缩略条）——校验「缩略条数与楼层数一致、显示规则正确」
+  const nf = pl.pd ? pl.pd.floors.length : 0;
+  push('plan-floors-thumbs-consistent', nf >= 1 && pl.thumbCanvases === nf && pl.thumbDisplay === (nf > 1 ? 'flex' : 'none'), JSON.stringify({ floors: pl.pd && pl.pd.floors, thumbs: pl.thumbCanvases, disp: pl.thumbDisplay }));
+  push('plan-minimap-painted', pl.minimap && pl.minimap.painted >= 5, String(pl.minimap && pl.minimap.painted));
+} else if (engine === 'legacy') {
+  push('plan-legacy-thumbs-consistent', pl.pd && pl.thumbCanvases === pl.pd.floors.length && pl.thumbDisplay === (pl.pd.floors.length > 1 ? 'flex' : 'none'), JSON.stringify({ floors: pl.pd && pl.pd.floors, thumbs: pl.thumbCanvases, disp: pl.thumbDisplay }));
+  push('plan-minimap-painted', pl.minimap && pl.minimap.painted >= 2, String(pl.minimap && pl.minimap.painted));
+} else {
+  // noai 桩：/state 已给出空网格？→ 有数据时能画，无数据时平面图保持初始（不报错）
+  push('plan-noai-safe', pl.pageDisplay === 'flex' && pl.minimap && pl.minimap.painted >= 0, JSON.stringify(pl.minimap));
+}
+const px = JSON.parse(planX);
+push('plan-legend-toggle', px.legendAfter === 'block', px.legendAfter);
+push('plan-minimap-tooltip', px.tipShow === 'block' && (px.tipHtml || '').indexOf('体素(') === 0, px.tipShow + ' / ' + (px.tipHtml || '').slice(0, 50));
+push('plan-click-focus-camera', px.camBefore && px.camAfter && (Math.abs(px.camAfter.x - px.camBefore.x) > 0.01 || Math.abs(px.camAfter.z - px.camBefore.z) > 0.01), JSON.stringify({ b: px.camBefore, a: px.camAfter }));
+// noai 桩是极小空场景（墙线只占 ~1% 像素），只要求画布已按弹窗尺寸建立并完成绘制（painted>=0）
+push('plan-zoom-opens-painted', px.zoomOpen.display === 'flex' && px.zoomOpen.canvas && px.zoomOpen.canvas.w >= 300 && px.zoomOpen.canvas.h >= 200 && px.zoomOpen.painted >= (engine === 'noai' ? 0 : 5), JSON.stringify(px.zoomOpen));
+push('plan-zoom-tooltip', px.zoomTip.show === 'block' && (px.zoomTip.html || '').indexOf('温度') >= 0, px.zoomTip.show + ' / ' + (px.zoomTip.html || '').slice(0, 50));
+push('plan-zoom-esc-closes', px.afterEsc === 'none', px.afterEsc);
+if (engine === 'new') {
+  // 多层场景：▲ 应切到 F2；单层场景：保持 F1（不越界）
+  if (pl.pd && pl.pd.floors.length > 1) push('plan-zoom-floor-step', px.fl0 === 'F1' && px.fl1 === 'F2', px.fl0 + '→' + px.fl1);
+  else push('plan-zoom-floor-single-stays', px.fl0 === 'F1' && px.fl1 === 'F1', px.fl0 + '→' + px.fl1);
+}
+
+// 截图前回到平面图页（让截图展示 V3-3b 交付面）
+await ev(`document.querySelector('#rpTabs .rp-tab[data-rp="plan"]').click()`);
+await sleep(500);
 
 const external = requests.filter(u => !/^(https?:\/\/(127\.0\.0\.1|localhost)([:/]|$)|data:|blob:|about:)/.test(u));
 push('no-external-requests', external.length === 0, JSON.stringify(external.slice(0, 5)));

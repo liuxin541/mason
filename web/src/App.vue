@@ -26,6 +26,7 @@ import { setActiveStage, stageApplySmokeVolume } from '@/stores/bridge'
 import { applyInitialModelMode } from '@/stores/model'
 import { doseSample } from '@/stores/dose'
 import { psDeepLink, refreshGuidance, refreshModuleInfo } from '@/stores/intervention'
+import { planOnState } from '@/stores/plan'
 import type { DoseStateLike } from '@/core/MasonDose'
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -63,6 +64,12 @@ onMounted(() => {
     // V3-3：剂量采样（同一步去重）与指挥广播出口/状态回显
     doseSample(d as unknown as DoseStateLike)
     refreshGuidance(d as unknown as Parameters<typeof refreshGuidance>[0])
+    // V3-3b：平面图（楼层检测 / 小地图 / 缩略条 / 楼层信息条 / 放大弹窗）
+    try {
+      planOnState(d as unknown as Parameters<typeof planOnState>[0])
+    } catch (e) {
+      console.error('[plan] onState', e)
+    }
   })
   setEngineSwitchHook(() => {
     stage?.onEngineSwitch()
