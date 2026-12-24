@@ -11,7 +11,7 @@ import java.util.List;
  * <b>仅供可视化</b>的 {@link Solid3D} 表。{@link PlanExtractor} 只消费 2D 部分，
  * 因此 {@link #without3D()} 可用于降级 / 回归对照而不会改变网格（docs/spec/ifc-subset-v1.md §7）。
  */
-public final class BuildingGeometry {
+public final class BuildingGeometry implements com.masonfire.spi.SceneGeometry {
 
     private final String schema;
     private final String inputHash;

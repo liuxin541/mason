@@ -414,7 +414,7 @@ public final class SimHttpServer {
         /** 构造环境构件输入：只读 cfg / grid / geometry / ifc_output，绝不改仿真状态。 */
         EnvironmentInput environmentInput() {
             return new EnvironmentInput(cfg, ctx == null ? null : ctx.grid,
-                    ctx == null ? null : ctx.geometry, EnvironmentSpec.defaultBimDir());
+                    ctx == null ? null : (BuildingGeometry) ctx.geometry, EnvironmentSpec.defaultBimDir());
         }
 
         /**
@@ -477,7 +477,7 @@ public final class SimHttpServer {
         EnvironmentSpec buildEnvironment(ScenarioConfig c, SimContext cctx) {
             EnvironmentInput in = new EnvironmentInput(c,
                     cctx == null ? null : cctx.grid,
-                    cctx == null ? null : cctx.geometry,
+                    cctx == null ? null : (BuildingGeometry) cctx.geometry,
                     EnvironmentSpec.defaultBimDir());
             String id = selEnv == null ? EnvironmentRegistry.defaultIdFor(in) : selEnv;
             try {
@@ -2541,7 +2541,7 @@ public final class SimHttpServer {
             ArrayNode solids = mapper.createArrayNode();
             ArrayNode storeys = mapper.createArrayNode();
             ArrayNode warnings = mapper.createArrayNode();
-            BuildingGeometry g = controller.ctx == null ? null : controller.ctx.geometry;
+            BuildingGeometry g = controller.ctx == null ? null : (BuildingGeometry) controller.ctx.geometry;
             boolean available = g != null && g.has3D();
 
             root.put("available", available);

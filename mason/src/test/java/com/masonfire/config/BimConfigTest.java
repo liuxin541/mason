@@ -135,7 +135,7 @@ class BimConfigTest {
             assertEquals(cfg.grid.nx.intValue(), ctx.grid.nx());
             assertEquals(cfg.grid.ny.intValue(), ctx.grid.ny());
             assertNotNull(ctx.geometry);
-            assertTrue(ctx.geometry.has3D());
+            assertTrue(((com.masonfire.bim.BuildingGeometry) ctx.geometry).has3D());
             // 仿真状态严格 2D：cellType 数组长度恰为 nx*ny，无 z 维
             assertEquals(ctx.grid.nx() * ctx.grid.ny(), ctx.grid.size());
             assertEquals("grid2d", ctx.manifest.spatialModel);

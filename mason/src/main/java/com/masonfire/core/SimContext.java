@@ -3,7 +3,7 @@ package com.masonfire.core;
 import com.masonfire.spi.FireBlockChange;
 
 import com.masonfire.agent.AgentModule;
-import com.masonfire.bim.BuildingGeometry;
+import com.masonfire.spi.SceneGeometry;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
@@ -44,7 +44,7 @@ public final class SimContext implements AutoCloseable {
     public final double dt;
     public final AgentModule agentModule;
     /** 阶段 B / B4：BIM 3D 几何表（仅可视化消费）；非 BIM 场景为 null。 */
-    public final BuildingGeometry geometry;
+    public final SceneGeometry geometry;
     /** 步数预算体检（只读）：按几何与基础速度推出的参考步数，供面板/日志对照 maxSteps。 */
     public final int stepBudgetEstimate;
 
@@ -201,7 +201,7 @@ public final class SimContext implements AutoCloseable {
      */
     public SimContext(ScenarioConfig cfg, Path outRoot, String runTag, Path logDir,
                       java.util.Map<String, String> agentOpts,
-                      Grid2D grid, BuildingGeometry geometry,
+                      Grid2D grid, SceneGeometry geometry,
                       com.masonfire.spi.FireModel fire,
                       com.masonfire.spi.SmokeModel smoke,
                       AgentModule agentModule) throws Exception {
