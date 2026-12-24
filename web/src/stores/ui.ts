@@ -36,6 +36,7 @@ let seq = 0
 export function addLog(msg: string, type = 'info'): void {
   const t = new Date().toLocaleTimeString()
   if (type === 'error') console.error(`[${t}] ${msg}`)
+  else if (type === 'warn') console.warn(`[${t}] ${msg}`)
   else console.log(`[${t}] ${msg}`)
   log.items.push({ id: ++seq, time: t, msg, type })
   if (log.items.length > 200) log.items.splice(0, log.items.length - 200)

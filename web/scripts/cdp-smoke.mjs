@@ -59,6 +59,29 @@ const shell = await ev(`JSON.stringify({
 })`);
 console.log('shell        :', shell);
 
+// V3-2：正式 three 渲染层（window.__mason3d / __stageInfo / __frameScene + loadingTip + 默认 BIM 模式）
+const three = await ev(`JSON.stringify((() => {
+  const h = (typeof window.__mason3d === 'function') ? window.__mason3d() : null;
+  const info = (typeof window.__stageInfo === 'function') ? window.__stageInfo() : null;
+  const tip = document.getElementById('loadingTip');
+  const r = h && h.renderer ? h.renderer.info.render : null;
+  return {
+    hasHandle: !!h,
+    hasInfo: !!info,
+    hasFrameFn: typeof window.__frameScene === 'function' && !!(h && typeof h.frameScene === 'function'),
+    frames: r ? r.frame : -1,
+    triangles: r ? r.triangles : -1,
+    sceneChildren: h && h.scene ? h.scene.children.length : -1,
+    hasCamera: !!(h && h.camera && isFinite(h.camera.position.x)),
+    hasControls: !!(h && h.controls && h.controls.target),
+    loadingTipDisplay: tip ? tip.style.display : null,
+    modelSelect: (document.getElementById('modelSelect') || {}).value,
+    modelLabel: ((document.getElementById('currentModel') || {}).textContent || '').trim(),
+    info
+  };
+})())`);
+console.log('three        :', three);
+
 // 切到 AI 页：等一轮轮询（2s）让三块面板落状态
 await ev(`document.querySelector('#rpTabs .rp-tab[data-rp="ai"]').click()`);
 await sleep(2800);
@@ -116,6 +139,24 @@ push('topbar-engine-btn', (sh.engineBtn || '').indexOf('⚙️ 引擎：') === 0
 push('rp-tabs-4', JSON.stringify(sh.rpTabs) === JSON.stringify(['dock', 'info', 'plan', 'ai']), JSON.stringify(sh.rpTabs));
 push('control-bar-9+5', sh.controlBtns === 9 && sh.speedBtns === 5, sh.controlBtns + '/' + sh.speedBtns);
 push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'none', sh.modalDisplay);
+
+const th = JSON.parse(three);
+push('three-handle-exposed', th.hasHandle && th.hasInfo && th.hasFrameFn, JSON.stringify({ h: th.hasHandle, i: th.hasInfo, f: th.hasFrameFn }));
+push('three-render-loop', th.frames > 0 && th.triangles >= 0, 'frames=' + th.frames + ' triangles=' + th.triangles);
+push('three-scene-graph', th.sceneChildren >= 4 && th.hasCamera && th.hasControls, JSON.stringify({ c: th.sceneChildren, cam: th.hasCamera, ctl: th.hasControls }));
+push('three-loading-tip-hidden', th.loadingTipDisplay === 'none', th.loadingTipDisplay);
+push('three-default-bim-mode', th.modelSelect === 'building' && th.modelLabel === 'BIM大楼模型' && th.info && th.info.modelMode === 'building', JSON.stringify({ sel: th.modelSelect, label: th.modelLabel, mode: th.info && th.info.modelMode }));
+push('three-canvas-sized', th.info && th.info.canvasW > 0 && th.info.canvasH > 0, JSON.stringify(th.info && { w: th.info.canvasW, h: th.info.canvasH }));
+if (engine === 'noai') {
+  // 无 /environment 与 /smokeVolume 的桩：楼体/烟雾网格应为空，但渲染循环仍正常（占位空场景）
+  push('noai-no-smoke-mesh', th.info && th.info.smokeMesh === false, String(th.info && th.info.smokeMesh));
+  push('noai-no-building', th.info && th.info.building === false, String(th.info && th.info.building));
+} else {
+  // 真引擎：/state 已带网格 → 应有墙体实例或楼体；/smokeVolume 已回数据 → 应有体积烟雾网格
+  push('three-world-populated', th.info && (th.info.voxelCount > 0 || th.info.building || th.info.persons > 0), JSON.stringify(th.info && { vox: th.info.voxelCount, b: th.info.building, p: th.info.persons }));
+  push('three-smoke-volume-mesh', th.info && th.info.smokeMesh === true, JSON.stringify(th.info && th.info.smokeDims));
+  push('three-camera-framed', th.info && th.info.cameraFramed === true, String(th.info && th.info.cameraFramed));
+}
 
 const a = JSON.parse(ai);
 push('ai-dom-complete', a.missing.length === 0, a.missing.join(','));

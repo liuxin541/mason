@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { activeEngine, engAbsBase, openEngineModal } from '@/stores/engine'
-import { sendCommand } from '@/stores/sim'
+import { modelLabel, modelMode, switchModel } from '@/stores/model'
 import { addLog } from '@/stores/ui'
-
-const modelMode = ref<'simple' | 'building'>('simple')
-const modelLabel = ref('简单矩形房间')
 
 const engineName = computed(() => activeEngine()?.name || '未设置')
 
@@ -14,17 +11,12 @@ function engineTitle(): string {
   return '引擎设置（当前：' + (e ? e.name : '未设置') + (e ? ' @ ' + engAbsBase(e) : '') + '）'
 }
 
+// V3-2：切模式 = 渲染层清理/重建楼体 + 背景与粒子混合模式 + 下发 map_* 命令（见 stores/model.ts）
 function onModelChange(): void {
-  if (modelMode.value === 'simple') {
-    sendCommand('map_simple')
-    modelLabel.value = '简单矩形房间'
-    addLog('🏠 切换到简单矩形房间 (20x14x8)', 'info')
-  } else {
-    sendCommand('map_building')
-    modelLabel.value = 'BIM大楼模型'
-    addLog('🏢 切换到BIM大楼模型', 'info')
-  }
-  // 3D 楼体清理/重建与背景色切换由 V3-2 的渲染层接管（通过 modelMode 监听）
+  const mode = modelMode.value
+  if (mode !== 'building' && mode !== 'simple') return
+  addLog(mode === 'building' ? '🏢 切换到BIM大楼模型' : '🏠 切换到简单矩形房间 (20x14x8)', 'info')
+  switchModel(mode, { announce: false })
 }
 </script>
 
@@ -39,7 +31,7 @@ function onModelChange(): void {
       ⚙️ 引擎：{{ engineName }}
     </button>
     <select id="modelSelect" v-model="modelMode" @change="onModelChange">
-      <option value="simple" selected>🏠 简单矩形房间</option>
+      <option value="simple">🏠 简单矩形房间</option>
       <option value="building">🏢 BIM 大楼模型</option>
     </select>
     <div class="model-name">📌 当前模型: <span id="currentModel">{{ modelLabel }}</span></div>

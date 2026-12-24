@@ -1,0 +1,1135 @@
+/**
+ * V3-2 正式 3D 渲染层：three 场景 + 数据驱动更新（墙体/人员/火焰粒子/体积烟雾/火光）+ 环境楼体。
+ *
+ * 从旧页（web/legacy/fireescape.v1.html）逐段移植：
+ *   5. init3D / loadBuildingModel / applyEnvironment / loadGLTF / EnvRenderers（bim-glb / procedural / grid2d）
+ *   6. update3DWorld / buildPersonMeshes / resizeCanvas / frameScene / animate / 飞行模式 / 剖面模式
+ * 约定：三维对象与大数组只存在本模块的普通字段里，绝不进 Vue 响应式；页面只通过 setState / applySmokeVolume 每步推数据。
+ * 平面图（minimap）、楼层条、房间监控、漫游以外的 UI 工具仍归 V3-3。
+ */
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js'
+import { getApiBase, getJson } from '@/api/http'
+import { addLog } from '@/stores/ui'
+import { FireParticleSystem, disposeGlowTexture, makeGlowTexture } from './fire'
+import { VolumeSmoke } from './smokeVolume'
+import { T_AMB, type EnvContract, type EnvSolid, type FireSource, type RenderState, type SmokeVolumeData } from './types'
+
+export type ModelMode = 'simple' | 'building'
+
+const ENV_RENDERER_KEY = 'mason.envRenderer'
+
+export interface StageInfo {
+  modelMode: ModelMode
+  building: boolean
+  voxel: boolean
+  voxelCount: number
+  persons: number
+  fireSources: number
+  fireLights: number
+  smokeMesh: boolean
+  smokeDims: { w: number; h: number; d: number }
+  cameraFramed: boolean
+  canvasW: number
+  canvasH: number
+}
+
+export interface RenderStage {
+  setState(d: RenderState): void
+  applySmokeVolume(data: SmokeVolumeData): void
+  setModelMode(mode: ModelMode): void
+  frameScene(d?: RenderState | null): void
+  resetScene(): void
+  onEngineSwitch(): void
+  getInfo(): StageInfo
+  dispose(): void
+}
+
+type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d'
+type LightWithBase = THREE.PointLight & { baseIntensity?: number }
+
+function fireSourcesKey(srcs: FireSource[] | undefined): string {
+  try {
+    return JSON.stringify((srcs || []).map((f) => [f.x, f.y, f.z]))
+  } catch {
+    return '' + (srcs || []).length
+  }
+}
+
+class RenderStageImpl implements RenderStage {
+  private readonly scene: THREE.Scene
+  private readonly camera: THREE.PerspectiveCamera
+  private readonly renderer: THREE.WebGLRenderer
+  private readonly controls: OrbitControls
+  private readonly pointerLockControls: PointerLockControls
+  private readonly container: HTMLElement | null
+
+  private voxelMesh: THREE.InstancedMesh | null = null
+  private personGroup: THREE.Group = new THREE.Group()
+  private buildingGroup: THREE.Group | null = null
+  private personMatUnknown: THREE.MeshLambertMaterial | null = null
+  private personMatKnown: THREE.MeshLambertMaterial | null = null
+  private personMatGuided: THREE.MeshLambertMaterial | null = null
+
+  private currentData: RenderState | null = null
+  private lastStep = -1
+  private lastGridKey: string | null = null
+  private lastWallGridKey: string | null = null
+  private cameraFramed = false
+  private personCount = 0
+
+  // 环境契约（environment-v1）
+  private ENV: EnvContract | null = null
+  private voxelSize = 0.5
+  private originOffset: [number, number, number] = [0, 0, 0]
+  private dx = 0.5
+  private dz = 0.5
+  private envRenderer: EnvRendererId
+
+  // 粒子 / 光
+  private readonly clock = new THREE.Clock()
+  private readonly fireParticles: FireParticleSystem
+  private readonly volumeSmoke: VolumeSmoke
+  private fireLights: LightWithBase[] = []
+  private fireGlows: THREE.Sprite[] = []
+  private lastParticleStep = -1
+  private lastFireSourceKey = ''
+  private fpsFrames = 0
+  private fpsWindowStart = 0
+  private currentFps = 60
+
+  // 模型模式 / 漫游 / 剖面
+  private modelMode: ModelMode = 'simple'
+  private walkMode = false
+  private clipMode = false
+  private readonly moveKeys = { w: false, a: false, s: false, d: false, space: false, shift: false }
+  private readonly moveVelocity = new THREE.Vector3()
+  private readonly moveDirection = new THREE.Vector3()
+  private prevTime = performance.now()
+
+  private raf = 0
+  private disposed = false
+  private readonly ro: ResizeObserver | null = null
+  private readonly onKeyDown = (e: KeyboardEvent): void => this.handleKeyDown(e)
+  private readonly onKeyUp = (e: KeyboardEvent): void => this.handleKeyUp(e)
+  private readonly onWindowResize = (): void => this.resize()
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    const savedEnv = (localStorage.getItem(ENV_RENDERER_KEY) || 'bim-glb') as EnvRendererId
+    this.envRenderer = savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' ? savedEnv : 'bim-glb'
+
+    this.scene = new THREE.Scene()
+    this.scene.background = new THREE.Color(0xffffff)
+    ;(window as unknown as { __scene?: THREE.Scene }).__scene = this.scene
+
+    const cw = Math.max(1, canvas.clientWidth)
+    const ch = Math.max(1, canvas.clientHeight)
+    this.camera = new THREE.PerspectiveCamera(45, cw / ch, 0.1, 1000)
+    this.camera.position.set(50, 30, 50)
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25)) // ★ 性能：像素比上限 1.25
+    this.renderer.setSize(cw, ch)
+    this.renderer.shadowMap.enabled = false // ★ 性能：关闭阴影
+    ;(window as unknown as { __renderer?: THREE.WebGLRenderer }).__renderer = this.renderer
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.05
+    this.controls.target.set(19, 8, 8)
+    this.controls.update()
+
+    // ★ PointerLockControls（飞行模式），共用同一个 camera
+    this.pointerLockControls = new PointerLockControls(this.camera, this.renderer.domElement)
+    this.pointerLockControls.addEventListener('lock', () => {
+      console.log('[Walk] 漫游模式已激活')
+    })
+    this.pointerLockControls.addEventListener('unlock', () => {
+      console.log('[Walk] 漫游模式已退出')
+      if (this.walkMode) this.exitWalkMode()
+    })
+    this.scene.add(this.pointerLockControls.getObject())
+    this.pointerLockControls.getObject().position.set(50, 30, 50)
+
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.6))
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8)
+    dirLight.position.set(20, 50, 20)
+    dirLight.castShadow = false
+    this.scene.add(dirLight)
+
+    const loadingTip = document.getElementById('loadingTip')
+    if (loadingTip) loadingTip.style.display = 'none'
+
+    this.fireParticles = new FireParticleSystem(this.scene, 2000)
+    this.volumeSmoke = new VolumeSmoke(this.scene)
+
+    this.container = canvas.closest('.canvas-container') as HTMLElement | null
+    if (this.container && typeof ResizeObserver !== 'undefined') {
+      this.ro = new ResizeObserver(() => this.resize())
+      this.ro.observe(this.container)
+    }
+    window.addEventListener('resize', this.onWindowResize)
+    document.addEventListener('keydown', this.onKeyDown)
+    document.addEventListener('keyup', this.onKeyUp)
+
+    this.resize()
+    addLog('3D 引擎加载完毕，按住左键可旋转视角', 'info')
+    this.animate()
+  }
+
+  // ------------------------------------------------------------ 尺寸与取景
+  private resize(): void {
+    const c = this.container || (this.canvas.parentElement as HTMLElement | null)
+    const maxW = Math.max(100, (c ? c.clientWidth : 1000) - 20)
+    const maxH = Math.max(100, (c ? c.clientHeight : 700) - 20)
+    const ratio = 1000 / 700
+    const w = Math.min(maxW, maxH * ratio)
+    const h = w / ratio
+    this.canvas.style.width = w + 'px'
+    this.canvas.style.height = h + 'px'
+    this.renderer.setSize(w, h)
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+  }
+
+  frameScene = (d?: RenderState | null): void => {
+    const data = d || this.currentData
+    const box = new THREE.Box3()
+    let useModel = false
+    if (this.buildingGroup) {
+      box.setFromObject(this.buildingGroup)
+      useModel = !box.isEmpty()
+    }
+    if (!useModel) {
+      const gw = data && data.width ? data.width : 1
+      const gh = data && data.height ? data.height : 1
+      const gd = data && data.depth ? data.depth : 1
+      box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(gw * this.dx, gd * this.dz, gh * this.dx))
+    }
+    const center = box.getCenter(new THREE.Vector3())
+    const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2)
+    const fov = ((this.camera.fov || 55) * Math.PI) / 180
+    // 距离要"够远能看全楼、又不能太远"：按 fov 反算后再夹一层上限
+    const dist = Math.min((radius / Math.sin(fov / 2)) * 1.1, radius * 1.7)
+    const dir = new THREE.Vector3(0.62, 0.68, 0.62).normalize()
+    this.controls.target.copy(center)
+    this.camera.position.copy(center).addScaledVector(dir, dist)
+    this.camera.near = Math.max(0.05, radius / 400)
+    this.camera.far = Math.max(200, radius * 30)
+    this.camera.updateProjectionMatrix()
+    this.controls.update()
+    this.cameraFramed = true
+    addLog(
+      `🖼️ 3D 取景：${useModel ? '按 BIM 模型包围盒' : '按仿真网格'}（半径 ${radius.toFixed(1)} m，距离 ${dist.toFixed(1)} m）`,
+      'info'
+    )
+  }
+
+  // ------------------------------------------------------------ 模型模式
+  setModelMode(mode: ModelMode): void {
+    this.modelMode = mode
+    const fpMat = this.fireParticles.material
+    if (mode === 'simple') {
+      // 清 BIM 建筑，回到体素墙
+      if (this.buildingGroup) {
+        this.scene.remove(this.buildingGroup)
+        this.buildingGroup = null
+      }
+      this.clearVoxelMesh()
+      this.lastWallGridKey = null
+      this.cameraFramed = false
+      this.lastGridKey = null
+      this.renderer.setClearColor(0xffffff, 1)
+      this.scene.background = new THREE.Color(0xffffff)
+      // ★ 白底用普通混合, 火焰颜色饱和清晰
+      fpMat.blending = THREE.NormalBlending
+      fpMat.needsUpdate = true
+    } else {
+      if (this.buildingGroup) {
+        this.scene.remove(this.buildingGroup)
+        this.buildingGroup = null
+      }
+      this.clearVoxelMesh()
+      this.lastWallGridKey = null
+      this.cameraFramed = false
+      this.lastGridKey = null
+      this.loadBuildingModel()
+      this.renderer.setClearColor(0x111122, 1)
+      this.scene.background = new THREE.Color(0x111122)
+      // ★ 深色背景用发光叠加混合, 火焰呈现自发光真实感
+      fpMat.blending = THREE.AdditiveBlending
+      fpMat.needsUpdate = true
+    }
+  }
+
+  private clearVoxelMesh(): void {
+    if (this.voxelMesh) {
+      this.scene.remove(this.voxelMesh)
+      this.voxelMesh.geometry.dispose()
+      ;(this.voxelMesh.material as THREE.Material).dispose()
+      this.voxelMesh = null
+    }
+  }
+
+  private clearPersonGroup(): void {
+    if (this.personGroup) {
+      this.scene.remove(this.personGroup)
+      this.personGroup.traverse((obj) => {
+        const m = obj as THREE.Mesh
+        if (m.geometry) m.geometry.dispose()
+      })
+    }
+    this.personGroup = new THREE.Group()
+    this.personCount = 0
+  }
+
+  // ------------------------------------------------------------ 环境契约与楼体
+  private loadBuildingModel(): void {
+    // 环境信息只从 /environment 读取（唯一契约），再按当前选中的渲染器绘制。
+    getJson<EnvContract>('/environment', 8000)
+      .then((env) => {
+        if (!env || env.schema !== 'environment-v1') throw new Error('契约版本不匹配')
+        this.ENV = env
+        this.applyEnvironment(env)
+        this.renderEnvironment(env)
+      })
+      .catch((err) => {
+        this.ENV = null
+        // 降级路径（如极简引擎无 /environment）：只告警不报错，楼体缺失仍可看墙体/人员/烟雾
+        addLog(`[WARN] /environment 不可用（${err}），回退默认坐标，楼体可能与仿真网格不对齐`, 'warn')
+        this.renderEnvironment(null)
+      })
+  }
+
+  private applyEnvironment(env: EnvContract): void {
+    const sc = env.world && env.world.scale
+    const cs = Number(sc && sc.cellSizeM ? sc.cellSizeM : env.grid && env.grid.cellSizeM)
+    if (cs > 0) {
+      this.voxelSize = cs
+      this.dx = this.voxelSize
+      this.dz = this.voxelSize
+    }
+    const oo = env.world && env.world.originOffset
+    if (Array.isArray(oo) && oo.length >= 3) this.originOffset = oo.map(Number) as [number, number, number]
+    ;(env.warnings || []).forEach((w) => addLog('[环境] ' + w, 'info'))
+    addLog(
+      `环境契约: component=${(env.component || {}).id || '?'}, source=${env.source}, ` +
+        `cellSizeM=${this.voxelSize}, voxelsPerSimCell=${sc ? Number(sc.voxelsPerSimCell).toFixed(3) : 'n/a'}, ` +
+        `solids=${(env.geometry || {}).solidCount || 0}, ` +
+        `originOffset=[${this.originOffset.map((v) => v.toFixed(2)).join(', ')}]`,
+      'info'
+    )
+  }
+
+  private envDisposeGroup(group: THREE.Group | null): void {
+    if (!group) return
+    group.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (m.geometry) m.geometry.dispose()
+      if (m.material) {
+        ;(Array.isArray(m.material) ? m.material : [m.material]).forEach((mat) => {
+          const mm = mat as THREE.MeshStandardMaterial
+          if (mm.map) mm.map.dispose()
+          mm.dispose()
+        })
+      }
+    })
+  }
+
+  private envClearGroup(): void {
+    if (this.buildingGroup) {
+      this.scene.remove(this.buildingGroup)
+      this.envDisposeGroup(this.buildingGroup)
+      this.buildingGroup = null
+    }
+  }
+
+  /** 按当前选中的渲染器重建环境视图 */
+  private renderEnvironment(env: EnvContract | null): void {
+    this.envClearGroup()
+    const id: EnvRendererId = this.envRenderer
+    try {
+      if (id === 'procedural') this.renderProcedural(env)
+      else if (id === 'grid2d') this.renderGrid2d(env)
+      else this.renderBimGlb(env)
+    } catch (e) {
+      addLog(`[环境] 渲染器 ${id} 失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+    }
+  }
+
+  private renderBimGlb(env: EnvContract | null): void {
+    // 契约缺失（/environment 不可用/非 environment-v1）：没有 modelUrl 可依，不发起 GLB 探测请求
+    if (!env) {
+      addLog('[环境] 未取得环境契约，跳过楼体加载（墙体/人员/烟雾仍正常渲染）', 'warn')
+      return
+    }
+    if (env.render && env.render.modelAvailable === false) {
+      addLog('[环境] 当前引擎未提供 building.glb，自动回退程序化几何', 'warn')
+      this.renderProcedural(env)
+      return
+    }
+    this.loadGLTF(env)
+  }
+
+  private loadGLTF(env: EnvContract | null): void {
+    // glTF 由 IfcConvert -y 转为 Y-up；origin_offset 来自 IFC 世界坐标 (Z-up)，需做 Y-Z 互换
+    const render = (env && env.render) || {}
+    if (render.modelAvailable === false) {
+      addLog('[环境] 当前引擎未提供 building.glb，回退方块渲染', 'warn')
+      return
+    }
+    const rel = render.modelUrl || './ifc_output/building.glb'
+    // GLTFLoader 走 XHR，不受集中式 API_BASE 包装影响 → 显式拼成目标引擎绝对地址
+    const base = getApiBase()
+    const glbPath = base && rel.charAt(0) === '/' ? base + rel : rel
+    const loader = new GLTFLoader()
+    loader.load(
+      glbPath,
+      (gltf) => {
+        if (this.disposed) return
+        const group = gltf.scene
+        this.buildingGroup = group
+        // 将 glTF 模型平移，使其原点与体素网格原点对齐（Y-Z 互换后）
+        group.position.set(-this.originOffset[0], -this.originOffset[2], -this.originOffset[1])
+        // ★ 建筑外壳半透明: 外部视角也能看到内部烟雾
+        group.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh && mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+            mats.forEach((mat) => {
+              const m = mat as THREE.MeshStandardMaterial
+              m.transparent = true
+              m.opacity = 0.3
+              m.depthWrite = false
+              m.side = THREE.DoubleSide
+            })
+            obj.renderOrder = 1 // 建筑在体积烟雾之前渲染
+          }
+        })
+        this.scene.add(group)
+        addLog('✅ 真实建筑模型 (glTF) 加载成功！(半透明, 可透视内部烟雾)', 'info')
+        // 模型异步到达后按真实包围盒重取一次景
+        this.cameraFramed = false
+        this.frameScene(this.currentData)
+      },
+      undefined,
+      (error) => {
+        // glb 缺失/加载失败是可恢复降级（墙体与烟雾仍在），降为 warn 不污染控制台 error
+        addLog('[WARN] 未找到真实建筑模型，回退到方块渲染模式', 'warn')
+        console.warn('[env] gltf load failed', error)
+      }
+    )
+  }
+
+  private envSolidTriangles(so: EnvSolid, out: number[]): void {
+    const p = so.polygonXY || []
+    const n = Math.floor(p.length / 2)
+    if (n < 3) return
+    const y0 = Number(so.baseZ) || 0
+    const y1 = y0 + (Number(so.heightM) || 2.8)
+    const tri = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number): void => {
+      out.push(ax, ay, az, bx, by, bz, cx, cy, cz)
+    }
+    for (let i = 1; i < n - 1; i++) {
+      tri(p[0], y1, p[1], p[2 * i], y1, p[2 * i + 1], p[2 * i + 2], y1, p[2 * i + 3])
+      tri(p[0], y0, p[1], p[2 * i + 2], y0, p[2 * i + 3], p[2 * i], y0, p[2 * i + 1])
+    }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n
+      const x0 = p[2 * i]
+      const z0 = p[2 * i + 1]
+      const x1 = p[2 * j]
+      const z1 = p[2 * j + 1]
+      tri(x0, y0, z0, x1, y0, z1, x1, y1, z1)
+      tri(x0, y0, z0, x1, y1, z1, x0, y1, z0)
+    }
+  }
+
+  private envSolidMaterial(kind: string): THREE.MeshStandardMaterial {
+    const palette: Record<string, [number, number]> = {
+      wall: [0x64748b, 0.38],
+      slab: [0x94a3b8, 0.26],
+      exit: [0x16a34a, 0.8],
+      column: [0x475569, 0.6],
+      door: [0x0ea5e9, 0.7],
+      window: [0x38bdf8, 0.35]
+    }
+    const c = palette[kind] || [0xa8a29e, 0.4]
+    return new THREE.MeshStandardMaterial({
+      color: c[0],
+      transparent: true,
+      opacity: c[1],
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      roughness: 0.85,
+      metalness: 0.0
+    })
+  }
+
+  private renderProcedural(env: EnvContract | null): void {
+    const solids = (env && env.geometry && env.geometry.solids) || []
+    if (!solids.length) {
+      addLog('[环境] 契约未提供 solids，无法渲染程序化楼体', 'error')
+      return
+    }
+    const byKind: Record<string, number[]> = {}
+    for (let i = 0; i < solids.length; i++) {
+      const kind = solids[i].kind || 'wall'
+      const buf = byKind[kind] || (byKind[kind] = [])
+      this.envSolidTriangles(solids[i], buf)
+    }
+    const group = new THREE.Group()
+    let meshCount = 0
+    Object.keys(byKind).forEach((kind) => {
+      const arr = byKind[kind]
+      if (!arr.length) return
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3))
+      geo.computeVertexNormals()
+      const mesh = new THREE.Mesh(geo, this.envSolidMaterial(kind))
+      mesh.renderOrder = 1
+      group.add(mesh)
+      meshCount++
+    })
+    this.buildingGroup = group
+    this.scene.add(group)
+    const truncated = (env && env.geometry && env.geometry.solidsTruncated) ? '（已截断）' : ''
+    addLog(`[环境] 程序化楼体：${solids.length} 个 solids${truncated}，${meshCount} 个材质批次`, 'info')
+    this.cameraFramed = false
+    this.frameScene(this.currentData)
+  }
+
+  private renderGrid2d(env: EnvContract | null): void {
+    const g = env && env.grid
+    if (!g || !g.nx || !g.ny) {
+      addLog('[环境] 契约缺少 grid 尺寸，无法绘制俯视网格', 'error')
+      return
+    }
+    const cs = Number(g.cellSizeM) || 0.5
+    const group = new THREE.Group()
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(g.nx * cs, g.ny * cs),
+      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+    )
+    floor.rotation.x = -Math.PI / 2
+    floor.position.set((g.nx * cs) / 2, -0.06, (g.ny * cs) / 2)
+    group.add(floor)
+    const obs = (g.obstacles || []).filter((o) => Array.isArray(o) && o.length >= 2)
+    if (obs.length) {
+      const inst = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(cs * 0.9, Math.max(0.05, cs * 0.3), cs * 0.9),
+        new THREE.MeshBasicMaterial({ color: 0x334155 }),
+        obs.length
+      )
+      const m = new THREE.Matrix4()
+      obs.forEach((o, i) => {
+        m.makeTranslation((o[0] + 0.5) * cs, cs * 0.15, (o[1] + 0.5) * cs)
+        inst.setMatrixAt(i, m)
+      })
+      inst.instanceMatrix.needsUpdate = true
+      group.add(inst)
+    }
+    const ex = (g.exits || []).filter((e) => e && typeof e.x === 'number')
+    if (ex.length) {
+      const inst = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(cs * 0.9, Math.max(0.06, cs * 0.36), cs * 0.9),
+        new THREE.MeshBasicMaterial({ color: 0x16a34a }),
+        ex.length
+      )
+      const m = new THREE.Matrix4()
+      ex.forEach((e, i) => {
+        m.makeTranslation((e.x + 0.5) * cs, cs * 0.18, (e.y + 0.5) * cs)
+        inst.setMatrixAt(i, m)
+      })
+      inst.instanceMatrix.needsUpdate = true
+      group.add(inst)
+    }
+    this.buildingGroup = group
+    this.scene.add(group)
+    const scale = env && env.world && env.world.scale
+    addLog(
+      `[环境] 俯视网格 ${g.nx}×${g.ny} @${cs}m，障碍 ${g.obstacleCount || obs.length}` +
+        `，出口 ${ex.length}，voxelsPerSimCell=${scale ? Number(scale.voxelsPerSimCell).toFixed(3) : 'n/a'}`,
+      'info'
+    )
+    this.cameraFramed = false
+    this.frameScene(this.currentData)
+  }
+
+  // ------------------------------------------------------------ 状态驱动更新
+  setState(d: RenderState): void {
+    if (!d || this.disposed) return
+    this.currentData = d
+    // 阶段 1：尺度只由 /environment 契约决定；契约未加载前用 /state.voxelSize 兜底
+    if (!this.ENV && d.voxelSize && d.voxelSize > 0) {
+      this.voxelSize = d.voxelSize
+      this.dx = this.voxelSize
+      this.dz = this.voxelSize
+    }
+    this.update3DWorld(d)
+
+    // ★ GPU 粒子系统：同步火源物理参数与浓度场
+    //   性能：仅当仿真步进或火源布局变化时才全网格扫描重建次级火源
+    const fsKey = fireSourcesKey(d.fireSources)
+    if (d.step !== this.lastParticleStep || fsKey !== this.lastFireSourceKey) {
+      this.lastParticleStep = d.step == null ? -1 : d.step
+      this.lastFireSourceKey = fsKey
+      this.fireParticles.updateSources(d.fireSources, this.dx, this.dz, d.fire || null, d.stride || 1)
+    } else {
+      // 数据未变：仅刷新主火源位置/强度，跳过全网格高温体素扫描
+      this.fireParticles.updateSources(d.fireSources, this.dx, this.dz, null, d.stride || 1)
+    }
+    this.updateFireLights(d)
+
+    // ★ 首次或网格尺寸变化时自动框住整个建筑（切换地图后自动重置相机）
+    const gridKey = d.width + 'x' + d.height + 'x' + d.depth + '|' + (this.buildingGroup ? 'bim' : 'grid')
+    if (this.lastGridKey !== gridKey) {
+      this.lastGridKey = gridKey
+      this.cameraFramed = false
+    }
+    if (!this.cameraFramed && d.width && d.depth) {
+      this.cameraFramed = true
+      this.frameScene(d)
+    }
+    if (this.lastStep !== d.step) this.lastStep = d.step == null ? -1 : d.step
+  }
+
+  private update3DWorld(data: RenderState): void {
+    const depth = data.depth || 8
+    const st = data.stride || 1
+    const obstacle = data.obstacle
+    const w = obstacle && obstacle[0] ? obstacle[0].length : Math.ceil((data.width || 0) / st)
+    const h = obstacle && obstacle[0] && obstacle[0][0] ? obstacle[0][0].length : Math.ceil((data.height || 0) / st)
+
+    // 重建人员 group (先清理旧的)
+    if (this.personGroup) {
+      this.scene.remove(this.personGroup)
+      this.personGroup.traverse((obj) => {
+        const m = obj as THREE.Mesh
+        if (m.geometry) m.geometry.dispose()
+      })
+    }
+    this.personGroup = new THREE.Group()
+
+    // ★ 性能：墙体（obstacle）为静态数据，网格尺寸/剖面/建筑模式未变化时直接复用上次构建结果
+    const gridKey = depth + 'x' + w + 'x' + h + '|' + (this.clipMode ? 1 : 0) + '|' + (this.buildingGroup ? 1 : 0)
+    if (gridKey === this.lastWallGridKey) {
+      this.buildPersonMeshes(data, this.personGroup)
+      return
+    }
+    this.lastWallGridKey = gridKey
+
+    const matrices: THREE.Matrix4[] = []
+    const colors: THREE.Color[] = []
+    const dummy = new THREE.Object3D()
+    const dx = this.dx
+    const dz = this.dz
+
+    for (let z = 0; z < depth; z++) {
+      const yPos = z * dz + dz / 2
+      for (let x = 0; x < w; x++) {
+        const xPos = x * dx * st + (dx * st) / 2
+        for (let y = 0; y < h; y++) {
+          const zPos = y * dx * st + (dx * st) / 2
+          const obs = obstacle?.[z]?.[x]?.[y]
+          const temp = data.fire?.[z]?.[x]?.[y] || T_AMB
+          const smoke = data.smoke?.[z]?.[x]?.[y] || 0
+
+          let color: THREE.Color | null = null
+          let draw = false
+
+          if (obs !== undefined && obs === 1) {
+            if (this.buildingGroup) continue
+            if (this.clipMode && y === 0) continue
+            color = new THREE.Color(0.72, 0.7, 0.67) // 暖米色墙体, 贴近真实建筑
+            draw = true
+          } else if (temp > T_AMB + 1.0) {
+            draw = false
+          } else if (smoke > 0.1) {
+            draw = false
+          }
+
+          if (draw && color) {
+            dummy.position.set(xPos, yPos, zPos)
+            dummy.updateMatrix()
+            matrices.push(dummy.matrix.clone())
+            colors.push(color)
+          }
+        }
+      }
+    }
+
+    // 生成墙体实例
+    if (matrices.length > 0) {
+      if (!this.voxelMesh || matrices.length !== this.voxelMesh.count) {
+        this.clearVoxelMesh()
+        const geometry = new THREE.BoxGeometry(dx * 0.9, dz * 0.9, dx * 0.9)
+        const wallOpacity = this.buildingGroup ? 0.8 : 0.22
+        const material = new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: wallOpacity,
+          depthWrite: false
+        })
+        this.voxelMesh = new THREE.InstancedMesh(geometry, material, matrices.length)
+        this.scene.add(this.voxelMesh)
+      }
+      for (let i = 0; i < matrices.length; i++) {
+        this.voxelMesh.setMatrixAt(i, matrices[i])
+        this.voxelMesh.setColorAt(i, colors[i])
+      }
+      this.voxelMesh.instanceMatrix.needsUpdate = true
+      if (this.voxelMesh.instanceColor) this.voxelMesh.instanceColor.needsUpdate = true
+    } else if (this.voxelMesh) {
+      this.clearVoxelMesh()
+    }
+
+    // 人员生成（供墙体缓存命中路径复用）
+    this.buildPersonMeshes(data, this.personGroup)
+  }
+
+  // 构建人员网格（每个人员一个小球；颜色表示「知不知道往哪走」）
+  private buildPersonMeshes(data: RenderState, group: THREE.Group): void {
+    const persons = data.persons
+    if (!persons || persons.length === 0) {
+      this.personCount = 0
+      return
+    }
+    if (!this.personMatUnknown) {
+      this.personMatUnknown = new THREE.MeshLambertMaterial({ color: 0xffffff })
+      this.personMatKnown = new THREE.MeshLambertMaterial({ color: 0x50a0ff })
+      this.personMatGuided = new THREE.MeshLambertMaterial({ color: 0x3cdc78 })
+    }
+    const dx = this.dx
+    const dz = this.dz
+    const sphereGeo = new THREE.SphereGeometry(dx * 0.35, 8, 8)
+    const pk = Array.isArray(data.personKnowledge) ? data.personKnowledge : null
+    for (let i = 0; i < persons.length; i++) {
+      const p = persons[i]
+      const kl = pk && typeof pk[i] === 'number' ? pk[i] : -1
+      const mat = kl === 1 ? this.personMatGuided! : kl === 0 ? this.personMatKnown! : this.personMatUnknown!
+      const sphere = new THREE.Mesh(sphereGeo, mat)
+      sphere.position.set(p[0] * dx + dx / 2, p[2] * dz + dz / 2, p[1] * dx + dx / 2)
+      group.add(sphere)
+    }
+    this.personCount = persons.length
+    this.scene.add(group)
+  }
+
+  private updateFireLights(d: RenderState): void {
+    const srcs = d.fireSources || []
+    while (this.fireLights.length < srcs.length) {
+      const l = new THREE.PointLight(0xff6622, 0, 40, 2) as LightWithBase
+      this.scene.add(l)
+      this.fireLights.push(l)
+    }
+    while (this.fireLights.length > srcs.length) {
+      const l = this.fireLights.pop()
+      if (l) this.scene.remove(l)
+    }
+    // ★ 火焰发光光晕: 与光源同步维护, 每个火源一个发光精灵
+    const glowTex = makeGlowTexture()
+    while (this.fireGlows.length < srcs.length) {
+      const mat = new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xff8833,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false
+      })
+      const sp = new THREE.Sprite(mat)
+      sp.renderOrder = 1
+      this.scene.add(sp)
+      this.fireGlows.push(sp)
+    }
+    while (this.fireGlows.length > srcs.length) {
+      const sp = this.fireGlows.pop()
+      if (sp) {
+        this.scene.remove(sp)
+        sp.material.dispose()
+      }
+    }
+    const dx = this.dx
+    const dz = this.dz
+    srcs.forEach((f, i) => {
+      const l = this.fireLights[i]
+      const fh = f.flameHeight || 2.0
+      // 光源位于火焰中部
+      l.position.set(f.x * dx + dx / 2, f.z * dz + dz / 2 + fh * 0.5, f.y * dx + dx / 2)
+      // ★ 记录基准强度, 供逐帧火焰闪烁调制 (animate 中乘 flicker)
+      l.baseIntensity = Math.min(3.0, 0.6 + (f.heatRelease || 0) / 400.0)
+      l.intensity = l.baseIntensity
+      // ★ 光晕精灵: 位于火焰中下部, 大小随火势
+      const sp = this.fireGlows[i]
+      sp.position.set(f.x * dx + dx / 2, f.z * dz + dz / 2 + fh * 0.35, f.y * dx + dx / 2)
+      const gs = fh * 2.4
+      sp.scale.set(gs, gs, 1)
+      ;(sp.material as THREE.SpriteMaterial).opacity = 0.9
+    })
+    // 烟雾遮挡: 火源上方烟浓度 → 火焰透明度衰减
+    if (srcs.length > 0 && d.smoke && d.depth) {
+      const f = srcs[0]
+      let s = 0
+      let cnt = 0
+      const zTop = Math.min(d.depth - 1, f.z + Math.ceil((f.flameHeight || 2) / dz))
+      for (let zi = f.z; zi <= zTop; zi++) {
+        s += d.smoke[zi]?.[f.x]?.[f.y] || 0
+        cnt++
+      }
+      this.fireParticles.material.uniforms.uSmokeDensity.value = cnt > 0 ? Math.min(1, (s / cnt) * 4) : 0
+    }
+  }
+
+  // ------------------------------------------------------------ 体积烟雾（/smokeVolume 轮询回调）
+  applySmokeVolume(data: SmokeVolumeData): void {
+    if (this.disposed) return
+    this.volumeSmoke.update(data, this.dx, this.dz)
+  }
+
+  // ------------------------------------------------------------ 重置 / 切引擎
+  resetScene(): void {
+    this.clearVoxelMesh()
+    if (this.buildingGroup) {
+      this.scene.remove(this.buildingGroup)
+      this.buildingGroup = null
+      this.loadBuildingModel()
+    }
+    this.lastWallGridKey = null
+    this.cameraFramed = false
+  }
+
+  onEngineSwitch(): void {
+    // 清空渲染缓存与旧场景对象：强制按新 /state 全量重建
+    this.currentData = null
+    this.lastStep = -1
+    this.lastGridKey = null
+    this.lastWallGridKey = null
+    this.cameraFramed = false
+    this.clearPersonGroup()
+    this.envClearGroup()
+    this.clearVoxelMesh()
+    this.ENV = null
+    this.lastParticleStep = -1
+    this.lastFireSourceKey = ''
+    // 旧页 engApply 切换后立即 loadBuildingModel（从新的 API_BASE 重新拉楼体）
+    this.loadBuildingModel()
+  }
+
+  // ------------------------------------------------------------ 飞行模式 / 剖面
+  private handleKeyDown(e: KeyboardEvent): void {
+    const tag = (e.target as HTMLElement | null)?.tagName
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    const key = e.key.toLowerCase()
+    if (key === 'v') {
+      e.preventDefault()
+      if (!this.walkMode) this.enterWalkMode()
+      else this.exitWalkMode()
+      return
+    }
+    if (key === 'c') {
+      e.preventDefault()
+      this.clipMode = !this.clipMode
+      this.clearVoxelMesh()
+      if (this.buildingGroup) this.buildingGroup.visible = !this.clipMode
+      this.lastWallGridKey = null
+      addLog(this.clipMode ? '🔪 剖面模式：前墙已隐藏，可观察内部烟雾' : '🏠 剖面模式关闭', 'info')
+      return
+    }
+    if (!this.walkMode) return
+    switch (key) {
+      case 'w':
+        this.moveKeys.w = true
+        break
+      case 'a':
+        this.moveKeys.a = true
+        break
+      case 's':
+        this.moveKeys.s = true
+        break
+      case 'd':
+        this.moveKeys.d = true
+        break
+      case ' ':
+        this.moveKeys.space = true
+        e.preventDefault()
+        break
+      case 'shift':
+        this.moveKeys.shift = true
+        break
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    switch (e.key.toLowerCase()) {
+      case 'w':
+        this.moveKeys.w = false
+        break
+      case 'a':
+        this.moveKeys.a = false
+        break
+      case 's':
+        this.moveKeys.s = false
+        break
+      case 'd':
+        this.moveKeys.d = false
+        break
+      case ' ':
+        this.moveKeys.space = false
+        break
+      case 'shift':
+        this.moveKeys.shift = false
+        break
+    }
+  }
+
+  private enterWalkMode(): void {
+    const ctl = this.pointerLockControls
+    // 从 OrbitControls 当前相机位置作为飞行起点
+    ctl.getObject().position.copy(this.camera.position)
+    ctl.getObject().rotation.copy(this.camera.rotation)
+    ctl.lock()
+    this.walkMode = true
+    this.controls.enabled = false
+    const crosshair = document.getElementById('crosshair')
+    if (crosshair) crosshair.style.display = 'block'
+    const hint = document.getElementById('walk-hint')
+    if (hint) {
+      hint.innerHTML =
+        '飞行中: <span class="key">WASD</span> 移动 <span class="key">Space</span> 上升 <span class="key">Shift</span> 下降 <span class="key">V/ESC</span> 退出'
+    }
+    document.body.classList.add('walk-active')
+    this.prevTime = performance.now()
+    this.moveVelocity.set(0, 0, 0)
+    // ★ 飞行模式：墙体半透明，便于在建筑内部穿墙观察
+    this.setBuildingOpacity(0.25)
+    addLog('🎮 进入飞行模式（无重力，可悬停，墙体半透明）', 'info')
+  }
+
+  private exitWalkMode(): void {
+    const ctl = this.pointerLockControls
+    if (ctl.isLocked) ctl.unlock()
+    this.walkMode = false
+    this.controls.enabled = true
+    // 把飞行结束时的位置同步回 OrbitControls 的相机
+    this.camera.position.copy(ctl.getObject().position)
+    this.controls.target
+      .copy(this.camera.position)
+      .add(new THREE.Vector3(0, 0, -10).applyQuaternion(this.camera.quaternion))
+    this.controls.update()
+    const crosshair = document.getElementById('crosshair')
+    if (crosshair) crosshair.style.display = 'none'
+    const hint = document.getElementById('walk-hint')
+    if (hint) hint.innerHTML = '按 <span class="key">V</span> 进入飞行模式'
+    document.body.classList.remove('walk-active')
+    this.setBuildingOpacity(1.0)
+    addLog('🎮 退出飞行模式', 'info')
+  }
+
+  private setBuildingOpacity(opacity: number): void {
+    if (!this.buildingGroup) return
+    this.buildingGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (mesh.isMesh && mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+        for (const mat of mats) {
+          const m = mat as THREE.MeshStandardMaterial & {
+            userData: { _origTransparent?: boolean; _origOpacity?: number }
+          }
+          if (opacity < 1.0) {
+            if (m.userData._origTransparent === undefined) {
+              m.userData._origTransparent = m.transparent
+              m.userData._origOpacity = m.opacity
+            }
+            m.transparent = true
+            m.opacity = opacity
+          } else if (m.userData._origTransparent !== undefined) {
+            m.transparent = m.userData._origTransparent
+            m.opacity = m.userData._origOpacity ?? 1
+          } else {
+            m.transparent = false
+            m.opacity = 1.0
+          }
+          m.needsUpdate = true
+        }
+      }
+    })
+  }
+
+  // ------------------------------------------------------------ 渲染循环
+  private animate = (): void => {
+    if (this.disposed) return
+    this.raf = requestAnimationFrame(this.animate)
+
+    // ★ 帧率测量与体积烟雾质量自适应
+    this.fpsFrames++
+    const fpsTime = this.clock.getElapsedTime()
+    if (fpsTime - this.fpsWindowStart >= 1.0) {
+      this.currentFps = this.fpsFrames / (fpsTime - this.fpsWindowStart)
+      this.fpsFrames = 0
+      this.fpsWindowStart = fpsTime
+      this.volumeSmoke.applyQuality(this.currentFps)
+      // ★ 动态像素比: 低帧率降分辨率提帧率, 高帧率恢复清晰度
+      const targetPR = this.currentFps < 12 ? 0.75 : this.currentFps < 20 ? 1.0 : 1.25
+      const curPR = this.renderer.getPixelRatio()
+      if (Math.abs(curPR - targetPR) > 0.01) {
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, targetPR))
+        this.resize()
+      }
+      // ★ 火焰粒子自适应: 低帧率减少发射
+      this.fireParticles.emissionScale = this.currentFps < 12 ? 0.4 : this.currentFps < 20 ? 0.7 : 1.0
+    }
+
+    const dt = this.clock.getDelta()
+    const ptime = this.clock.getElapsedTime()
+    this.fireParticles.update(dt, ptime, this.camera)
+    this.volumeSmoke.updateFrame(this.camera, ptime)
+
+    // ★ 动态火光: 火焰光源逐帧闪烁脉动（低帧率冻结闪烁）
+    if (this.currentFps >= 18) {
+      for (let i = 0; i < this.fireLights.length; i++) {
+        const l = this.fireLights[i]
+        if (l.baseIntensity === undefined) continue
+        const flick =
+          0.78 +
+          0.22 * Math.sin(ptime * 12.7 + i * 1.7) * Math.sin(ptime * 8.3 + i * 2.3) +
+          0.08 * Math.sin(ptime * 31.0 + i * 5.1)
+        l.intensity = Math.max(0.1, l.baseIntensity * flick)
+      }
+      for (let i = 0; i < this.fireGlows.length; i++) {
+        const sp = this.fireGlows[i]
+        const gf = 0.72 + 0.28 * Math.sin(ptime * 9.5 + i * 2.1) * Math.sin(ptime * 6.1 + i * 4.3)
+        ;(sp.material as THREE.SpriteMaterial).opacity = Math.max(0.28, Math.min(1.0, 0.9 * gf))
+      }
+    }
+
+    // ★ 飞行模式：根据按键状态更新相机位置（无重力，可悬停）
+    if (this.walkMode && this.pointerLockControls.isLocked) {
+      const time = performance.now()
+      const delta = Math.min((time - this.prevTime) / 1000, 0.1)
+      this.prevTime = time
+      const damping = 6.0
+      this.moveVelocity.x -= this.moveVelocity.x * damping * delta
+      this.moveVelocity.z -= this.moveVelocity.z * damping * delta
+      this.moveVelocity.y -= this.moveVelocity.y * damping * delta
+      const speed = 15.0
+      this.moveDirection.z = Number(this.moveKeys.w) - Number(this.moveKeys.s)
+      this.moveDirection.x = Number(this.moveKeys.d) - Number(this.moveKeys.a)
+      this.moveDirection.normalize()
+      if (this.moveKeys.w || this.moveKeys.s) this.moveVelocity.z -= this.moveDirection.z * speed * delta * 10
+      if (this.moveKeys.a || this.moveKeys.d) this.moveVelocity.x -= this.moveDirection.x * speed * delta * 10
+      if (this.moveKeys.space) this.moveVelocity.y += speed * delta * 10
+      if (this.moveKeys.shift) this.moveVelocity.y -= speed * delta * 10
+      this.pointerLockControls.moveRight(-this.moveVelocity.x * delta)
+      this.pointerLockControls.moveForward(-this.moveVelocity.z * delta)
+      const obj = this.pointerLockControls.getObject()
+      obj.position.y += this.moveVelocity.y * delta
+      if (obj.position.y < 0.5) {
+        obj.position.y = 0.5
+        this.moveVelocity.y = 0
+      }
+      if (obj.position.y > 80.0) {
+        obj.position.y = 80.0
+        this.moveVelocity.y = 0
+      }
+    }
+
+    // OrbitControls 仅在非漫游模式时更新
+    if (!this.walkMode) this.controls.update()
+
+    // ★ 动态背景色: 简单房间白色, BIM深色
+    const targetBg = this.modelMode === 'simple' ? 0xffffff : 0x111122
+    this.renderer.setClearColor(targetBg, 1)
+    this.scene.background = null
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  getInfo(): StageInfo {
+    const v = this.voxelMesh as THREE.InstancedMesh | null
+    return {
+      modelMode: this.modelMode,
+      building: !!this.buildingGroup,
+      voxel: !!this.voxelMesh,
+      voxelCount: v ? v.count : 0,
+      persons: this.personCount,
+      fireSources: (this.currentData && this.currentData.fireSources ? this.currentData.fireSources.length : 0) || 0,
+      fireLights: this.fireLights.length,
+      smokeMesh: this.volumeSmoke.hasMesh(),
+      smokeDims: this.volumeSmoke.getDims(),
+      cameraFramed: this.cameraFramed,
+      canvasW: this.canvas.clientWidth,
+      canvasH: this.canvas.clientHeight
+    }
+  }
+
+  /** 对外渲染句柄（供自动化脚本/离线截图直接取一帧；与旧页 window.__mason3d 同形） */
+  private makeHandle(): Record<string, unknown> {
+    return {
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      controls: this.controls,
+      buildingGroup: this.buildingGroup,
+      frameScene: this.frameScene
+    }
+  }
+
+  bindGlobalHandles(): void {
+    const w = window as unknown as {
+      __mason3d?: () => Record<string, unknown>
+      __frameScene?: (d?: RenderState | null) => void
+      __stageInfo?: () => StageInfo
+    }
+    w.__frameScene = this.frameScene
+    w.__mason3d = () => this.makeHandle()
+    // 渲染层状态快照（自动化冒烟断言：模型模式/墙体实例数/人员数/火源/体积烟雾/画布尺寸）
+    w.__stageInfo = () => this.getInfo()
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    cancelAnimationFrame(this.raf)
+    this.ro?.disconnect()
+    window.removeEventListener('resize', this.onWindowResize)
+    document.removeEventListener('keydown', this.onKeyDown)
+    document.removeEventListener('keyup', this.onKeyUp)
+    this.controls.dispose()
+    this.pointerLockControls.disconnect()
+    this.fireParticles.dispose()
+    this.volumeSmoke.dispose()
+    this.envClearGroup()
+    this.clearVoxelMesh()
+    this.clearPersonGroup()
+    for (const l of this.fireLights) this.scene.remove(l)
+    this.fireLights = []
+    for (const sp of this.fireGlows) {
+      this.scene.remove(sp)
+      ;(sp.material as THREE.SpriteMaterial).dispose()
+    }
+    this.fireGlows = []
+    disposeGlowTexture()
+    this.renderer.dispose()
+    const w = window as unknown as {
+      __mason3d?: unknown
+      __frameScene?: unknown
+      __stageInfo?: unknown
+      __scene?: unknown
+      __renderer?: unknown
+    }
+    delete w.__mason3d
+    delete w.__frameScene
+    delete w.__stageInfo
+    delete w.__scene
+    delete w.__renderer
+  }
+}
+
+/** 挂载正式 3D 渲染层；返回控制句柄（setState / applySmokeVolume / setModelMode / frameScene / resetScene / onEngineSwitch / getInfo / dispose） */
+export function mountStage(canvas: HTMLCanvasElement): RenderStage {
+  const impl = new RenderStageImpl(canvas)
+  impl.bindGlobalHandles()
+  return impl
+}

@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { sendCommand } from '@/stores/sim'
 import { addLog } from '@/stores/ui'
+import { stageFrameScene, stageResetScene } from '@/stores/bridge'
 
 const personsHidden = ref(false)
 const noFireActive = ref(false)
@@ -36,8 +37,15 @@ function openMapModal(): void {
   addLog('🗺️ 地图管理弹窗将在 V3-3 迁入，当前版本暂未开放', 'info')
 }
 
+// V3-2：3D 视角按当前 BIM 包围盒 / 网格重新取全景（旧页 btn-fit3d）
 function fit3d(): void {
-  addLog('🖼️ 3D 视角适配将在 V3-2 随渲染层迁入', 'info')
+  stageFrameScene()
+}
+
+// V3-2：旧页 resetBtn = 清墙体/楼体并重新加载建筑模型 + 下发 reset
+function resetScene(): void {
+  stageResetScene()
+  sendCommand('reset')
 }
 </script>
 
@@ -47,7 +55,7 @@ function fit3d(): void {
     <button id="pauseBtn" class="pause-btn" @click="sendCommand('pause')">⏸ 暂停</button>
     <button id="resumeBtn" class="resume-btn" @click="sendCommand('resume')">▶ 继续</button>
     <button id="stepBtn" class="step-btn" @click="sendCommand('step')">⏩ 单步</button>
-    <button id="resetBtn" class="reset-btn" @click="sendCommand('reset')">🔄 重置</button>
+    <button id="resetBtn" class="reset-btn" @click="resetScene">🔄 重置</button>
     <button id="mapBtn" class="map-btn" @click="openMapModal">🗺️ 地图</button>
     <button id="togglePersonsBtn" class="toggle-persons-btn" @click="togglePersons">
       {{ personsHidden ? '👤 显示人员' : '👤 隐藏人员' }}
