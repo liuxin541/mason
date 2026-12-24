@@ -234,6 +234,10 @@ public final class SimHttpServer {
         server.createContext("/blockExit", cors(new BlockExitHandler()));
         server.createContext("/hold", cors(new HoldHandler()));
         server.createContext("/reconfigure", cors(new ReconfigureHandler()));
+        // V1.3：LLM 实时分析师（只读旁路；未配置 MASON_LLM_API_KEY 时 /llm/analyze 返回 disabled）
+        server.createContext("/llm/advice/latest", cors(new LlmAdviceHandler()));
+        server.createContext("/llm/analyze", cors(new LlmAnalyzeHandler()));
+        server.createContext("/llm/advice/apply", cors(new LlmAdviceApplyHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
@@ -315,6 +319,11 @@ public final class SimHttpServer {
         /** finalizeRun 会关闭 agent 模块，故收尾前缓存终态画面，保证前端仍能显示最终人员分布。 */
         ObjectNode finalSnapshot;
         private ScheduledExecutorService exec;
+
+        /** V1.3：每步局面采样器（注入 {@code ctx.stepObserver}），LLM 分析师只读它的最新摘要。 */
+        com.masonfire.llm.digest.DigestCollector digestCollector;
+        /** V1.3：实时分析师（只读旁路；未配置 MASON_LLM_API_KEY 时为 disabled，不发起任何调用）。 */
+        com.masonfire.llm.advice.AnalystService analyst;
 
         /** 构件选择（null = 跟随场景文件）；reset/重载时据此重新套用，避免选中项被文件覆盖。 */
         String selAgents;
@@ -453,17 +462,32 @@ public final class SimHttpServer {
             String runTag = loadSeq == 1 ? "server" : "server-r" + loadSeq;
             SimContext newCtx = com.masonfire.app.Bootstrap.create(loaded, outRoot, runTag, Paths.get("logs"),
                     pendingAgentOptions);
+            // V1.3：注入局面采样器（只读、每 5 步一张不可变摘要卡）；再建引擎，保证首步起就有采样。
+            com.masonfire.llm.digest.DigestCollector newCollector = new com.masonfire.llm.digest.DigestCollector();
+            newCtx.stepObserver = newCollector;
             SimEngine newEngine = new SimEngine(newCtx);
             newEngine.init();
+            // V1.3：实时分析师（只读旁路）。调用与回答录到 <runDir>/llm/calls.jsonl（可回放），
+            // 每次分析结果落 <runDir>/llm-analysis.jsonl；未配置 key 时自动 disabled。
+            com.masonfire.llm.LlmClient llmClient = com.masonfire.llm.LlmClients.fromEnv(
+                    newCtx.runDir.resolve("llm").resolve("calls.jsonl"));
+            com.masonfire.llm.advice.AnalystService newAnalyst = new com.masonfire.llm.advice.AnalystService(
+                    newCollector, llmClient, newCtx.runDir.resolve("llm-analysis.jsonl"));
             EnvironmentSpec newEnv = buildEnvironment(loaded, newCtx);
             stopAuto();
             SimContext old = this.ctx;
+            com.masonfire.llm.advice.AnalystService oldAnalyst = this.analyst;
             this.cfg = loaded;
             this.ctx = newCtx;
             this.engine = newEngine;
             this.environment = newEnv;
+            this.digestCollector = newCollector;
+            this.analyst = newAnalyst;
             this.finalized = false;
             this.finalSnapshot = null;
+            if (oldAnalyst != null) {
+                try { oldAnalyst.close(); } catch (RuntimeException ignored) { /* 关闭异常不阻断 */ }
+            }
             if (old != null) {
                 try { old.close(); } catch (Exception ignored) { /* 关闭异常不阻断 */ }
             }
@@ -521,7 +545,15 @@ public final class SimHttpServer {
         /** 单步：推进一次；若终止则停止自动步进（保留模块以便前端继续显示终态）。 */
         void doOneStep() {
             try {
-                if (engine.step()) {
+                boolean more = engine.step();
+                // V1.3：分析旁路按墙钟节流（AnalystService 内部判定），不阻塞步进；异常一律隔离
+                com.masonfire.llm.advice.AnalystService a = analyst;
+                if (a != null) {
+                    try {
+                        a.tick();
+                    } catch (RuntimeException ignored) { /* 分析旁路失败不影响仿真 */ }
+                }
+                if (more) {
                     if (ctx.terminated) {
                         stopAuto();
                     }
@@ -756,6 +788,46 @@ public final class SimHttpServer {
             return null;
         }
 
+        /**
+         * V1.3：把一条 AI 分析建议映射到既有干预通道（与人工点击走同一收口，副作用一致）。
+         *
+         * <p>动作白名单与参数夹紧已在 {@code AdviceParser} 做过一遍；这里是**第二遍**按 controller
+         * 自己的入参语义校验（出口是否存在、hold 参数是否满足 HoldSpec 约束），非法输入一律返回错误码不落状态。
+         *
+         * @return null 表示成功，否则错误码
+         */
+        String applyAdviceAction(String action, com.fasterxml.jackson.databind.JsonNode params) {
+            if (ctx == null) {
+                return "SIM-002: 仿真未加载";
+            }
+            if (action == null || action.isEmpty()) {
+                return "CFG-001: 缺少 action";
+            }
+            switch (action) {
+                case "guidance":
+                    return applyGuidance(jsonText(params, "exitId"), jsonText(params, "exitId2"), jsonText(params, "quota"));
+                case "clearGuidance":
+                    return applyGuidance(null, null, null);
+                case "hold":
+                    return applyHold(jsonText(params, "steps"), jsonText(params, "scope"),
+                            jsonText(params, "period"), jsonText(params, "stagger"));
+                case "clearHold":
+                    return applyHold("0", "all", null, null);
+                case "blockExit":
+                    return applyBlockExit(jsonText(params, "exitId"));
+                default:
+                    return "CFG-001: 未知动作 " + action;
+            }
+        }
+
+        private String jsonText(com.fasterxml.jackson.databind.JsonNode n, String key) {
+            if (n == null || !n.isObject()) {
+                return null;
+            }
+            com.fasterxml.jackson.databind.JsonNode v = n.get(key);
+            return v == null || v.isNull() ? null : v.asText();
+        }
+
         /** 追加一条干预记录（JSON Lines）；写失败不影响仿真。 */
         private void appendIntervention(String type, String exitId, int exitIndex) {
             if (ctx == null || ctx.runDir == null) {
@@ -783,6 +855,11 @@ public final class SimHttpServer {
 
         void shutdown() {
             stopAuto();
+            com.masonfire.llm.advice.AnalystService a = this.analyst;
+            this.analyst = null;
+            if (a != null) {
+                try { a.close(); } catch (RuntimeException ignored) { /* ignore */ }
+            }
             if (ctx != null) {
                 try { ctx.close(); } catch (Exception ignored) { /* ignore */ }
             }
@@ -1675,6 +1752,114 @@ public final class SimHttpServer {
             }
             resp.put("interventions", "interventions.jsonl");
             sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * V1.3：{@code GET /llm/advice/latest} —— 最近一次 AI 态势分析结果。
+     *
+     * <p>返回体 = {@code AnalystService.View} 的 JSON（enabled/status/step/advice/...）+ 最新局面摘要卡
+     * （{@code digest}）。未配置 LLM 时 {@code enabled=false,status="disabled"}，前端据此隐藏侧栏。
+     */
+    final class LlmAdviceHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            com.masonfire.llm.advice.AnalystService a = controller.analyst;
+            if (a == null) {
+                resp.put("enabled", false).put("status", "no_run");
+            } else {
+                resp.setAll(a.latestJson());
+            }
+            com.masonfire.llm.digest.StateDigest d = controller.digestCollector == null
+                    ? null : controller.digestCollector.latest();
+            if (d != null) {
+                resp.set("digest", d.toJson());
+            }
+            sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * V1.3：{@code POST /llm/analyze} —— 立即分析当前局面（强制刷新，忽略节流间隔）。
+     * 返回 {@code ok} 表示请求已受理；结果随后由 {@code /llm/advice/latest} 轮询。
+     */
+    final class LlmAnalyzeHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            com.masonfire.llm.advice.AnalystService a = controller.analyst;
+            if (a == null || !a.available()) {
+                resp.put("ok", false).put("enabled", false).put("status", "disabled")
+                        .put("error", "LLM 未配置：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + " 后重启服务");
+                sendJson(ex, resp);
+                return;
+            }
+            boolean submitted = a.request(true);
+            resp.put("ok", submitted).put("enabled", true).put("status", a.latest().status);
+            sendJson(ex, resp);
+        }
+    }
+
+    /**
+     * V1.3：{@code POST /llm/advice/apply} —— 采纳一条 AI 建议。
+     *
+     * <p>请求体：{@code {"action":"guidance","params":{"exitId":"E1"}}}；
+     * 走与人工点击完全相同的 controller 通道（第二遍校验在 {@code applyAdviceAction}）；
+     * 采纳记录落 {@code <runDir>/llm-applied.jsonl}。
+     */
+    final class LlmAdviceApplyHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = mapper.createObjectNode();
+            String body = new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+            String action = null;
+            com.fasterxml.jackson.databind.JsonNode params = null;
+            try {
+                com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(body == null ? "" : body);
+                if (root != null && root.isObject()) {
+                    action = root.path("action").asText("");
+                    params = root.get("params");
+                }
+            } catch (Exception e) {
+                resp.put("ok", false).put("error", "JSON 解析失败: " + e.getMessage());
+                sendJson(ex, resp);
+                return;
+            }
+            String err = controller.applyAdviceAction(action, params);
+            resp.put("ok", err == null);
+            if (err != null) {
+                resp.put("error", err);
+            } else {
+                resp.put("step", controller.ctx == null ? -1 : controller.ctx.step);
+            }
+            recordApplied(action, params, err);
+            sendJson(ex, resp);
+        }
+    }
+
+    /** V1.3：采纳记录落 {@code <runDir>/llm-applied.jsonl}（采纳率统计与复盘用）；写失败不影响响应。 */
+    private void recordApplied(String action, com.fasterxml.jackson.databind.JsonNode params, String err) {
+        try {
+            SimContext c = controller.ctx;
+            if (c == null || c.runDir == null) {
+                return;
+            }
+            ObjectNode o = mapper.createObjectNode();
+            o.put("step", c.step);
+            o.put("at", java.time.OffsetDateTime.now().format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+            o.put("action", action == null ? "" : action);
+            o.put("params", params == null ? "{}" : mapper.writeValueAsString(params));
+            o.put("ok", err == null);
+            if (err != null) {
+                o.put("error", err);
+            }
+            TextFiles.write(c.runDir.resolve("llm-applied.jsonl"),
+                    mapper.writeValueAsString(o) + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+            // 记录失败不影响采纳结果
         }
     }
 
