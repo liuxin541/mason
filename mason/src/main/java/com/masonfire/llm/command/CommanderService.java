@@ -151,7 +151,7 @@ public final class CommanderService implements AutoCloseable {
             return false;
         }
         if (MODE_LLM.equals(norm) && !llmAvailable()) {
-            lastError = "LLM 未配置：请设置环境变量 " + LlmConfig.ENV_API_KEY + " 后重启服务";
+            lastError = "LLM 未配置：请在项目根目录 config/llm.properties 写 apiKey（或设置环境变量 " + LlmConfig.ENV_API_KEY + "）后重启服务";
             return false;
         }
         boolean switching = !norm.equals(this.mode);
@@ -326,7 +326,7 @@ public final class CommanderService implements AutoCloseable {
         }
         base.put("modes", "off|heuristic|llm");
         if (!llmAvailable()) {
-            base.put("hint", "LLM 未配置：heuristic 可用；llm 模式需设置环境变量 " + LlmConfig.ENV_API_KEY + " 后重启服务");
+            base.put("hint", "LLM 未配置：heuristic 可用；llm 模式需在 config/llm.properties 写 apiKey（或设置环境变量 " + LlmConfig.ENV_API_KEY + "）后重启服务");
         }
         return base;
     }

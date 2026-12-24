@@ -67,7 +67,7 @@ const llmHint = computed<{ text: string; color: string; display: string }>(() =>
   const d = aData.value
   if (!d) {
     return {
-      text: '未配置 LLM：设置环境变量 MASON_LLM_API_KEY 后重启服务即可启用。',
+      text: '未配置 LLM：在项目根目录 config/llm.properties 写入 apiKey（或设置环境变量 MASON_LLM_API_KEY）后重启服务即可启用。',
       color: '#888',
       display: ''
     }
@@ -77,7 +77,7 @@ const llmHint = computed<{ text: string; color: string; display: string }>(() =>
       text:
         aStatus.value === 'no_run'
           ? '仿真尚未加载，加载场景后可用。'
-          : '未配置 LLM：设置环境变量 MASON_LLM_API_KEY 后重启服务即可启用（当前不发起任何模型调用）。',
+          : '未配置 LLM：在项目根目录 config/llm.properties 写入 apiKey（或设置环境变量 MASON_LLM_API_KEY）后重启服务即可启用（当前不发起任何模型调用）。',
       color: '#888',
       display: ''
     }
@@ -453,6 +453,7 @@ void CMD_MODES
         <div style="font-size: 12px; color: #9cf; margin-bottom: 2px;">已生成场景（点「加载」切换仿真）</div>
         <div id="genList" style="font-size: 12px; color: #bcd;">
           <template v-if="llm.gen.generated === null">—</template>
+          <template v-else-if="gState && gState.engineUnsupported">（当前引擎不支持场景生成；切到新引擎 SimEngine 后可查看/加载已生成场景）</template>
           <template v-else-if="!llm.gen.generated.length">（还没有生成过的场景）</template>
           <template v-else>
             <div

@@ -152,7 +152,7 @@ public final class SceneGenerator {
     public Result generate(String requirement) {
         Result r = new Result();
         if (!available()) {
-            r.error = "LLM 未配置：请设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + " 后重启服务";
+            r.error = "LLM 未配置：请在项目根目录 config/llm.properties 写 apiKey（或设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + "）后重启服务";
             return r;
         }
         String reqText = requirement == null ? "" : requirement.trim();

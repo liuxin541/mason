@@ -575,7 +575,10 @@ if (engine === 'noai') {
   const disModes = a.cmdBtns.filter(b => b.disabled).map(b => b.mode).join(',');
   push('legacy-cmd-capability-restricted', disModes === 'heuristic,llm', disModes);
   push('legacy-gen-unsupported', a.genStatus === '当前引擎不支持场景生成' && a.genDisabled === true, a.genStatus + ' / disabled=' + a.genDisabled);
-  push('legacy-analyze-disabled-no-key', a.analyzeDisabled === true, String(a.analyzeDisabled));
+  // 有本地 key（config/llm.properties）时「立即分析」应可点；无 key 时灰置并提示未配置
+  const noKey = (a.llmHint || '').indexOf('未配置 LLM') >= 0
+  push('legacy-analyze-key-consistent', noKey ? a.analyzeDisabled === true : a.analyzeDisabled === false,
+    (a.llmHint || '').slice(0, 40) + ' / disabled=' + a.analyzeDisabled);
 } else {
   push('new-llm-badge-json', !!a.llmBadge && a.llmBadge !== '不支持' && a.llmBadge !== '--', a.llmBadge);
   push('new-llm-hint-not-unsupported', (a.llmHint || '').indexOf('当前引擎不提供 AI 能力') < 0, a.llmHint.slice(0, 60));

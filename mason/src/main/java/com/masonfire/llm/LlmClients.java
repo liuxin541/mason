@@ -24,7 +24,7 @@ public final class LlmClients {
 
         @Override
         public LlmReply complete(LlmRequest req) throws LlmException {
-            throw new LlmException("LLM-001", "LLM 未配置或已关闭（" + LlmConfig.ENV_API_KEY + " 未设置）");
+            throw new LlmException("LLM-001", "LLM 未配置或已关闭（在 config/llm.properties 写 apiKey，或设置 " + LlmConfig.ENV_API_KEY + "）");
         }
 
         @Override

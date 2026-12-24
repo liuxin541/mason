@@ -552,7 +552,7 @@ public class FireEscapeHttpServer {
             com.masonfire.llm.advice.AnalystService a = analyst;
             if (a == null || !a.available()) {
                 resp.put("ok", false).put("enabled", false).put("status", "disabled")
-                        .put("error", "LLM 未配置：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + " 后重启服务");
+                        .put("error", "LLM 未配置：在项目根目录 config/llm.properties 写 apiKey（或设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + "）后重启服务");
                 sendJsonBytes(ex, resp);
                 return;
             }

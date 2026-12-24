@@ -1879,7 +1879,7 @@ public final class SimHttpServer {
             com.masonfire.llm.advice.AnalystService a = controller.analyst;
             if (a == null || !a.available()) {
                 resp.put("ok", false).put("enabled", false).put("status", "disabled")
-                        .put("error", "LLM 未配置：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + " 后重启服务");
+                        .put("error", "LLM 未配置：在项目根目录 config/llm.properties 写 apiKey（或设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY + "）后重启服务");
                 sendJson(ex, resp);
                 return;
             }
@@ -1968,8 +1968,8 @@ public final class SimHttpServer {
                 resp.put("ok", true);
                 resp.put("enabled", enabled);
                 if (!enabled) {
-                    resp.put("hint", "未配置 LLM：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
-                            + " 后重启服务即可启用场景生成");
+                    resp.put("hint", "未配置 LLM：在项目根目录 config/llm.properties 写 apiKey（或设置 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
+                            + "）后重启服务即可启用场景生成");
                 }
                 ArrayNode arr = mapper.createArrayNode();
                 if (g != null) {
@@ -2012,8 +2012,8 @@ public final class SimHttpServer {
             if (r.ok) {
                 out.put("name", "generated/" + r.file);
             } else if (!enabled) {
-                out.put("hint", "未配置 LLM：设置环境变量 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
-                        + " 后重启服务即可启用场景生成");
+                out.put("hint", "未配置 LLM：在项目根目录 config/llm.properties 写 apiKey（或设置 " + com.masonfire.llm.LlmConfig.ENV_API_KEY
+                        + "）后重启服务即可启用场景生成");
             }
             lastGenerate = out;
             sendJson(ex, out);
