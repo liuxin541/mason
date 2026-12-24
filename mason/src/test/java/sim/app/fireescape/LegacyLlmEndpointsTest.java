@@ -195,10 +195,11 @@ class LegacyLlmEndpointsTest {
         HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, r.statusCode());
         String html = new String(r.body(), StandardCharsets.UTF_8);
+        // V3-4：压缩产物只断言稳定标识（id 字面量 / 常量 / 文案 / 端点字段）；函数名（llmMarkUnsupported 等）压缩后会改名，
+        // 降级行为由三引擎 cdp-smoke（legacy-* / noai-* 断言）守。
         for (String marker : new String[]{
-                "llmUnsupported", "function llmMarkUnsupported", "function llmRenderUnsupportedUI",
-                "function llmRestoreButtons", "engineUnsupported", "legacy-mason",
-                "切引擎后重置并重新探测 AI 能力"}) {
+                "llmBadge", "llmHint", "cmdBadge", "cmdHint", "genStatus", "genHint",
+                "engineUnsupported", "legacy-mason", "当前引擎不提供 AI 能力"}) {
             assertTrue(html.contains(marker), "首页应包含引擎自适应标记: " + marker.replace("\n", "\\n"));
         }
     }

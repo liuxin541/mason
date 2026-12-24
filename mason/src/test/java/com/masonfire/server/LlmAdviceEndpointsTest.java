@@ -121,10 +121,12 @@ class LlmAdviceEndpointsTest {
         HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, r.statusCode());
         String html = new String(r.body(), StandardCharsets.UTF_8);
+        // V3-4：正式页为 Vue 3 + Vite 压缩产物 —— 只断言「产物稳定标识」：元素 id 字面量、页签 key、端点路径、提示文案；
+        // 函数名（llmApplySuggestion / pollLlmAdvice 等）压缩后会改名，运行行为由 cdp-smoke 的 ai* 断言守。
         for (String marker : new String[]{
-                "data-rp=\"ai\"", "id=\"rpPageAi\"", "id=\"llmAnalyzeBtn\"", "id=\"llmSuggestions\"",
-                "id=\"llmDigestPre\"", "ai: 'rpPageAi'", "/llm/advice/latest", "/llm/analyze",
-                "/llm/advice/apply", "function llmApplySuggestion", "function pollLlmAdvice"}) {
+                "rpPageAi", "llmAnalyzeBtn", "llmSuggestions",
+                "llmDigestPre", "/llm/advice/latest", "/llm/analyze",
+                "/llm/advice/apply", "data-rp"}) {
             assertTrue(html.contains(marker), "首页应包含 AI 分析侧栏标记: " + marker);
         }
     }

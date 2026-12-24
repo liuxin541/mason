@@ -37,8 +37,13 @@ class DoseMathTest {
     private static final ObjectMapper M = new ObjectMapper();
 
     private static final String RES = "/com/masonfire/server/fireescape.html";
-    private static final String MARK_BEGIN = "/* MASON_DOSE_BEGIN";
-    private static final String MARK_END = "/* MASON_DOSE_END */";
+    // V3-4：正式页切到 Vue 3 + Vite 单文件产物（esbuild 压缩）。起止定位改为：
+    //   BEGIN = 带 @license 的注释（esbuild legalComments:'inline' 保留）；
+    //   END   = MasonDose.ts 在块后紧接的副作用语句 `globalThis.__masonDoseEnd = true`（rollup 摇树后仍保留，
+    //           挂在被摇掉的 export 上的注释会被删，所以不再用注释当 END 标记）。
+    private static final String MARK_BEGIN = "/*! MASON_DOSE_BEGIN";
+    private static final String MARK_BEGIN_KEY = "MASON_DOSE_BEGIN";
+    private static final String MARK_END = "globalThis.__masonDoseEnd";
 
     @Test
     @DisplayName("AC-27-01: 剂量按 smoke[z][x][y] 与 persons[x,y,z] 对齐，火源格取全场最大")
@@ -100,7 +105,7 @@ class DoseMathTest {
     @DisplayName("AC-27-01/04: MasonDose 块不碰 DOM，页面其余位置复用同一份实现")
     void doseBlockIsPureAndReused() throws IOException {
         String page = pageSource();
-        assertEquals(1, count(page, MARK_BEGIN), "标记块必须唯一，否则截取到的不是页面在跑的那份");
+        assertEquals(1, count(page, MARK_BEGIN_KEY), "标记块必须唯一，否则截取到的不是页面在跑的那份");
 
         String block = doseBlock(page);
         for (String banned : new String[]{"document", "window", "getElementById", "doseSamples",
@@ -108,12 +113,18 @@ class DoseMathTest {
             assertFalse(block.contains(banned), "块内不得引用页面符号（否则 node 里求值即失败）：" + banned);
         }
 
-        assertTrue(page.contains("return MasonDose.slopeBefore(doseSamples, idx, 8);"),
-                "斜率必须委托块内实现，否则测的不是页面实际在跑的代码");
-        assertTrue(page.contains("MasonDose.stepSum(d)"), "doseSample 必须走 stepSum");
-        assertTrue(page.contains("MasonDose.shadowAt(doseFork"),
+        // Vue 3 + Vite 产物经 esbuild 压缩：模块内局部名（含 MasonDose 本身）会改短，属性名保持不变，
+        // 且块内把同一份实现挂到 globalThis.MasonDose（压缩不改属性名）。所以下面按「压缩后仍稳定」的形态断言：
+        // 1) 全局出口存在；2) 调用点仍在用 MasonDose 的 4 个方法（不依赖局部名与空格）。
+        assertTrue(page.contains("globalThis.MasonDose="),
+                "MasonDose 必须同时挂到 globalThis，产物里才能被 DoseMathTest 截块后的 node 脚本取到");
+        assertTrue(java.util.regex.Pattern.compile(
+                        "\\.slopeBefore\\([A-Za-z_$][\\w$]*,[A-Za-z_$][\\w$]*,8\\)").matcher(page).find(),
+                "斜率必须委托块内实现（slopeBefore 第三参 8 = 最少 8 步窗口），否则测的不是页面实际在跑的代码");
+        assertTrue(page.contains(".stepSum("), "doseSample 必须走 stepSum");
+        assertTrue(page.contains(".shadowAt("),
                 "曲线与读数必须共用 shadowAt，避免两处外推口径漂移");
-        assertTrue(page.contains("MasonDose.shadowPct("), "百分比口径同样只留一份");
+        assertTrue(page.contains(".shadowPct("), "百分比口径同样只留一份");
     }
 
     // ===== 载体：截块 + 交给 node =====
@@ -242,8 +253,8 @@ class DoseMathTest {
     /** 取标记之间的整段；页面改动导致标记缺失时在这里直接失败，而不是让 node 报语法错。 */
     private static String doseBlock(String page) {
         int b = page.indexOf(MARK_BEGIN);
-        int e = page.indexOf(MARK_END);
-        assertTrue(b >= 0 && e > b, "页面缺少 MASON_DOSE_BEGIN/END 标记块");
+        int e = page.indexOf(MARK_END, Math.max(b, 0));
+        assertTrue(b >= 0 && e > b, "页面缺少剂量块起止标记（" + MARK_BEGIN + " … " + MARK_END + "）");
         return page.substring(b, e);
     }
 

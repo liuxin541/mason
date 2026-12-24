@@ -2,16 +2,22 @@
  * 剂量 / 影子基线纯计算块（V3-3 从旧页 6393–6458 逐行迁移）。
  *
  * 约定（与既有 DoseMathTest 的契约一致）：
- *  - `/* MASON_DOSE_BEGIN ... *\/` 与 `/* MASON_DOSE_END *\/` 之间是整段纯计算；
+ *  - 下方两个带 @license 的注释是起止标记（MASON-DOSE 起 / 止），之间是整段纯计算；
+ *    两个标记都带 @license，esbuild `legalComments: 'inline'` 才会把它们留在压缩产物里；
  *  - 块内不引用任何 DOM / window / 页面全局变量，只用 ECMAScript 标准对象；
  *  - 标记外的采样/绘图/读数一律委托 `MasonDose.*`，口径只留一份。
  *
- * 注意：标记内不能写 `export`（测试会把块原文拼进 node 脚本直接求值），所以块内是 `const MasonDose = (() => {...})()`，
- * 导出语句放在标记之后。
+ * 注意：标记内不能写 `export`（测试会把块原文拼进 node 脚本直接求值），所以块内是
+ * `const MasonDose = (globalThis.MasonDose = (() => {...})())`，导出语句放在标记之后。
+ * 写 `globalThis.MasonDose` 是因为压缩会改短模块内局部名、但不会改属性名：测试从产物截块后
+ * 在 node 里仍能用 `MasonDose` 取到同一份实现（bare 名会解析到全局属性）。
+ * 本文件其余注释不要再出现起止标记的字面量（测试要求标记在页面里唯一）。
  */
 
 /*! MASON_DOSE_BEGIN @license */
-const MasonDose = (function () {
+// 同时挂到 globalThis.MasonDose：产物压缩会把模块内局部名改短，globalThis 属性名不改，
+// DoseMathTest 从产物截出本块后仍可直接以 MasonDose 引用（node 里 bare 名解析到全局属性）。
+const MasonDose = ((globalThis as unknown as { MasonDose?: MasonDoseApi }).MasonDose = (function () {
   const MAX = 2000
 
   function smokeAt(d: DoseStateLike | null | undefined, p: number[]): number {
@@ -77,8 +83,10 @@ const MasonDose = (function () {
     shadowAt: shadowAt,
     shadowPct: shadowPct
   }
-})()
-/*! MASON_DOSE_END */
+})())
+// 占位副作用语句：让 rollup 保留 END 标记（写在语句内部；挂在被摇掉的 export 上的注释会被一起删）
+;(globalThis as unknown as { __masonDoseEnd?: boolean }).__masonDoseEnd = /*! MASON_DOSE_END @license */ true
+export { MasonDose }
 
 export interface DoseSampleLike {
   step: number
@@ -110,5 +118,3 @@ export interface MasonDoseApi {
   shadowAt(fork: DoseForkLike | null | undefined, step: number): number | null
   shadowPct(dose: number, base: number): number
 }
-
-export { MasonDose }

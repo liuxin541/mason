@@ -95,11 +95,10 @@ class LlmGenerateEndpointsTest {
         HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, r.statusCode());
         String html = new String(r.body(), StandardCharsets.UTF_8);
+        // V3-4：压缩产物只断言稳定标识（id / class / 端点）；函数名不可依赖，由 cdp-smoke ai* 守行为。
         for (String marker : new String[]{
-                "id=\"genReq\"", "id=\"genBtn\"", "id=\"genStatus\"", "id=\"genHistory\"", "id=\"genList\"",
-                "gen-load-btn", "function runGenerate", "function genRenderHistory",
-                "function genLoadScenario", "function genPollOnce", "genPollOnce();",
-                "'/llm/generate'", "/loadScenario?name="}) {
+                "genReq", "genBtn", "genStatus", "genHistory", "genList",
+                "gen-load-btn", "/llm/generate", "/loadScenario?name="}) {
             assertTrue(html.contains(marker), "首页应包含场景生成面板标记: " + marker);
         }
     }

@@ -54,6 +54,9 @@
 页面 `mason/src/main/resources/com/masonfire/server/fireescape.html` 由老引擎 MASON
 （`sim.app.fireescape.FireEscapeHttpServer`，默认 8088，`start.bat`）与新引擎 SimEngine
 （`com.masonfire.server.SimHttpServer`，8089，`start-dual.bat`）共用，顶部「⚙️ 引擎」可热切换。
+该页面已自 V3-4 起为 **Vue 3 + Vite 单文件构建产物**（源码 `web/src`，`cd web && npm run build` 生成并写回
+该 classpath 资源；`mvn -o` 离线构建只用入库的产物，不依赖 node）。接口契约（`/llm/*` 端点、`/state` 字段、
+id/class 与中文文案）与迁移前的单文件旧页保持逐项一致。
 为让 AI 能力成为**页面能力**而非某个引擎的私有能力，两个引擎注册同名 `/llm/*` 端点：
 
 | 端点 | 新引擎 SimEngine (8089) | 老引擎 MASON (8088) |

@@ -139,10 +139,10 @@ class LlmCommanderEndpointsTest {
         HttpResponse<byte[]> r = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, r.statusCode());
         String html = new String(r.body(), StandardCharsets.UTF_8);
+        // V3-4：压缩产物只断言稳定标识（id / class / data-mode 值 / 端点 / 模式名）；函数名不可依赖，由 cdp-smoke ai* 守行为。
         for (String marker : new String[]{
-                "id=\"cmdBadge\"", "id=\"cmdHint\"", "id=\"cmdStatus\"", "class=\"cmd-mode-btn\"",
-                "data-mode=\"heuristic\"", "data-mode=\"llm\"", "/llm/commander?mode=",
-                "function cmdRender", "function pollCommander", "pollCommander();"}) {
+                "cmdBadge", "cmdHint", "cmdStatus", "cmd-mode-btn",
+                "heuristic", "/llm/commander?mode=", "data-mode"}) {
             assertTrue(html.contains(marker), "首页应包含指挥员面板标记: " + marker);
         }
     }
