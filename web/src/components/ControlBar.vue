@@ -1,0 +1,73 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { sendCommand } from '@/stores/sim'
+import { addLog } from '@/stores/ui'
+
+const personsHidden = ref(false)
+const noFireActive = ref(false)
+const activeSpeed = ref(1)
+const speeds = [1, 2, 3, 4, 8]
+
+function togglePersons(): void {
+  sendCommand('togglePersons')
+  personsHidden.value = !personsHidden.value
+}
+
+function toggleNoFire(): void {
+  noFireActive.value = !noFireActive.value
+  if (noFireActive.value) {
+    sendCommand('noFire')
+    addLog('🚭 无火模式已开启（仅观察人员行为）', 'info')
+  } else {
+    // 退出无火模式：恢复正常火灾模拟
+    sendCommand('start')
+    addLog('🔥 恢复火灾模拟模式', 'info')
+  }
+}
+
+function setSpeed(s: number): void {
+  activeSpeed.value = s
+  sendCommand('speed_' + s)
+  addLog(`速度切换至 ${s} 倍`, 'info')
+}
+
+function openMapModal(): void {
+  // 地图管理弹窗（已保存地图 / 绘制 / 图片生成 / 对比实验）在 V3-3 迁入
+  addLog('🗺️ 地图管理弹窗将在 V3-3 迁入，当前版本暂未开放', 'info')
+}
+
+function fit3d(): void {
+  addLog('🖼️ 3D 视角适配将在 V3-2 随渲染层迁入', 'info')
+}
+</script>
+
+<template>
+  <div class="control-bar">
+    <button id="startBtn" class="start-btn" @click="sendCommand('start')">▶ 启动/重置</button>
+    <button id="pauseBtn" class="pause-btn" @click="sendCommand('pause')">⏸ 暂停</button>
+    <button id="resumeBtn" class="resume-btn" @click="sendCommand('resume')">▶ 继续</button>
+    <button id="stepBtn" class="step-btn" @click="sendCommand('step')">⏩ 单步</button>
+    <button id="resetBtn" class="reset-btn" @click="sendCommand('reset')">🔄 重置</button>
+    <button id="mapBtn" class="map-btn" @click="openMapModal">🗺️ 地图</button>
+    <button id="togglePersonsBtn" class="toggle-persons-btn" @click="togglePersons">
+      {{ personsHidden ? '👤 显示人员' : '👤 隐藏人员' }}
+    </button>
+    <button id="btn-fit3d" class="toggle-persons-btn" title="3D 视角：按 BIM 模型包围盒重新取全景" @click="fit3d">
+      🖼️ 3D 适配
+    </button>
+    <button id="noFireBtn" class="nofire-btn" :class="{ active: noFireActive }" @click="toggleNoFire">
+      {{ noFireActive ? '🚭 无火模式(开)' : '🚭 无火模式' }}
+    </button>
+    <span class="speed-label">速度:</span>
+    <button
+      v-for="s in speeds"
+      :key="s"
+      class="speed-btn"
+      :class="{ active: activeSpeed === s }"
+      :data-speed="s"
+      @click="setSpeed(s)"
+    >
+      {{ s }}×
+    </button>
+  </div>
+</template>

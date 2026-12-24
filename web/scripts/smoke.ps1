@@ -1,10 +1,11 @@
 # 前端迁移期冒烟：用指定页面（默认 web/dist/fireescape.html）启动一个引擎 + headless Edge，跑 cdp-smoke.mjs
 # 用法:
-#   powershell -File web/scripts/smoke.ps1 -Engine new    -Port 18201 -CdpPort 9231
-#   powershell -File web/scripts/smoke.ps1 -Engine legacy -Port 18202 -CdpPort 9232
-# 说明：通过 -Dfireescape.webpage 覆盖页面来源（WebAssets 支持），不覆盖 classpath 里的正式页面。
+#   pwsh -File web/scripts/smoke.ps1 -Engine new    -Port 18201 -CdpPort 9231
+#   pwsh -File web/scripts/smoke.ps1 -Engine legacy -Port 18202 -CdpPort 9232
+#   pwsh -File web/scripts/smoke.ps1 -Engine noai   -Port 18203 -CdpPort 9233   # 无 /llm 的极简桩：验 llmUnsupported 降级
+# 说明：new/legacy 通过 -Dfireescape.webpage 覆盖页面来源（WebAssets 支持），不覆盖 classpath 里的正式页面。
 param(
-    [ValidateSet('new', 'legacy')][string]$Engine = 'new',
+    [ValidateSet('new', 'legacy', 'noai')][string]$Engine = 'new',
     [string]$Page = '',
     [int]$Port = 18201,
     [int]$CdpPort = 9231,
@@ -21,13 +22,17 @@ $cp = (Join-Path $repoRoot 'mason\target\classes') + ';' + (Join-Path $repoRoot 
 $logOut = Join-Path $env:TEMP ("mason-smoke-" + $Engine + "-out.txt")
 $logErr = Join-Path $env:TEMP ("mason-smoke-" + $Engine + "-err.txt")
 
-$mainClass = if ($Engine -eq 'new') { 'com.masonfire.server.SimHttpServer' } else { 'sim.app.fireescape.FireEscapeHttpServer' }
-$engineArgs = if ($Engine -eq 'new') {
-    @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--port', "$Port")
+if ($Engine -eq 'noai') {
+    $srv = Start-Process -FilePath 'node' -ArgumentList @((Join-Path $PSScriptRoot 'noai-stub.mjs'), "$Port", "$Page") -WorkingDirectory $repoRoot -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr -WindowStyle Hidden
 } else {
-    @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--test', '--no-browser', '--port', "$Port")
+    $mainClass = if ($Engine -eq 'new') { 'com.masonfire.server.SimHttpServer' } else { 'sim.app.fireescape.FireEscapeHttpServer' }
+    $engineArgs = if ($Engine -eq 'new') {
+        @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--port', "$Port")
+    } else {
+        @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--test', '--no-browser', '--port', "$Port")
+    }
+    $srv = Start-Process -FilePath $java -ArgumentList $engineArgs -WorkingDirectory $repoRoot -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr -WindowStyle Hidden
 }
-$srv = Start-Process -FilePath $java -ArgumentList $engineArgs -WorkingDirectory $repoRoot -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr -WindowStyle Hidden
 $edgeProc = $null
 $profile = Join-Path $env:TEMP ("mason-edge-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 try {
@@ -51,7 +56,7 @@ try {
     if (-not $wsUrl) { Write-Output 'CDP_NOT_READY'; return }
 
     Write-Output ("=== engine=" + $Engine + " page=" + $Page + " ===")
-    & node (Join-Path $PSScriptRoot 'cdp-smoke.mjs') $wsUrl "http://127.0.0.1:$Port/" $OutPng 2>&1 | ForEach-Object { $_ }
+    & node (Join-Path $PSScriptRoot 'cdp-smoke.mjs') $wsUrl "http://127.0.0.1:$Port/" $OutPng $Engine 2>&1 | ForEach-Object { $_ }
 } finally {
     if ($edgeProc -and -not $edgeProc.HasExited) { Stop-Process -Id $edgeProc.Id -Force }
     if ($srv -and -not $srv.HasExited) { Stop-Process -Id $srv.Id -Force }
