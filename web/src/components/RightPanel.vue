@@ -25,8 +25,13 @@ const TABS: { id: RpTab; label: string }[] = [
 
 function onTab(tab: RpTab): void {
   setRpTab(tab)
-  // 切到 AI 页时立即刷新一次分析面板（同旧页 rpShow('ai') → llmPollOnce）
-  if (tab === 'ai') kickTask('analyst')
+  // V3-4：任务带页签门控（隐藏页不轮询）；切到对应页签时立刻补跑一轮，不必等下一个节拍
+  if (tab === 'ai') {
+    kickTask('analyst')
+    kickTask('commander')
+    kickTask('generator')
+  }
+  if (tab === 'dock' || tab === 'info') kickTask('moduleInfo')
   // 隐藏时画布 clientWidth=0，切回干预台必须按新宽度重画一次（旧页 rpShow('dock') → drawDoseChart）
   if (tab === 'dock') void nextTick(() => redrawDoseChart())
   // 切到平面图页时画布才拿到真实尺寸：重设 canvas 物理像素并重绘（旧页 rpShow('plan') → ensurePlanViewReady + drawMinimap）

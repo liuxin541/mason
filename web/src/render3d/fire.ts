@@ -2,7 +2,7 @@
  * 火焰渲染：GPU 粒子系统（Shader）+ 温度色映射 + 火光光晕纹理。
  * 逐行移植自旧页 4c/4b（fireVertexShader / fireFragmentShader / FireParticleSystem / temperatureToColor / makeGlowTexture）。
  */
-import * as THREE from 'three'
+import { BufferAttribute as T_BufferAttribute, BufferGeometry as T_BufferGeometry, Camera as T_Camera, CanvasTexture as T_CanvasTexture, Color as T_Color, NormalBlending as T_NormalBlending, Points as T_Points, Scene as T_Scene, ShaderMaterial as T_ShaderMaterial, Vector3 as T_Vector3 } from 'three'
 import { T_AMB, T_MAX_HOT, type FireSource, type Field3D } from './types'
 
 const fireVertexShader = `
@@ -101,33 +101,33 @@ const fireFragmentShader = `
 `
 
 /** 温度(K) → RGB 颜色（旧页 4. 温度颜色映射） */
-export function temperatureToColor(temp: number): THREE.Color {
-  if (temp < T_AMB) return new THREE.Color(0x000000)
+export function temperatureToColor(temp: number): T_Color {
+  if (temp < T_AMB) return new T_Color(0x000000)
   if (temp < 373.15) {
     const t = (temp - T_AMB) / (373.15 - T_AMB)
     const r = Math.floor(80 * t) / 255
-    return new THREE.Color(r, 0, 0)
+    return new T_Color(r, 0, 0)
   } else if (temp < 573.15) {
     const t = (temp - 373.15) / (573.15 - 373.15)
     const r = (80 + 175 * t) / 255
     const g = (20 * t) / 255
-    return new THREE.Color(r, g, 0)
+    return new T_Color(r, g, 0)
   } else if (temp < 773.15) {
     const t = (temp - 573.15) / (773.15 - 573.15)
     const g = (20 + 235 * t) / 255
-    return new THREE.Color(1, g, 0)
+    return new T_Color(1, g, 0)
   } else if (temp < 1073.15) {
     const t = (temp - 773.15) / (1073.15 - 773.15)
     const b = (80 * t) / 255
-    return new THREE.Color(1, 1, b)
+    return new T_Color(1, 1, b)
   }
-  return new THREE.Color(1, 1, 1)
+  return new T_Color(1, 1, 1)
 }
 
-let fireGlowTexture: THREE.CanvasTexture | null = null
+let fireGlowTexture: T_CanvasTexture | null = null
 
 /** 火焰光晕径向渐变纹理 (白黄核心 → 橙 → 透明边缘) */
-export function makeGlowTexture(): THREE.CanvasTexture {
+export function makeGlowTexture(): T_CanvasTexture {
   if (fireGlowTexture) return fireGlowTexture
   const c = document.createElement('canvas')
   c.width = c.height = 128
@@ -139,7 +139,7 @@ export function makeGlowTexture(): THREE.CanvasTexture {
   grad.addColorStop(1.0, 'rgba(255, 40, 10, 0.0)')
   g.fillStyle = grad
   g.fillRect(0, 0, 128, 128)
-  fireGlowTexture = new THREE.CanvasTexture(c)
+  fireGlowTexture = new T_CanvasTexture(c)
   return fireGlowTexture
 }
 
@@ -151,7 +151,7 @@ export function disposeGlowTexture(): void {
 }
 
 interface SourceRuntime {
-  pos: THREE.Vector3
+  pos: T_Vector3
   flameHeight: number
   emissionRate: number
   accumulator: number
@@ -159,9 +159,9 @@ interface SourceRuntime {
 
 /** GPU 火焰粒子系统（旧页 FireParticleSystem） */
 export class FireParticleSystem {
-  readonly material: THREE.ShaderMaterial
+  readonly material: T_ShaderMaterial
   emissionScale = 1.0
-  private readonly points: THREE.Points
+  private readonly points: T_Points
   private readonly positions: Float32Array
   private readonly life: Float32Array
   private readonly seed: Float32Array
@@ -170,36 +170,36 @@ export class FireParticleSystem {
   private sources: SourceRuntime[] = []
 
   constructor(
-    private readonly scene: THREE.Scene,
+    private readonly scene: T_Scene,
     private readonly maxParticles = 5000
   ) {
-    const geo = new THREE.BufferGeometry()
+    const geo = new T_BufferGeometry()
     this.positions = new Float32Array(maxParticles * 3)
     this.life = new Float32Array(maxParticles)
     this.seed = new Float32Array(maxParticles)
     this.size = new Float32Array(maxParticles)
-    geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
-    geo.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1))
-    geo.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1))
-    geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1))
+    geo.setAttribute('position', new T_BufferAttribute(this.positions, 3))
+    geo.setAttribute('aLife', new T_BufferAttribute(this.life, 1))
+    geo.setAttribute('aSeed', new T_BufferAttribute(this.seed, 1))
+    geo.setAttribute('aSize', new T_BufferAttribute(this.size, 1))
     geo.setDrawRange(0, 0)
 
-    this.material = new THREE.ShaderMaterial({
+    this.material = new T_ShaderMaterial({
       vertexShader: fireVertexShader,
       fragmentShader: fireFragmentShader,
       uniforms: {
         uTime: { value: 0 },
         uFlameHeight: { value: 2.0 },
-        uFirePos: { value: new THREE.Vector3(0, 0, 0) },
+        uFirePos: { value: new T_Vector3(0, 0, 0) },
         uSmokeDensity: { value: 0.0 }
       },
       transparent: true,
-      blending: THREE.NormalBlending,
+      blending: T_NormalBlending,
       depthWrite: false,
       depthTest: true
     })
 
-    this.points = new THREE.Points(geo, this.material)
+    this.points = new T_Points(geo, this.material)
     this.points.frustumCulled = false
     scene.add(this.points)
   }
@@ -213,7 +213,7 @@ export class FireParticleSystem {
   ): void {
     const st = stride || 1
     const srcs: SourceRuntime[] = (fireSources || []).map((f) => ({
-      pos: new THREE.Vector3(f.x * dx + dx / 2, f.z * dz + dz / 2, f.y * dx + dx / 2),
+      pos: new T_Vector3(f.x * dx + dx / 2, f.z * dz + dz / 2, f.y * dx + dx / 2),
       flameHeight: f.flameHeight || 2.0,
       emissionRate: Math.min(60, 10 + (f.heatRelease || 0) * 0.1),
       accumulator: 0
@@ -245,7 +245,7 @@ export class FireParticleSystem {
         for (let i = 0; i < cap; i++) {
           const s = spread[i]
           srcs.push({
-            pos: new THREE.Vector3(
+            pos: new T_Vector3(
               s.x * dx * st + (dx * st) / 2,
               s.z * dz + dz / 2,
               s.y * dx * st + (dx * st) / 2
@@ -282,7 +282,7 @@ export class FireParticleSystem {
     }
   }
 
-  update(dt: number, time: number, camera: THREE.Camera): void {
+  update(dt: number, time: number, camera: T_Camera): void {
     // LOD: 相机远离时降低发射率
     let scale = 1.0
     if (camera && this.sources.length > 0) {
@@ -324,7 +324,7 @@ export class FireParticleSystem {
 
     // 更新 uniform (取第一个火源, 多火源时可扩展为实例化)
     if (this.sources.length > 0) {
-      ;(this.material.uniforms.uFirePos.value as THREE.Vector3).copy(this.sources[0].pos)
+      ;(this.material.uniforms.uFirePos.value as T_Vector3).copy(this.sources[0].pos)
       this.material.uniforms.uFlameHeight.value = this.sources[0].flameHeight
     }
     this.material.uniforms.uTime.value = time

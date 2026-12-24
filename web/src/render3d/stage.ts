@@ -7,7 +7,7 @@
  * 约定：三维对象与大数组只存在本模块的普通字段里，绝不进 Vue 响应式；页面只通过 setState / applySmokeVolume 每步推数据。
  * 平面图（minimap）、楼层条、房间监控、漫游以外的 UI 工具仍归 V3-3。
  */
-import * as THREE from 'three'
+import { AdditiveBlending as T_AdditiveBlending, AmbientLight as T_AmbientLight, Box3 as T_Box3, BoxGeometry as T_BoxGeometry, BufferGeometry as T_BufferGeometry, Clock as T_Clock, Color as T_Color, DirectionalLight as T_DirectionalLight, DoubleSide as T_DoubleSide, DynamicDrawUsage as T_DynamicDrawUsage, Float32BufferAttribute as T_Float32BufferAttribute, Group as T_Group, InstancedMesh as T_InstancedMesh, Material as T_Material, Matrix4 as T_Matrix4, Mesh as T_Mesh, MeshBasicMaterial as T_MeshBasicMaterial, MeshLambertMaterial as T_MeshLambertMaterial, MeshStandardMaterial as T_MeshStandardMaterial, NormalBlending as T_NormalBlending, Object3D as T_Object3D, PerspectiveCamera as T_PerspectiveCamera, PlaneGeometry as T_PlaneGeometry, PointLight as T_PointLight, Scene as T_Scene, SphereGeometry as T_SphereGeometry, Sprite as T_Sprite, SpriteMaterial as T_SpriteMaterial, Vector3 as T_Vector3, WebGLRenderer as T_WebGLRenderer } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js'
@@ -15,6 +15,7 @@ import { getApiBase, getJson } from '@/api/http'
 import { addLog } from '@/stores/ui'
 import { FireParticleSystem, disposeGlowTexture, makeGlowTexture } from './fire'
 import { VolumeSmoke } from './smokeVolume'
+import { mark, tryMarkTTI, reportFrameWindow, reportRender } from '@/stores/perf'
 import { T_AMB, type EnvContract, type EnvSolid, type FireSource, type RenderState, type SmokeVolumeData } from './types'
 
 export type ModelMode = 'simple' | 'building'
@@ -66,7 +67,7 @@ export interface RenderStage {
 }
 
 type EnvRendererId = 'bim-glb' | 'procedural' | 'grid2d'
-type LightWithBase = THREE.PointLight & { baseIntensity?: number }
+type LightWithBase = T_PointLight & { baseIntensity?: number }
 
 function fireSourcesKey(srcs: FireSource[] | undefined): string {
   try {
@@ -77,19 +78,25 @@ function fireSourcesKey(srcs: FireSource[] | undefined): string {
 }
 
 class RenderStageImpl implements RenderStage {
-  private readonly scene: THREE.Scene
-  private readonly camera: THREE.PerspectiveCamera
-  private readonly renderer: THREE.WebGLRenderer
+  private readonly scene: T_Scene
+  private readonly camera: T_PerspectiveCamera
+  private readonly renderer: T_WebGLRenderer
   private readonly controls: OrbitControls
   private readonly pointerLockControls: PointerLockControls
   private readonly container: HTMLElement | null
 
-  private voxelMesh: THREE.InstancedMesh | null = null
-  private personGroup: THREE.Group = new THREE.Group()
-  private buildingGroup: THREE.Group | null = null
-  private personMatUnknown: THREE.MeshLambertMaterial | null = null
-  private personMatKnown: THREE.MeshLambertMaterial | null = null
-  private personMatGuided: THREE.MeshLambertMaterial | null = null
+  private voxelMesh: T_InstancedMesh | null = null
+  /**
+   * V3-4 性能：人员从「每人一个 Mesh」改成单个 InstancedMesh（1 次 draw call，颜色走 instanceColor：
+   * 白=未知、蓝=已知出口、绿=已采信广播）。容量按需扩容（>=64 起），不动仿真数据。
+   */
+  private personMesh: T_InstancedMesh | null = null
+  private personMaterial: T_MeshLambertMaterial | null = null
+  private personCapacity = 0
+  private personGeoRadius = 0
+  private personDummy = new T_Object3D()
+  private personColor = new T_Color()
+  private buildingGroup: T_Group | null = null
 
   private currentData: RenderState | null = null
   private lastStep = -1
@@ -107,24 +114,27 @@ class RenderStageImpl implements RenderStage {
   private envRenderer: EnvRendererId
 
   // 粒子 / 光
-  private readonly clock = new THREE.Clock()
+  private readonly clock = new T_Clock()
   private readonly fireParticles: FireParticleSystem
   private readonly volumeSmoke: VolumeSmoke
   private fireLights: LightWithBase[] = []
-  private fireGlows: THREE.Sprite[] = []
+  private fireGlows: T_Sprite[] = []
   private lastParticleStep = -1
   private lastFireSourceKey = ''
   private fpsFrames = 0
   private fpsWindowStart = 0
   private currentFps = 60
+  private lastFrameTs = 0
+  private frameDurations: number[] = []
+  private firstFrameMarked = false
 
   // 模型模式 / 漫游 / 剖面
   private modelMode: ModelMode = 'simple'
   private walkMode = false
   private clipMode = false
   private readonly moveKeys = { w: false, a: false, s: false, d: false, space: false, shift: false }
-  private readonly moveVelocity = new THREE.Vector3()
-  private readonly moveDirection = new THREE.Vector3()
+  private readonly moveVelocity = new T_Vector3()
+  private readonly moveDirection = new T_Vector3()
   private prevTime = performance.now()
 
   private raf = 0
@@ -138,20 +148,20 @@ class RenderStageImpl implements RenderStage {
     const savedEnv = (localStorage.getItem(ENV_RENDERER_KEY) || 'bim-glb') as EnvRendererId
     this.envRenderer = savedEnv === 'procedural' || savedEnv === 'grid2d' || savedEnv === 'bim-glb' ? savedEnv : 'bim-glb'
 
-    this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color(0xffffff)
-    ;(window as unknown as { __scene?: THREE.Scene }).__scene = this.scene
+    this.scene = new T_Scene()
+    this.scene.background = new T_Color(0xffffff)
+    ;(window as unknown as { __scene?: T_Scene }).__scene = this.scene
 
     const cw = Math.max(1, canvas.clientWidth)
     const ch = Math.max(1, canvas.clientHeight)
-    this.camera = new THREE.PerspectiveCamera(45, cw / ch, 0.1, 1000)
+    this.camera = new T_PerspectiveCamera(45, cw / ch, 0.1, 1000)
     this.camera.position.set(50, 30, 50)
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    this.renderer = new T_WebGLRenderer({ canvas, antialias: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25)) // ★ 性能：像素比上限 1.25
     this.renderer.setSize(cw, ch)
     this.renderer.shadowMap.enabled = false // ★ 性能：关闭阴影
-    ;(window as unknown as { __renderer?: THREE.WebGLRenderer }).__renderer = this.renderer
+    ;(window as unknown as { __renderer?: T_WebGLRenderer }).__renderer = this.renderer
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
@@ -171,8 +181,8 @@ class RenderStageImpl implements RenderStage {
     this.scene.add(this.pointerLockControls.getObject())
     this.pointerLockControls.getObject().position.set(50, 30, 50)
 
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.6))
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8)
+    this.scene.add(new T_AmbientLight(0xffffff, 0.6))
+    const dirLight = new T_DirectionalLight(0xffffff, 0.8)
     dirLight.position.set(20, 50, 20)
     dirLight.castShadow = false
     this.scene.add(dirLight)
@@ -194,6 +204,8 @@ class RenderStageImpl implements RenderStage {
 
     this.resize()
     addLog('3D 引擎加载完毕，按住左键可旋转视角', 'info')
+    mark('stage-ready')
+    this.lastFrameTs = performance.now()
     this.animate()
   }
 
@@ -214,7 +226,7 @@ class RenderStageImpl implements RenderStage {
 
   frameScene = (d?: RenderState | null): void => {
     const data = d || this.currentData
-    const box = new THREE.Box3()
+    const box = new T_Box3()
     let useModel = false
     if (this.buildingGroup) {
       box.setFromObject(this.buildingGroup)
@@ -224,14 +236,14 @@ class RenderStageImpl implements RenderStage {
       const gw = data && data.width ? data.width : 1
       const gh = data && data.height ? data.height : 1
       const gd = data && data.depth ? data.depth : 1
-      box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(gw * this.dx, gd * this.dz, gh * this.dx))
+      box.set(new T_Vector3(0, 0, 0), new T_Vector3(gw * this.dx, gd * this.dz, gh * this.dx))
     }
-    const center = box.getCenter(new THREE.Vector3())
-    const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2)
+    const center = box.getCenter(new T_Vector3())
+    const radius = Math.max(1, box.getSize(new T_Vector3()).length() / 2)
     const fov = ((this.camera.fov || 55) * Math.PI) / 180
     // 距离要"够远能看全楼、又不能太远"：按 fov 反算后再夹一层上限
     const dist = Math.min((radius / Math.sin(fov / 2)) * 1.1, radius * 1.7)
-    const dir = new THREE.Vector3(0.62, 0.68, 0.62).normalize()
+    const dir = new T_Vector3(0.62, 0.68, 0.62).normalize()
     this.controls.target.copy(center)
     this.camera.position.copy(center).addScaledVector(dir, dist)
     this.camera.near = Math.max(0.05, radius / 400)
@@ -260,9 +272,9 @@ class RenderStageImpl implements RenderStage {
       this.cameraFramed = false
       this.lastGridKey = null
       this.renderer.setClearColor(0xffffff, 1)
-      this.scene.background = new THREE.Color(0xffffff)
+      this.scene.background = new T_Color(0xffffff)
       // ★ 白底用普通混合, 火焰颜色饱和清晰
-      fpMat.blending = THREE.NormalBlending
+      fpMat.blending = T_NormalBlending
       fpMat.needsUpdate = true
     } else {
       if (this.buildingGroup) {
@@ -275,9 +287,9 @@ class RenderStageImpl implements RenderStage {
       this.lastGridKey = null
       this.loadBuildingModel()
       this.renderer.setClearColor(0x111122, 1)
-      this.scene.background = new THREE.Color(0x111122)
+      this.scene.background = new T_Color(0x111122)
       // ★ 深色背景用发光叠加混合, 火焰呈现自发光真实感
-      fpMat.blending = THREE.AdditiveBlending
+      fpMat.blending = T_AdditiveBlending
       fpMat.needsUpdate = true
     }
   }
@@ -286,20 +298,19 @@ class RenderStageImpl implements RenderStage {
     if (this.voxelMesh) {
       this.scene.remove(this.voxelMesh)
       this.voxelMesh.geometry.dispose()
-      ;(this.voxelMesh.material as THREE.Material).dispose()
+      ;(this.voxelMesh.material as T_Material).dispose()
       this.voxelMesh = null
     }
   }
 
   private clearPersonGroup(): void {
-    if (this.personGroup) {
-      this.scene.remove(this.personGroup)
-      this.personGroup.traverse((obj) => {
-        const m = obj as THREE.Mesh
-        if (m.geometry) m.geometry.dispose()
-      })
+    if (this.personMesh) {
+      this.scene.remove(this.personMesh)
+      this.personMesh.geometry.dispose()
+      this.personMesh = null
     }
-    this.personGroup = new THREE.Group()
+    this.personCapacity = 0
+    this.personGeoRadius = 0
     this.personCount = 0
   }
 
@@ -341,14 +352,14 @@ class RenderStageImpl implements RenderStage {
     )
   }
 
-  private envDisposeGroup(group: THREE.Group | null): void {
+  private envDisposeGroup(group: T_Group | null): void {
     if (!group) return
     group.traverse((o) => {
-      const m = o as THREE.Mesh
+      const m = o as T_Mesh
       if (m.geometry) m.geometry.dispose()
       if (m.material) {
         ;(Array.isArray(m.material) ? m.material : [m.material]).forEach((mat) => {
-          const mm = mat as THREE.MeshStandardMaterial
+          const mm = mat as T_MeshStandardMaterial
           if (mm.map) mm.map.dispose()
           mm.dispose()
         })
@@ -413,15 +424,15 @@ class RenderStageImpl implements RenderStage {
         group.position.set(-this.originOffset[0], -this.originOffset[2], -this.originOffset[1])
         // ★ 建筑外壳半透明: 外部视角也能看到内部烟雾
         group.traverse((obj) => {
-          const mesh = obj as THREE.Mesh
+          const mesh = obj as T_Mesh
           if (mesh.isMesh && mesh.material) {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
             mats.forEach((mat) => {
-              const m = mat as THREE.MeshStandardMaterial
+              const m = mat as T_MeshStandardMaterial
               m.transparent = true
               m.opacity = 0.3
               m.depthWrite = false
-              m.side = THREE.DoubleSide
+              m.side = T_DoubleSide
             })
             obj.renderOrder = 1 // 建筑在体积烟雾之前渲染
           }
@@ -465,7 +476,7 @@ class RenderStageImpl implements RenderStage {
     }
   }
 
-  private envSolidMaterial(kind: string): THREE.MeshStandardMaterial {
+  private envSolidMaterial(kind: string): T_MeshStandardMaterial {
     const palette: Record<string, [number, number]> = {
       wall: [0x64748b, 0.38],
       slab: [0x94a3b8, 0.26],
@@ -475,11 +486,11 @@ class RenderStageImpl implements RenderStage {
       window: [0x38bdf8, 0.35]
     }
     const c = palette[kind] || [0xa8a29e, 0.4]
-    return new THREE.MeshStandardMaterial({
+    return new T_MeshStandardMaterial({
       color: c[0],
       transparent: true,
       opacity: c[1],
-      side: THREE.DoubleSide,
+      side: T_DoubleSide,
       depthWrite: false,
       roughness: 0.85,
       metalness: 0.0
@@ -498,15 +509,15 @@ class RenderStageImpl implements RenderStage {
       const buf = byKind[kind] || (byKind[kind] = [])
       this.envSolidTriangles(solids[i], buf)
     }
-    const group = new THREE.Group()
+    const group = new T_Group()
     let meshCount = 0
     Object.keys(byKind).forEach((kind) => {
       const arr = byKind[kind]
       if (!arr.length) return
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3))
+      const geo = new T_BufferGeometry()
+      geo.setAttribute('position', new T_Float32BufferAttribute(arr, 3))
       geo.computeVertexNormals()
-      const mesh = new THREE.Mesh(geo, this.envSolidMaterial(kind))
+      const mesh = new T_Mesh(geo, this.envSolidMaterial(kind))
       mesh.renderOrder = 1
       group.add(mesh)
       meshCount++
@@ -526,22 +537,22 @@ class RenderStageImpl implements RenderStage {
       return
     }
     const cs = Number(g.cellSizeM) || 0.5
-    const group = new THREE.Group()
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(g.nx * cs, g.ny * cs),
-      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+    const group = new T_Group()
+    const floor = new T_Mesh(
+      new T_PlaneGeometry(g.nx * cs, g.ny * cs),
+      new T_MeshBasicMaterial({ color: 0xe2e8f0, side: T_DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
     )
     floor.rotation.x = -Math.PI / 2
     floor.position.set((g.nx * cs) / 2, -0.06, (g.ny * cs) / 2)
     group.add(floor)
     const obs = (g.obstacles || []).filter((o) => Array.isArray(o) && o.length >= 2)
     if (obs.length) {
-      const inst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(cs * 0.9, Math.max(0.05, cs * 0.3), cs * 0.9),
-        new THREE.MeshBasicMaterial({ color: 0x334155 }),
+      const inst = new T_InstancedMesh(
+        new T_BoxGeometry(cs * 0.9, Math.max(0.05, cs * 0.3), cs * 0.9),
+        new T_MeshBasicMaterial({ color: 0x334155 }),
         obs.length
       )
-      const m = new THREE.Matrix4()
+      const m = new T_Matrix4()
       obs.forEach((o, i) => {
         m.makeTranslation((o[0] + 0.5) * cs, cs * 0.15, (o[1] + 0.5) * cs)
         inst.setMatrixAt(i, m)
@@ -551,12 +562,12 @@ class RenderStageImpl implements RenderStage {
     }
     const ex = (g.exits || []).filter((e) => e && typeof e.x === 'number')
     if (ex.length) {
-      const inst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(cs * 0.9, Math.max(0.06, cs * 0.36), cs * 0.9),
-        new THREE.MeshBasicMaterial({ color: 0x16a34a }),
+      const inst = new T_InstancedMesh(
+        new T_BoxGeometry(cs * 0.9, Math.max(0.06, cs * 0.36), cs * 0.9),
+        new T_MeshBasicMaterial({ color: 0x16a34a }),
         ex.length
       )
-      const m = new THREE.Matrix4()
+      const m = new T_Matrix4()
       ex.forEach((e, i) => {
         m.makeTranslation((e.x + 0.5) * cs, cs * 0.18, (e.y + 0.5) * cs)
         inst.setMatrixAt(i, m)
@@ -637,27 +648,19 @@ class RenderStageImpl implements RenderStage {
     const w = obstacle && obstacle[0] ? obstacle[0].length : Math.ceil((data.width || 0) / st)
     const h = obstacle && obstacle[0] && obstacle[0][0] ? obstacle[0][0].length : Math.ceil((data.height || 0) / st)
 
-    // 重建人员 group (先清理旧的)
-    if (this.personGroup) {
-      this.scene.remove(this.personGroup)
-      this.personGroup.traverse((obj) => {
-        const m = obj as THREE.Mesh
-        if (m.geometry) m.geometry.dispose()
-      })
-    }
-    this.personGroup = new THREE.Group()
+    // V3-4：人员改用单个 InstancedMesh 原地更新（不再每步删建 Mesh / Group）
+    this.buildPersonInstances(data)
 
     // ★ 性能：墙体（obstacle）为静态数据，网格尺寸/剖面/建筑模式未变化时直接复用上次构建结果
     const gridKey = depth + 'x' + w + 'x' + h + '|' + (this.clipMode ? 1 : 0) + '|' + (this.buildingGroup ? 1 : 0)
     if (gridKey === this.lastWallGridKey) {
-      this.buildPersonMeshes(data, this.personGroup)
       return
     }
     this.lastWallGridKey = gridKey
 
-    const matrices: THREE.Matrix4[] = []
-    const colors: THREE.Color[] = []
-    const dummy = new THREE.Object3D()
+    const matrices: T_Matrix4[] = []
+    const colors: T_Color[] = []
+    const dummy = new T_Object3D()
     const dx = this.dx
     const dz = this.dz
 
@@ -671,13 +674,13 @@ class RenderStageImpl implements RenderStage {
           const temp = data.fire?.[z]?.[x]?.[y] || T_AMB
           const smoke = data.smoke?.[z]?.[x]?.[y] || 0
 
-          let color: THREE.Color | null = null
+          let color: T_Color | null = null
           let draw = false
 
           if (obs !== undefined && obs === 1) {
             if (this.buildingGroup) continue
             if (this.clipMode && y === 0) continue
-            color = new THREE.Color(0.72, 0.7, 0.67) // 暖米色墙体, 贴近真实建筑
+            color = new T_Color(0.72, 0.7, 0.67) // 暖米色墙体, 贴近真实建筑
             draw = true
           } else if (temp > T_AMB + 1.0) {
             draw = false
@@ -699,15 +702,15 @@ class RenderStageImpl implements RenderStage {
     if (matrices.length > 0) {
       if (!this.voxelMesh || matrices.length !== this.voxelMesh.count) {
         this.clearVoxelMesh()
-        const geometry = new THREE.BoxGeometry(dx * 0.9, dz * 0.9, dx * 0.9)
+        const geometry = new T_BoxGeometry(dx * 0.9, dz * 0.9, dx * 0.9)
         const wallOpacity = this.buildingGroup ? 0.8 : 0.22
-        const material = new THREE.MeshLambertMaterial({
+        const material = new T_MeshLambertMaterial({
           vertexColors: true,
           transparent: true,
           opacity: wallOpacity,
           depthWrite: false
         })
-        this.voxelMesh = new THREE.InstancedMesh(geometry, material, matrices.length)
+        this.voxelMesh = new T_InstancedMesh(geometry, material, matrices.length)
         this.scene.add(this.voxelMesh)
       }
       for (let i = 0; i < matrices.length; i++) {
@@ -721,41 +724,66 @@ class RenderStageImpl implements RenderStage {
     }
 
     // 人员生成（供墙体缓存命中路径复用）
-    this.buildPersonMeshes(data, this.personGroup)
+    this.buildPersonInstances(data)
   }
 
-  // 构建人员网格（每个人员一个小球；颜色表示「知不知道往哪走」）
-  private buildPersonMeshes(data: RenderState, group: THREE.Group): void {
+  // V3-4：人员改单个 InstancedMesh（1 次 draw call；颜色 = 认知等级：白未知 / 蓝已知 / 绿已采信广播）
+  private buildPersonInstances(data: RenderState): void {
     const persons = data.persons
     if (!persons || persons.length === 0) {
       this.personCount = 0
+      if (this.personMesh) {
+        this.personMesh.count = 0
+        this.personMesh.visible = false
+      }
       return
-    }
-    if (!this.personMatUnknown) {
-      this.personMatUnknown = new THREE.MeshLambertMaterial({ color: 0xffffff })
-      this.personMatKnown = new THREE.MeshLambertMaterial({ color: 0x50a0ff })
-      this.personMatGuided = new THREE.MeshLambertMaterial({ color: 0x3cdc78 })
     }
     const dx = this.dx
     const dz = this.dz
-    const sphereGeo = new THREE.SphereGeometry(dx * 0.35, 8, 8)
-    const pk = Array.isArray(data.personKnowledge) ? data.personKnowledge : null
-    for (let i = 0; i < persons.length; i++) {
-      const p = persons[i]
-      const kl = pk && typeof pk[i] === 'number' ? pk[i] : -1
-      const mat = kl === 1 ? this.personMatGuided! : kl === 0 ? this.personMatKnown! : this.personMatUnknown!
-      const sphere = new THREE.Mesh(sphereGeo, mat)
-      sphere.position.set(p[0] * dx + dx / 2, p[2] * dz + dz / 2, p[1] * dx + dx / 2)
-      group.add(sphere)
+    const need = persons.length
+    if (!this.personMesh || this.personCapacity < need || this.personGeoRadius !== dx) {
+      if (this.personMesh) {
+        this.scene.remove(this.personMesh)
+        this.personMesh.geometry.dispose()
+        this.personMesh = null
+      }
+      if (!this.personMaterial) this.personMaterial = new T_MeshLambertMaterial({ color: 0xffffff })
+      const cap = Math.max(64, Math.ceil(need * 1.5))
+      const geo = new T_SphereGeometry(dx * 0.35, 8, 8)
+      const mesh = new T_InstancedMesh(geo, this.personMaterial, cap)
+      mesh.instanceMatrix.setUsage(T_DynamicDrawUsage)
+      mesh.frustumCulled = false
+      mesh.count = 0
+      this.scene.add(mesh)
+      this.personMesh = mesh
+      this.personCapacity = cap
+      this.personGeoRadius = dx
     }
-    this.personCount = persons.length
-    this.scene.add(group)
+    const mesh = this.personMesh!
+    const pk = Array.isArray(data.personKnowledge) ? data.personKnowledge : null
+    const dummy = this.personDummy
+    const color = this.personColor
+    for (let i = 0; i < need; i++) {
+      const p = persons[i]
+      if (!p) continue
+      dummy.position.set(p[0] * dx + dx / 2, p[2] * dz + dz / 2, p[1] * dx + dx / 2)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+      const kl = pk && typeof pk[i] === 'number' ? pk[i] : -1
+      color.setHex(kl === 1 ? 0x3cdc78 : kl === 0 ? 0x50a0ff : 0xffffff)
+      mesh.setColorAt(i, color)
+    }
+    mesh.count = need
+    mesh.visible = true
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    this.personCount = need
   }
 
   private updateFireLights(d: RenderState): void {
     const srcs = d.fireSources || []
     while (this.fireLights.length < srcs.length) {
-      const l = new THREE.PointLight(0xff6622, 0, 40, 2) as LightWithBase
+      const l = new T_PointLight(0xff6622, 0, 40, 2) as LightWithBase
       this.scene.add(l)
       this.fireLights.push(l)
     }
@@ -766,15 +794,15 @@ class RenderStageImpl implements RenderStage {
     // ★ 火焰发光光晕: 与光源同步维护, 每个火源一个发光精灵
     const glowTex = makeGlowTexture()
     while (this.fireGlows.length < srcs.length) {
-      const mat = new THREE.SpriteMaterial({
+      const mat = new T_SpriteMaterial({
         map: glowTex,
         color: 0xff8833,
         transparent: true,
-        blending: THREE.AdditiveBlending,
+        blending: T_AdditiveBlending,
         depthWrite: false,
         depthTest: false
       })
-      const sp = new THREE.Sprite(mat)
+      const sp = new T_Sprite(mat)
       sp.renderOrder = 1
       this.scene.add(sp)
       this.fireGlows.push(sp)
@@ -801,7 +829,7 @@ class RenderStageImpl implements RenderStage {
       sp.position.set(f.x * dx + dx / 2, f.z * dz + dz / 2 + fh * 0.35, f.y * dx + dx / 2)
       const gs = fh * 2.4
       sp.scale.set(gs, gs, 1)
-      ;(sp.material as THREE.SpriteMaterial).opacity = 0.9
+      ;(sp.material as T_SpriteMaterial).opacity = 0.9
     })
     // 烟雾遮挡: 火源上方烟浓度 → 火焰透明度衰减
     if (srcs.length > 0 && d.smoke && d.depth) {
@@ -951,7 +979,7 @@ class RenderStageImpl implements RenderStage {
     this.camera.position.copy(ctl.getObject().position)
     this.controls.target
       .copy(this.camera.position)
-      .add(new THREE.Vector3(0, 0, -10).applyQuaternion(this.camera.quaternion))
+      .add(new T_Vector3(0, 0, -10).applyQuaternion(this.camera.quaternion))
     this.controls.update()
     const crosshair = document.getElementById('crosshair')
     if (crosshair) crosshair.style.display = 'none'
@@ -965,11 +993,11 @@ class RenderStageImpl implements RenderStage {
   private setBuildingOpacity(opacity: number): void {
     if (!this.buildingGroup) return
     this.buildingGroup.traverse((obj) => {
-      const mesh = obj as THREE.Mesh
+      const mesh = obj as T_Mesh
       if (mesh.isMesh && mesh.material) {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
         for (const mat of mats) {
-          const m = mat as THREE.MeshStandardMaterial & {
+          const m = mat as T_MeshStandardMaterial & {
             userData: { _origTransparent?: boolean; _origOpacity?: number }
           }
           if (opacity < 1.0) {
@@ -997,6 +1025,13 @@ class RenderStageImpl implements RenderStage {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.animate)
 
+    // ★ 帧间隔采样（每 1s 窗口汇报一次到 perf.ts：fps / avg / p95 / max）
+    const frameNow = performance.now()
+    if (this.lastFrameTs > 0 && this.frameDurations.length < 4000) {
+      this.frameDurations.push(frameNow - this.lastFrameTs)
+    }
+    this.lastFrameTs = frameNow
+
     // ★ 帧率测量与体积烟雾质量自适应
     this.fpsFrames++
     const fpsTime = this.clock.getElapsedTime()
@@ -1004,6 +1039,19 @@ class RenderStageImpl implements RenderStage {
       this.currentFps = this.fpsFrames / (fpsTime - this.fpsWindowStart)
       this.fpsFrames = 0
       this.fpsWindowStart = fpsTime
+      // V3-4 埋点：帧循环窗口统计 + 渲染统计（draw call / 三角面 / 点 / 显存对象数）
+      reportFrameWindow(this.currentFps, this.frameDurations)
+      this.frameDurations = []
+      const ri = this.renderer.info
+      reportRender({
+        calls: ri.render.calls,
+        triangles: ri.render.triangles,
+        points: ri.render.points,
+        lines: ri.render.lines,
+        frame: ri.render.frame,
+        geometries: ri.memory.geometries,
+        textures: ri.memory.textures
+      })
       this.volumeSmoke.applyQuality(this.currentFps)
       // ★ 动态像素比: 低帧率降分辨率提帧率, 高帧率恢复清晰度
       const targetPR = this.currentFps < 12 ? 0.75 : this.currentFps < 20 ? 1.0 : 1.25
@@ -1035,7 +1083,7 @@ class RenderStageImpl implements RenderStage {
       for (let i = 0; i < this.fireGlows.length; i++) {
         const sp = this.fireGlows[i]
         const gf = 0.72 + 0.28 * Math.sin(ptime * 9.5 + i * 2.1) * Math.sin(ptime * 6.1 + i * 4.3)
-        ;(sp.material as THREE.SpriteMaterial).opacity = Math.max(0.28, Math.min(1.0, 0.9 * gf))
+        ;(sp.material as T_SpriteMaterial).opacity = Math.max(0.28, Math.min(1.0, 0.9 * gf))
       }
     }
 
@@ -1078,6 +1126,11 @@ class RenderStageImpl implements RenderStage {
     this.renderer.setClearColor(targetBg, 1)
     this.scene.background = null
     this.renderer.render(this.scene, this.camera)
+    if (!this.firstFrameMarked) {
+      this.firstFrameMarked = true
+      mark('three-first-frame')
+      tryMarkTTI()
+    }
   }
 
   getCamInfo(): StageCamInfo {
@@ -1111,7 +1164,7 @@ class RenderStageImpl implements RenderStage {
   }
 
   getInfo(): StageInfo {
-    const v = this.voxelMesh as THREE.InstancedMesh | null
+    const v = this.voxelMesh as T_InstancedMesh | null
     return {
       modelMode: this.modelMode,
       building: !!this.buildingGroup,
@@ -1171,7 +1224,7 @@ class RenderStageImpl implements RenderStage {
     this.fireLights = []
     for (const sp of this.fireGlows) {
       this.scene.remove(sp)
-      ;(sp.material as THREE.SpriteMaterial).dispose()
+      ;(sp.material as T_SpriteMaterial).dispose()
     }
     this.fireGlows = []
     disposeGlowTexture()

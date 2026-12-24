@@ -10,7 +10,7 @@
  *   引擎切换 → engine.switchHook → stage.onEngineSwitch（清缓存并重拉 /environment）
  *   LLM 三面板各 2s 由 llm store 自管；页面隐藏自动暂停，回可见/切引擎后统一立即重跑。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, nextTick } from 'vue'
 import TopBar from '@/components/TopBar.vue'
 import ControlBar from '@/components/ControlBar.vue'
 import RightPanel from '@/components/RightPanel.vue'
@@ -28,6 +28,8 @@ import { applyInitialModelMode } from '@/stores/model'
 import { doseSample } from '@/stores/dose'
 import { psDeepLink, refreshGuidance, refreshModuleInfo } from '@/stores/intervention'
 import { planOnState } from '@/stores/plan'
+import { ui } from '@/stores/ui'
+import { mark } from '@/stores/perf'
 import type { DoseStateLike } from '@/core/MasonDose'
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -76,12 +78,17 @@ onMounted(() => {
     stage?.onEngineSwitch()
   })
 
+  // V3-4：隐藏页停轮询 —— 门控只对「所在页签不可见就没意义」的任务生效：
+  //   LLM 三面板只在右栏 AI 页签激活时轮询；moduleInfo 只在干预台/统计页激活时轮询；
+  //   /state 与 /smokeVolume 服务 3D 主视图（任何页签都可见）→ 始终轮询。
+  const onAiPage = (): boolean => ui.rpTab === 'ai'
+  const onDockOrInfo = (): boolean => ui.rpTab === 'dock' || ui.rpTab === 'info'
   registerTask({ name: 'state', intervalMs: 1000, fn: pollStateOnce })
   registerTask({ name: 'smokeVolume', intervalMs: 600, fn: pollSmokeVolumeOnce })
-  registerTask({ name: 'analyst', intervalMs: 2000, fn: pollAnalystOnce })
-  registerTask({ name: 'commander', intervalMs: 2000, fn: pollCommanderOnce })
-  registerTask({ name: 'generator', intervalMs: 2000, fn: pollGeneratorOnce })
-  registerTask({ name: 'moduleInfo', intervalMs: 5000, fn: refreshModuleInfo })
+  registerTask({ name: 'analyst', intervalMs: 2000, fn: pollAnalystOnce, enabled: onAiPage })
+  registerTask({ name: 'commander', intervalMs: 2000, fn: pollCommanderOnce, enabled: onAiPage })
+  registerTask({ name: 'generator', intervalMs: 2000, fn: pollGeneratorOnce, enabled: onAiPage })
+  registerTask({ name: 'moduleInfo', intervalMs: 5000, fn: refreshModuleInfo, enabled: onDockOrInfo })
   // ★ 恢复上次选中的引擎（必须在首次 pollState 之前）
   engRestore()
   startScheduler()
@@ -90,6 +97,7 @@ onMounted(() => {
   // ★ 协同模块读数（干预台/预设依赖 current.agents）；深链 ?preset=&at= 自动拨档
   void refreshModuleInfo()
   stopDeepLink = psDeepLink()
+  void nextTick(() => mark('vue-mounted'))
 })
 
 onBeforeUnmount(() => {

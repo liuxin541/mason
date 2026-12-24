@@ -146,9 +146,25 @@ if (engine === 'new') {
   console.log('ivxClear     :', await ev(`JSON.stringify({ gdStatus: (document.getElementById('gdStatus') || {}).textContent, fork: (window.__doseDebug() || {}).fork })`));
 }
 
+// V3-4 隐藏页停轮询：默认在 dock 页签，清零计数后等 2.4s —— LLM 三面板应完全没发请求（runs=0 且 skipped>0），/state 照常
+// 先在页面里清零计数，再等三面板各「到点被跳过」一次（headless 软件渲染帧长，定时器会被推迟，最多等 15s）
+await ev(`window.__perfResetPolls && window.__perfResetPolls()`);
+await sleep(1200);
+const gateDock = await ev(`(async () => {
+  for (let i = 0; i < 60; i++) {
+    const p = (window.__perfDebug ? window.__perfDebug() : {}).polls || {};
+    if (p.skipped && (p.skipped.analyst || 0) > 0 && (p.skipped.commander || 0) > 0 && (p.skipped.generator || 0) > 0) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return JSON.stringify(window.__perfDebug ? window.__perfDebug().polls : null);
+})()`);
+console.log('gateDock     :', gateDock);
+
 // 切到 AI 页：等一轮轮询（2s）让三块面板落状态
 await ev(`document.querySelector('#rpTabs .rp-tab[data-rp="ai"]').click()`);
 await sleep(2800);
+const gateAi = await ev(`JSON.stringify(window.__perfDebug ? window.__perfDebug().polls : null)`);
+console.log('gateAi       :', gateAi);
 const ai = await ev(`JSON.stringify((() => {
   const ids = ['llmBadge','llmHead','llmHint','llmAdvice','llmSituation','llmRisks','llmSuggestions','llmDigestBox','llmDigestPre',
     'cmdBadge','cmdHead','cmdHint','cmdStatus','genBadge','genReq','genBtn','genStatus','genHint','genHistory','genList'];
@@ -397,6 +413,27 @@ if (engine === 'noai') {
   push('three-world-populated', th.info && (th.info.voxelCount > 0 || th.info.building || th.info.persons > 0), JSON.stringify(th.info && { vox: th.info.voxelCount, b: th.info.building, p: th.info.persons }));
   push('three-smoke-volume-mesh', th.info && th.info.smokeMesh === true, JSON.stringify(th.info && th.info.smokeDims));
   push('three-camera-framed', th.info && th.info.cameraFramed === true, String(th.info && th.info.cameraFramed));
+}
+
+// V3-4 性能埋点 + 隐藏页停轮询（三引擎同构）
+const perf = JSON.parse(await ev(`JSON.stringify(window.__perfDebug ? window.__perfDebug() : null)`));
+console.log('perf         :', JSON.stringify(perf && { marks: perf.marks, ttiMs: perf.ttiMs, frame: perf.frame, render: perf.render }));
+{
+  const mk = (perf && perf.marks) || {};
+  const need = ['script-start', 'vue-mounted', 'stage-ready', 'state-first', 'three-first-frame', 'tti'];
+  const missingMarks = need.filter(k => typeof mk[k] !== 'number');
+  push('perf-marks', missingMarks.length === 0, 'missing=' + JSON.stringify(missingMarks));
+  push('perf-tti', !!perf && perf.ttiMs >= 0, perf ? ('ttiMs=' + perf.ttiMs + ' firstFrameMs=' + perf.firstFrameMs) : 'null');
+  const fr = (perf && perf.frame) || {};
+  push('perf-frame-stats', fr.fps > 0 && fr.avgMs > 0 && fr.windows > 0, JSON.stringify(fr));
+  const rd = (perf && perf.render) || {};
+  push('perf-render-stats', rd.calls > 0 && rd.frame > 0, JSON.stringify({ calls: rd.calls, tris: rd.triangles, frame: rd.frame }));
+  const gd = gateDock ? JSON.parse(gateDock) : null;
+  const ga = gateAi ? JSON.parse(gateAi) : null;
+  const zero = (o, k) => !o || !o[k];
+  push('poll-gate-dock', !!gd && zero(gd.runs, 'analyst') && zero(gd.runs, 'commander') && zero(gd.runs, 'generator') &&
+    gd.skipped.analyst > 0 && gd.skipped.commander > 0 && gd.skipped.generator > 0 && gd.runs.state > 0, JSON.stringify(gd));
+  push('poll-gate-ai', !!ga && ga.runs.analyst > 0 && ga.runs.commander > 0 && ga.runs.generator > 0, JSON.stringify(ga && { runs: ga.runs }));
 }
 
 // V3-3a：干预台 DOM 契约（三引擎同构）

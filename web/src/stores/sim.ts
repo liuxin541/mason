@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { fetchText, getJson } from '@/api/http'
 import { addLog } from '@/stores/ui'
+import { mark, tryMarkTTI } from '@/stores/perf'
 
 export interface BudgetInfo {
   maxSteps?: number
@@ -61,11 +62,39 @@ export const sim = reactive({
   budget: null as BudgetInfo | null
 })
 
-/** 拉一次 /state（由统一调度器按 1s 节拍调用；失败不抛，只更新连接态） */
-export async function pollStateOnce(): Promise<void> {
+/**
+ * 拉一次 /state（由统一调度器按 1s 节拍调用；失败不抛，只更新连接态）。
+ *
+ * V3-4 请求去抖（单飞 + 合并）：定时器、sendCommand、/loadMap、AI 采纳等都可能在同一瞬间触发刷新；
+ * 同一时刻只允许一个 /state 在途，在途期间的重复调用不并发、不丢弃，而是合并成「结束后再补拉一次」。
+ * 这样一轮命令风暴最多多出 1 次请求，状态一定是最新的，也不会有响应乱序覆盖。
+ */
+let stateInFlight: Promise<void> | null = null
+let stateQueued = false
+
+export function pollStateOnce(): Promise<void> {
+  if (stateInFlight) {
+    stateQueued = true
+    return stateInFlight
+  }
+  stateInFlight = doPollState().finally(() => {
+    stateInFlight = null
+    if (stateQueued) {
+      stateQueued = false
+      void pollStateOnce()
+    }
+  })
+  return stateInFlight
+}
+
+async function doPollState(): Promise<void> {
   try {
     const s = await getJson<StateLite>('/state', 2500)
     lastRawState = s
+    if (!sim.hasState) {
+      mark('state-first')
+      tryMarkTTI()
+    }
     sim.connected = true
     sim.lastError = ''
     sim.hasState = true

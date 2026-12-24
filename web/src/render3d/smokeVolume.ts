@@ -2,7 +2,7 @@
  * 体积烟雾渲染（3D 场数据 → 2D 图集 DataTexture + Ray Marching）。
  * 逐行移植自旧页 4e（volumeVertexShader / volumeFragmentShader / VolumeSmoke）。
  */
-import * as THREE from 'three'
+import { BackSide as T_BackSide, BoxGeometry as T_BoxGeometry, Camera as T_Camera, ClampToEdgeWrapping as T_ClampToEdgeWrapping, Color as T_Color, DataTexture as T_DataTexture, GLSL3 as T_GLSL3, LinearFilter as T_LinearFilter, Mesh as T_Mesh, NormalBlending as T_NormalBlending, RGBAFormat as T_RGBAFormat, Scene as T_Scene, ShaderMaterial as T_ShaderMaterial, UnsignedByteType as T_UnsignedByteType, Vector3 as T_Vector3 } from 'three'
 import type { SmokeVolumeData } from './types'
 
 const volumeVertexShader = `
@@ -198,14 +198,14 @@ const volumeFragmentShader = `
 
 /** 体积烟雾（旧页 VolumeSmoke） */
 export class VolumeSmoke {
-  private mesh: THREE.Mesh | null = null
-  private smokeTex: THREE.DataTexture | null = null
-  private tempTex: THREE.DataTexture | null = null
-  private material: THREE.ShaderMaterial | null = null
+  private mesh: T_Mesh | null = null
+  private smokeTex: T_DataTexture | null = null
+  private tempTex: T_DataTexture | null = null
+  private material: T_ShaderMaterial | null = null
   private dims = { w: 0, h: 0, d: 0 }
   private baseStep = 0.3
 
-  constructor(private readonly scene: THREE.Scene) {}
+  constructor(private readonly scene: T_Scene) {}
 
   /** 从 /smokeVolume 数据创建或更新纹理 */
   update(data: SmokeVolumeData | null, dx: number, dz: number): void {
@@ -233,20 +233,20 @@ export class VolumeSmoke {
       this.dispose()
       this.dims = { w: dw, h: dh, d: dd }
 
-      this.smokeTex = new THREE.DataTexture(smokeArr, atlasW, atlasH, THREE.RGBAFormat)
-      this.smokeTex.type = THREE.UnsignedByteType
-      this.smokeTex.minFilter = THREE.LinearFilter
-      this.smokeTex.magFilter = THREE.LinearFilter
-      this.smokeTex.wrapS = THREE.ClampToEdgeWrapping
-      this.smokeTex.wrapT = THREE.ClampToEdgeWrapping
+      this.smokeTex = new T_DataTexture(smokeArr, atlasW, atlasH, T_RGBAFormat)
+      this.smokeTex.type = T_UnsignedByteType
+      this.smokeTex.minFilter = T_LinearFilter
+      this.smokeTex.magFilter = T_LinearFilter
+      this.smokeTex.wrapS = T_ClampToEdgeWrapping
+      this.smokeTex.wrapT = T_ClampToEdgeWrapping
       this.smokeTex.needsUpdate = true
 
-      this.tempTex = new THREE.DataTexture(tempArr, atlasW, atlasH, THREE.RGBAFormat)
-      this.tempTex.type = THREE.UnsignedByteType
-      this.tempTex.minFilter = THREE.LinearFilter
-      this.tempTex.magFilter = THREE.LinearFilter
-      this.tempTex.wrapS = THREE.ClampToEdgeWrapping
-      this.tempTex.wrapT = THREE.ClampToEdgeWrapping
+      this.tempTex = new T_DataTexture(tempArr, atlasW, atlasH, T_RGBAFormat)
+      this.tempTex.type = T_UnsignedByteType
+      this.tempTex.minFilter = T_LinearFilter
+      this.tempTex.magFilter = T_LinearFilter
+      this.tempTex.wrapS = T_ClampToEdgeWrapping
+      this.tempTex.wrapT = T_ClampToEdgeWrapping
       this.tempTex.needsUpdate = true
 
       // 容器: 尺寸 = 原始网格尺寸 × 体素尺寸 (data.width是原始尺寸, 非降采样)
@@ -257,24 +257,24 @@ export class VolumeSmoke {
       //   保证 96 步覆盖全盒。
       const boxDiag = Math.sqrt(boxW * boxW + boxH * boxH + boxD * boxD)
       this.baseStep = Math.max(0.15, boxDiag / 96)
-      const geo = new THREE.BoxGeometry(boxW, boxH, boxD)
+      const geo = new T_BoxGeometry(boxW, boxH, boxD)
       geo.translate(boxW / 2, boxH / 2, boxD / 2)
 
-      this.material = new THREE.ShaderMaterial({
+      this.material = new T_ShaderMaterial({
         vertexShader: volumeVertexShader,
         fragmentShader: volumeFragmentShader,
-        glslVersion: THREE.GLSL3,
+        glslVersion: T_GLSL3,
         uniforms: {
           uSmokeTex: { value: this.smokeTex },
           uTempTex: { value: this.tempTex },
           uLayerCount: { value: dd },
           uLayerHeight: { value: dh },
-          uBoxHalf: { value: new THREE.Vector3(boxW / 2, boxH / 2, boxD / 2) },
-          uBoxCenter: { value: new THREE.Vector3(boxW / 2, boxH / 2, boxD / 2) },
-          uCameraPos: { value: new THREE.Vector3() },
-          uLightDir: { value: new THREE.Vector3(0.3, 0.9, 0.2).normalize() },
-          uLightColor: { value: new THREE.Color(0.95, 0.9, 0.8) },
-          uAmbientColor: { value: new THREE.Color(0.15, 0.15, 0.18) },
+          uBoxHalf: { value: new T_Vector3(boxW / 2, boxH / 2, boxD / 2) },
+          uBoxCenter: { value: new T_Vector3(boxW / 2, boxH / 2, boxD / 2) },
+          uCameraPos: { value: new T_Vector3() },
+          uLightDir: { value: new T_Vector3(0.3, 0.9, 0.2).normalize() },
+          uLightColor: { value: new T_Color(0.95, 0.9, 0.8) },
+          uAmbientColor: { value: new T_Color(0.15, 0.15, 0.18) },
           uAbsorption: { value: 16.0 }, // 吸收略降: 烟雾更通透
           uScattering: { value: 6.5 }, // 散射增强: 体积光感更明显
           // ★ 步长 = 包围盒对角线/96，低帧率时按倍率放大、步数同步减少
@@ -284,13 +284,13 @@ export class VolumeSmoke {
           uTime: { value: 0 }
         },
         transparent: true,
-        side: THREE.BackSide,
+        side: T_BackSide,
         depthWrite: false,
         depthTest: false, // 禁用深度测试, 确保烟雾不被建筑阻挡
-        blending: THREE.NormalBlending
+        blending: T_NormalBlending
       })
 
-      this.mesh = new THREE.Mesh(geo, this.material)
+      this.mesh = new T_Mesh(geo, this.material)
       this.mesh.frustumCulled = false
       this.mesh.renderOrder = 2
       this.scene.add(this.mesh)
@@ -305,9 +305,9 @@ export class VolumeSmoke {
     }
   }
 
-  updateFrame(camera: THREE.Camera, time: number): void {
+  updateFrame(camera: T_Camera, time: number): void {
     if (!this.material) return
-    ;(this.material.uniforms.uCameraPos.value as THREE.Vector3).copy(camera.position)
+    ;(this.material.uniforms.uCameraPos.value as T_Vector3).copy(camera.position)
     this.material.uniforms.uTime.value = time
   }
 
