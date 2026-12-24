@@ -1,0 +1,100 @@
+# LLM 能力层契约（`llm-layer-v1`，V1.3）
+
+> 维护人：`@liuxin541`。本文是 `docs/spec/` 第七份契约文件，冻结 V1.3「LLM 能力层」的
+> 对外口径：**三条能力线的输入输出、开关降级、安全边界、错误码与可复现方式**。
+> 不描述提示词全文（实现见 `com.masonfire.llm.*`，提示词随版本演进，不属于契约）。
+
+## 1. 定位与红线
+
+| 能力线 | 角色 | 是否改变仿真数值 | 默认开关 |
+|---|---|---|---|
+| 实时分析师（`llm.advice`） | 读局面摘要 → 给态势结论与**可采纳建议** | 否（只有人点「采纳」才走既有 controller 通道） | 关闭（无 key 即禁用） |
+| LLM 指挥员（`llm.command`） | 每 N 步读摘要 → 输出干预动作并自动落地 | **是**，但仅 `mode=llm\|heuristic` 时 | `off`（不改变任何既有数值） |
+| 场景生成器（`llm.generator`） | 中文需求 → 场景配置 JSON（经真实校验才落盘） | 否（产物是新的场景文件，需人加载） | 关闭（无 key 即禁用） |
+
+红线：
+
+- **不逐 agent 调用 LLM**；所有能力只消费 `StateDigest`（结构化局面摘要），不读原始轨迹。
+- **模型输出一律视为不可信文本**：动作走白名单、参数做区间校验、场景 JSON 必须过
+  `ConfigLoader` 真实校验 + 模块白名单；前端渲染一律转义。
+- **API key 只来自环境变量**，不入库、不进 `RunManifest`、不进日志（`LlmConfig.describe()`
+  只暴露 `key=set|unset`）。
+- 未配置 key 时服务仍可启动，三条线全部返回 `enabled:false` 并附带提示，既有功能零影响。
+
+## 2. 配置（环境变量）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `MASON_LLM_API_KEY` | （空） | API key；为空或 `off` 时整个 LLM 层关闭 |
+| `MASON_LLM_BASE_URL` | `https://api.siliconflow.cn/v1` | OpenAI 兼容 base（拼 `/chat/completions`） |
+| `MASON_LLM_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | 模型 id |
+| `MASON_LLM_TIMEOUT_MS` | `15000` | 单次调用超时 |
+| `MASON_LLM_MAX_CALLS` | `200` | 单进程调用总预算 |
+
+场景生成单次超时抬到 `max(TIMEOUT_MS, 45000)`（输出是整份 JSON，15s 会稳定触发 `LLM-004`）；
+其余调用沿用 `TIMEOUT_MS`。
+
+## 3. HTTP 端点
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/llm/advice/latest` | GET | 最近一次分析结果 + 当前 `digest`；`enabled/status/step/advice(droppedSuggestions)...` |
+| `/llm/analyze` | POST | 立即分析（忽略节流）；`ok` 表示已受理，结果轮询 `/llm/advice/latest` |
+| `/llm/advice/apply` | POST | 采纳一条建议，体 `{"action":"...","params":{...}}`；走与人工点击相同通道，记录落 `<runDir>/llm-applied.jsonl` |
+| `/llm/commander` | GET | 状态快照：`mode/llmAvailable/decisions/actionsApplied/actionsFailed/lastDecision/lastError` + `hint` |
+| `/llm/commander?mode=off\|heuristic\|llm` | POST | 切模式；`llm` 但无 key 时 `ok:false` 并保持原模式 |
+| `/llm/generate` | GET | `enabled/hint/generated[{file,name,scenarioId}]/last` |
+| `/llm/generate` | POST | 体 `{"requirement":"..."}`；同步生成（≤3 轮修复）；响应 = `Result.toJson()` + `enabled` + 成功时 `name:"generated/<file>"` |
+
+`/llm/generate` 产物落 `scenariosDir/generated/<scenarioId>.json`，`name` 可直接传给
+`/loadScenario?name=`。生成失败不落盘。
+
+## 4. 结构化输出契约
+
+- **建议动作白名单**（`AdviceParser.ACTIONS`）：`guidance` / `clearGuidance` / `hold` /
+  `clearHold` / `blockExit`。白名单外的动作、参数越界、引用摘要中不存在的 `exitId` 均被丢弃
+  并计入 `droppedSuggestions`。`severity ∈ {info, warning, critical}`，`confidence ∈ [0,1]`。
+- **指挥模式**：`off`（默认）｜`heuristic`（规则基线，确定性）｜`llm`。默认 `everySteps=10`、
+  `maxActions=2`、`maxCalls=60`；LLM 异步返回后于下一步落地，不阻塞步进线程。
+  落地语义与人工干预一致（`InterventionOps`），`interventions.jsonl` 追加 `actor`
+  （`manual` / `heuristic` / `llm`）。
+- **场景配置**：生成结果必须通过 `ConfigLoader.load(bytes, sourceName)` 全量 schema + 语义校验，
+  且 `agents.moduleId` 经应用层 `ModuleValidator`（`AgentModuleRegistry`）校验；文件名 `scenarioId`
+  归一化清洗防路径穿越（`safeId`）。校验错误原样回喂模型，最多 3 轮。
+
+## 5. 错误码
+
+| 码 | 触发 |
+|---|---|
+| `LLM-001` | 未配置 / 已禁用（无 key 或 `MASON_LLM_API_KEY=off`） |
+| `LLM-002` | HTTP 层失败（非 2xx、网络错误） |
+| `LLM-003` | 响应解析失败 / 请求体序列化失败 |
+| `LLM-004` | 调用超时 / 被中断 |
+| `LLM-005` | 回放缺失（录制文件中无对应调用） |
+| `LLM-006` | 分析结果解析失败（空响应 / 找不到 JSON 对象 / 非对象） |
+| `LLM-009` | 分析调用出现未预期运行时异常 |
+
+## 6. 可复现
+
+`RecordingLlmClient` 按 `(kind, step)` 录制请求/响应到 JSONL；`ReplayLlmClient` 按同键回放，
+失败记录还原为同码 `LlmException`。对照实验（`CommanderExperiment`）以录制→回放逐字段一致
+作为回归守卫，保证同种子同模型下实验可重放。
+
+## 7. 包边界
+
+`com.masonfire.llm`（含 `advice` / `command` / `digest` / `generator`）不属于内核包集
+`KERNEL`，允许依赖 `core` 与 `agent`/`config` 层；内核不得反向 import `llm`。
+无头实验入口 `experiment.CommanderExperiment`（零领域依赖）由应用层
+`cli.CommanderExperimentCli` 驱动（`LayerBoundaryTest` 守卫）。
+
+## 8. 真机实测口径（不作为性能或优劣承诺）
+
+模型 `Qwen/Qwen2.5-7B-Instruct`（硅基流动）：
+
+- 指挥三臂（`m1-coordinated.json`，every=10）：`none` 499 步 / evacSec 31.80 / 撤 36 / 失能 4 /
+  reroutes 2；`heuristic` 498 步 / 31.80 / 36 / 4 / reroutes 4 / 决策 1；`llm` 500 步 /
+  37.80 / 37 / 3 / reroutes 28 / 决策 49 落地 38。**只作机制验证与规则下界对照，不宣称 LLM 更优**。
+- 场景生成质量评测（4 个中文需求用例）：4/4 成功，平均 1.5 轮 / 16.4s，结构属性命中 16/16；
+  模型偶发首轮 JSON 字符串裸换行，靠错误回喂第 2 轮通过。评测为手动真机 IT
+  （`SceneGeneratorEvalIT` / `SceneGeneratorLiveIT`），无 key 时跳过。
+- 结构属性评测只校验数量/枚举，不校验语义贴切与方位约定（如「东北角」的 y 轴方向理解）。

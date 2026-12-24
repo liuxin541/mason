@@ -279,6 +279,39 @@ python scripts/audit_fields.py
 `docs/internal/stage-b-acceptance.md` 与 `docs/internal/stage-b-defects.md`；
 `mvn -o clean verify` 全量日志存于 `docs/evidence/stage-b/stage-b-verify.log`（哈希见同目录 README）。
 
+## 4.3 V1.3 LLM 能力层（三条线，默认关闭）
+
+契约详见 `docs/spec/llm-layer.md`（`docs/spec/` 第七份）。全部能力只来自环境变量，
+**未配置 key 时服务照常启动、三条线返回 `enabled:false`，既有数值零影响**：
+
+```bash
+export MASON_LLM_API_KEY=...      # 为空或 off 即关闭整层；key 不入库、不进 manifest
+export MASON_LLM_BASE_URL=https://api.siliconflow.cn/v1   # 默认
+export MASON_LLM_MODEL=Qwen/Qwen2.5-7B-Instruct           # 默认
+export MASON_LLM_TIMEOUT_MS=15000
+```
+
+| 能力线 | 前端位置（AI 页签） | 端点 | 说明 |
+|---|---|---|---|
+| 实时分析师 | 「🤖 AI 态势分析」 | `GET /llm/advice/latest`、`POST /llm/analyze`、`POST /llm/advice/apply` | 读局面摘要给态势/风险/建议；建议只有人点「采纳」才落地 |
+| LLM 指挥员 | 「🎖️ AI 指挥员」 | `GET/POST /llm/commander?mode=off\|heuristic\|llm` | 默认 `off`；每 10 步出手，规则基线 `heuristic` / 模型 `llm` |
+| 场景生成器 | 「🧪 AI 场景生成」 | `GET/POST /llm/generate` | 中文需求 → 场景 JSON（经 `ConfigLoader` 真校验，≤3 轮错误回喂）；产物在 `scenariosDir/generated/`，可一键加载 |
+
+- 模型输出视为不可信文本：动作白名单 + 参数区间 + 出口存在性校验；场景配置必须通过 schema/语义
+  校验与模块注册校验；前端渲染统一转义。
+- 错误码 `LLM-001`（未配置）… `LLM-006`（解析失败）见 spec §5；无头对照实验入口
+  `com.masonfire.cli.CommanderExperimentCli`（`none / heuristic / llm` 三臂）。
+- **诚实边界**：真机实测（Qwen2.5-7B）`llm` 臂耗时与 reroute 均高于 `none`，只作机制验证与
+  规则下界对照，不宣称 LLM 更优；场景生成评测 4/4 成功、结构属性 16/16，但只校验数量/枚举，
+  不校验语义贴切；真机 IT（`SceneGeneratorLiveIT` / `SceneGeneratorEvalIT`）默认跳过，需显式
+  `-Dtest=` 且配置 key 才跑。
+
+统一验收脚本（需已配置 key，服务由脚本自启自停，产物落临时目录）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/llm-acceptance.ps1
+```
+
 ## 5. 运行产物
 
 每次运行写入 `runs/<scenarioId>-<configHash8>-<tag>/`：
@@ -321,10 +354,10 @@ python scripts/_validate_output.py runs/gate
   `stage-d-environment-contract.md`（`environment-v1` 三真相源收口）、
   `stage-d-environment-components.md`（环境构件化、三渲染器、可通行集合门禁）
 - 回写记录：`docs/internal/doc-rewrite-record.md`（2026-11-14 事实性口径回写清单）
-- Spec 集（`docs/spec/`，**六份**）：`scenario-config.schema.json`、`output-spec.schema.json`、
+- Spec 集（`docs/spec/`，**七份**）：`scenario-config.schema.json`、`output-spec.schema.json`、
   `compare-report.schema.json`、`agent-module.md`、`facility-plugin.md`、`benchmark.md`、
-  `ifc-subset-v1.md`（v2.8 新增第六份，B0 冻结，维护人 `@liuxin541`）
-- 源码包：`com.masonfire.{core,grid,fire,config,agent,facility,output,analysis,experiment,cli,reproduce,server,bim,env}`（`env` 为阶段 D 环境构件包）
+  `ifc-subset-v1.md`（v2.8 新增第六份）、`llm-layer.md`（V1.3 新增第七份，维护人 `@liuxin541`）
+- 源码包：`com.masonfire.{core,grid,fire,config,agent,facility,output,analysis,experiment,cli,reproduce,server,bim,env,llm}`（`env` 为阶段 D 环境构件包，`llm` 为 V1.3 能力层，含 `advice`/`command`/`digest`/`generator`）
 - 联调证据：`docs/evidence/m1-web/`（HTTP `/state` 样例、浏览器截图、AC-05-01 像素报告）、
   `docs/evidence/stage-b/stage-b-verify.log`（阶段 B 全量门禁，归档副本）
 - 字段对账：`python scripts/audit_fields.py`（schema 叶子字段 ↔ PRD §7.1）
