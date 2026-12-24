@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *   <li>{@code config} 暂不定性，故不在两侧任何集合里（它同时被内核与领域引用）。
  * </ul>
  *
- * <p>当前存在 3 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
+ * <p>当前存在 4 处违规，全部列入 {@link #KNOWN} 并注明处置方式。规则是**棘轮**：
  * <ul>
  *   <li>新增任何一处 → 失败（不许技术债继续加）；</li>
  *   <li>修好一处却没从 {@link #KNOWN} 删掉 → 也失败（不许陈旧例外累积）；
@@ -72,6 +72,7 @@ public class LayerBoundaryTest {
         //   状态码到「失能/stuck」的翻译移到 AgentMetrics.toSnapshot()）
         // B 类：结构性耦合——内核上下文与调度器直接持有领域构件类型
         KNOWN.put("core/SimContext.java|agent", "B 类：构造期注入的 SPI 化（AgentModule → 中立行为契约）");
+        KNOWN.put("core/SimContext.java|facility", "B 类：agentView 字段与 WindowPlugin.countActiveExits 全限定引用（FQN 扫描补录）");
         KNOWN.put("core/SimEngine.java|agent", "B 类：调度改为遍历中立行为契约列表");
         KNOWN.put("core/SimEngine.java|facility", "B 类：设施调度改为遍历中立设施契约列表");
     }
@@ -93,7 +94,7 @@ public class LayerBoundaryTest {
                     continue;
                 }
                 String rel = root.relativize(p).toString().replace('\\', '/');
-                for (String target : importsOf(text)) {
+                for (String target : foreignRefsOf(text)) {
                     if (FOREIGN.contains(target)) {
                         actual.add(rel + "|" + target);
                     }
@@ -144,6 +145,33 @@ public class LayerBoundaryTest {
             out.add(m.group(1));
         }
         return out;
+    }
+
+    /**
+     * 取文件对内核包之外的全部二级包引用：import 与全限定名两种写法都算。
+     *
+     * <p>只扫 import 会漏报：例如 {@code SimContext} 里直接写了
+     * {@code com.masonfire.facility.WindowPlugin.countActiveExits(...)} 且没有 import 行，
+     * 旧版守卫看不见它。这里先把注释与字符串字面量剥掉，再扫代码文本里的
+     * {@code com.masonfire.X.} 形式，保证「改用全限定名绕开守卫」这条路也被堵上。
+     */
+    private static Set<String> foreignRefsOf(String text) {
+        Set<String> out = new LinkedHashSet<String>(importsOf(text));
+        String code = stripCommentsAndStrings(text);
+        Matcher m = Pattern.compile("com\\.masonfire\\.([a-z0-9]+)\\.").matcher(code);
+        while (m.find()) {
+            out.add(m.group(1));
+        }
+        return out;
+    }
+
+    /** 剥掉块注释、行注释、字符串与字符字面量，只留真正的代码文本。 */
+    private static String stripCommentsAndStrings(String text) {
+        String s = Pattern.compile("(?s)/\\*.*?\\*/").matcher(text).replaceAll(" ");
+        s = Pattern.compile("(?m)//.*$").matcher(s).replaceAll(" ");
+        s = Pattern.compile("\"(?:\\\\.|[^\"\\\\])*\"").matcher(s).replaceAll("\"\"");
+        s = Pattern.compile("'(?:\\\\.|[^'\\\\])'").matcher(s).replaceAll("''");
+        return s;
     }
 
     private static Set<String> setOf(String... items) {
