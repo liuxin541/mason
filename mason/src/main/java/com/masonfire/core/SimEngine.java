@@ -345,6 +345,13 @@ public final class SimEngine {
         if (!frameRendered && (step >= RENDER_STEP || ctx.terminated)) {
             renderFrame();
         }
+
+        // V1.3：只读观察者（遥测 / LLM 局面采样点）；异常隔离，观察者失败绝不影响仿真
+        try {
+            ctx.stepObserver.onStep(ctx);
+        } catch (RuntimeException e) {
+            System.err.println("step observer failed at step " + step + ": " + e);
+        }
     }
 
     /**

@@ -6,6 +6,7 @@ import com.masonfire.spi.AgentModule;
 import com.masonfire.spi.AgentContext;
 import com.masonfire.spi.FacilitySystemFactory;
 import com.masonfire.spi.SceneGeometry;
+import com.masonfire.spi.StepObserver;
 import com.masonfire.config.ConfigException;
 import com.masonfire.config.ConfigHasher;
 import com.masonfire.config.ScenarioConfig;
@@ -59,6 +60,12 @@ public final class SimContext implements AutoCloseable {
     public int step;
     public double time;
     public boolean terminated;
+
+    /**
+     * V1.3：每步结束后的只读观察者（遥测 / LLM 能力层的局面采样点）。内核只依赖 {@code spi} 中性接口，
+     * 实现由应用层注入；默认 {@link StepObserver#NOOP}，不注入时行为与输出逐位不变。
+     */
+    public StepObserver stepObserver = StepObserver.NOOP;
 
     /**
      * 设施插件可见的智能体视图（docs/spec/facility-plugin.md §2）。由智能体模块在 init 期注册；
