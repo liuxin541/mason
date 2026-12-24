@@ -1,0 +1,26 @@
+{
+  "name": "mason-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MASON 火灾疏散仿真 · 通用前端（Vue 3 + Vite，单文件产物写回 mason 资源目录）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build && node scripts/emit.mjs",
+    "build:stage": "vue-tsc --noEmit && vite build && node scripts/emit.mjs --stage",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "0.160.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/three": "0.160.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vite-plugin-singlefile": "^2.1.0",
+    "vue-tsc": "^2.2.0"
+  }
+}
