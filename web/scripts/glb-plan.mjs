@@ -59,7 +59,10 @@ const NX = 51
 const NY = 31
 const BX0 = -12.75
 const BZ0 = -7.75
+// V3-10：家具（Furniture_Ln）单独栅格化为障碍（课桌/椅子/柜体进入网格，不再只是渲染）；
+// 墙体与门洞先处理，家具在门洞周围保留净空带，避免把门厅/门口堵死。
 const WALL_MESHES = ['Exterior_Walls', `Interior_Walls_${STOREY}`]
+const FURNITURE_MESH = `Furniture_${STOREY}`
 const DOOR_PREFIX = `Doors_${STOREY}_`
 const EXIT_PREFIX = 'Exit_Door_'
 const OUT_MESH_PREFIX = 'Stair_' // 楼梯只作视觉/竖向结构，本层平面保持可通行
@@ -216,15 +219,41 @@ function meshBBox(tris) {
 // 门洞：先取全楼层 Doors_L*_* 的同一批门位（模型各层门位一致，L1 只导出部分房间门），
 // 在目标层统一开同一门洞，保证每个房间都能进出；再对单层显式门扇做精确清墙。
 const doorNodes = Object.keys(namedTris).filter((n) => /^Doors_L\d+_/.test(n))
+const doorCleared = []
 for (const name of doorNodes) {
   const b = meshBBox(namedTris[name])
-  carveBox(b.x0, b.x1, b.z0, b.z1)
+  doorCleared.push(...carveBox(b.x0, b.x1, b.z0, b.z1))
 }
 for (const name of Object.keys(namedTris)) {
   if (name.startsWith(DOOR_PREFIX)) {
     const b = meshBBox(namedTris[name])
-    carveBox(b.x0, b.x1, b.z0, b.z1)
+    doorCleared.push(...carveBox(b.x0, b.x1, b.z0, b.z1))
   }
+}
+// V3-10：家具障碍（门洞 2 格保护圈内的家具不封门；其余投影进网格）
+if (namedTris[FURNITURE_MESH]) {
+  const furn = new Uint8Array(NX * NY)
+  rasterMesh(namedTris[FURNITURE_MESH], (ix, iy) => {
+    furn[at(ix, iy)] = 1
+  })
+  const protectedCell = new Uint8Array(NX * NY)
+  for (const [ix, iy] of doorCleared) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = ix + dx
+        const y = iy + dy
+        if (x >= 0 && y >= 0 && x < NX && y < NY) protectedCell[at(x, y)] = 1
+      }
+    }
+  }
+  let furnCount = 0
+  for (let i = 0; i < furn.length; i++) {
+    if (furn[i] && !protectedCell[i]) {
+      wall[i] = 1
+      furnCount++
+    }
+  }
+  console.error(`furniture obstacles: ${furnCount} cells (mesh ${FURNITURE_MESH})`)
 }
 
 // 2) 出口：L1 由 Exit_Door_* 的空间位置决定边界格 + 向内开通道；

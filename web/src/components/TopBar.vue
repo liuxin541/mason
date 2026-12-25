@@ -1,7 +1,67 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { getJson } from '@/api/http'
 import { activeEngine, engAbsBase, openEngineModal } from '@/stores/engine'
+import { addLog } from '@/stores/ui'
 import { modelFloor, modelLabel, modelPick, switchModelPick, switchTeachingFloor, type ModelPick } from '@/stores/model'
+
+interface SummaryFloor {
+  scenarioId: string
+  storey: string
+  agents: number
+  evacuated: number
+  incapacitated: number
+  evacCompletionTime: number
+  finalTime?: number
+  obstacles: number
+  exits: number
+}
+
+interface SummaryResp {
+  ok?: boolean
+  error?: string
+  building?: string
+  floors?: SummaryFloor[]
+  totals?: {
+    floors: number
+    agents: number
+    evacuated: number
+    incapacitated: number
+    maxEvacCompletionTime: number
+    maxFinalTime?: number
+  }
+}
+
+const summaryOpen = ref(false)
+const summaryLoading = ref(false)
+const summaryError = ref('')
+const summaryData = ref<SummaryResp | null>(null)
+
+async function runBuildingSummary(): Promise<void> {
+  summaryOpen.value = true
+  summaryLoading.value = true
+  summaryError.value = ''
+  summaryData.value = null
+  try {
+    const d = await getJson<SummaryResp>('/buildingSummary?base=teaching-building', 60000)
+    if (!d || !d.ok) {
+      summaryError.value = '全楼汇总失败：' + ((d && d.error) || '未知原因')
+      addLog('⚠️ ' + summaryError.value, 'warn')
+    } else {
+      summaryData.value = d
+      const t = d.totals
+      addLog(
+        `🏢 全楼逐层汇总：${t ? t.floors : 0} 层 / ${t ? t.agents : 0} 人 / 撤离 ${t ? t.evacuated : 0} / 失能 ${t ? t.incapacitated : 0} / 最长 ${t && t.maxEvacCompletionTime >= 0 ? t.maxEvacCompletionTime.toFixed(1) : '—'} s`,
+        'info'
+      )
+    }
+  } catch (e) {
+    summaryError.value = '全楼汇总请求失败：' + (e instanceof Error ? e.message : String(e))
+    addLog('❌ ' + summaryError.value, 'error')
+  } finally {
+    summaryLoading.value = false
+  }
+}
 
 const engineName = computed(() => activeEngine()?.name || '未设置')
 
@@ -52,6 +112,68 @@ function onFloorChange(ev: Event): void {
       <option :value="3">F3 三层（楼梯口）</option>
       <option :value="4">F4 四层（楼梯口）</option>
     </select>
+    <button
+      v-if="modelPick === 'teaching'"
+      id="buildingSummaryBtn"
+      :disabled="summaryLoading"
+      title="逐层跑完教学楼 F1~F4 并汇总人数/撤离/失能/耗时（逐层独立推演，非跨层同时耦合）"
+      style="margin-left: 6px; padding: 4px 10px; border-radius: 6px; border: 1px solid #4a90d9; background: #eaf3ff; color: #1a5fb4; cursor: pointer; font-size: 12px; font-weight: 600;"
+      @click="runBuildingSummary"
+    >
+      {{ summaryLoading ? '⏳ 推演中…' : '🏢 全楼汇总' }}
+    </button>
     <div class="model-name">📌 当前模型: <span id="currentModel">{{ modelLabel }}</span></div>
+
+    <div
+      v-if="summaryOpen"
+      id="buildingSummaryPanel"
+      style="position: fixed; right: 16px; top: 64px; z-index: 9999; background: #fff; border: 1px solid #cfd8e3; border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); padding: 12px 14px; font-size: 13px; min-width: 500px; color: #222;"
+    >
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+        <strong>🏢 全楼逐层汇总（模型驱动）</strong>
+        <button
+          id="buildingSummaryClose"
+          style="border: none; background: transparent; cursor: pointer; font-size: 15px; color: #666;"
+          @click="summaryOpen = false"
+        >
+          ✕
+        </button>
+      </div>
+      <div v-if="summaryLoading" style="color: #1a5fb4;">正在逐层推演 F1~F4…</div>
+      <div v-else-if="summaryError" style="color: #b00020;">{{ summaryError }}</div>
+      <template v-else-if="summaryData && summaryData.floors">
+        <table style="border-collapse: collapse; width: 100%;">
+          <thead>
+            <tr style="background: #f2f6fb; text-align: left;">
+              <th style="padding: 4px 6px;">楼层</th>
+              <th style="padding: 4px 6px;">人数</th>
+              <th style="padding: 4px 6px;">撤离</th>
+              <th style="padding: 4px 6px;">失能</th>
+              <th style="padding: 4px 6px;">终点(s)</th>
+              <th style="padding: 4px 6px;">障碍格</th>
+              <th style="padding: 4px 6px;">出口</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="f in summaryData.floors" :key="f.scenarioId" style="border-top: 1px solid #e6ecf3;">
+              <td style="padding: 4px 6px;">{{ f.storey }}</td>
+              <td style="padding: 4px 6px;">{{ f.agents }}</td>
+              <td style="padding: 4px 6px;">{{ f.evacuated }}</td>
+              <td style="padding: 4px 6px;">{{ f.incapacitated }}</td>
+              <td style="padding: 4px 6px;">{{ (f.finalTime != null ? f.finalTime : f.evacCompletionTime) >= 0 ? (f.finalTime != null ? f.finalTime : f.evacCompletionTime).toFixed(1) : '—' }}</td>
+              <td style="padding: 4px 6px;">{{ f.obstacles }}</td>
+              <td style="padding: 4px 6px;">{{ f.exits }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="summaryData.totals" style="margin-top: 8px; color: #1a5fb4; font-weight: 600;">
+          合计：{{ summaryData.totals.agents }} 人 · 撤离 {{ summaryData.totals.evacuated }} · 失能 {{ summaryData.totals.incapacitated }} · 全楼最长终点耗时
+          {{ (summaryData.totals.maxFinalTime != null && summaryData.totals.maxFinalTime >= 0 ? summaryData.totals.maxFinalTime : summaryData.totals.maxEvacCompletionTime) >= 0 ? (summaryData.totals.maxFinalTime != null && summaryData.totals.maxFinalTime >= 0 ? summaryData.totals.maxFinalTime : summaryData.totals.maxEvacCompletionTime).toFixed(1) + ' s' : '—' }}
+        </div>
+        <div style="margin-top: 6px; color: #666; font-size: 12px;">
+          说明：逐层独立推演汇总（非跨层同时耦合）；每层墙体/门/家具/出口/人员/火源由同一 GLB 生成。
+        </div>
+      </template>
+    </div>
   </div>
 </template>

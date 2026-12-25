@@ -60,7 +60,7 @@ class BlenderPlanTest {
                     walls++;
                 }
             }
-            assertTrue(walls > 200, "模型墙体应栅格化进网格，实际不可通行=" + walls);
+            assertTrue(walls > 450, "模型墙体+家具应栅格化进网格，实际不可通行=" + walls);
             assertEquals(4, grid.exitIds().size(), "模型四个 Exit_Door_* 应成为 4 个出口");
             assertEquals(null, grid.firstInvalidExit(), "每个出口都必须紧邻可通行格");
 
@@ -99,6 +99,13 @@ class BlenderPlanTest {
         int terminal = 0;
         try (SimContext ctx = Bootstrap.create(cfg, tmp.resolve("out-l2"), "teaching-l2")) {
             Grid2D grid = ctx.grid;
+            int walls = 0;
+            for (int i = 0; i < grid.size(); i++) {
+                if (!grid.isStaticallyPassable(i)) {
+                    walls++;
+                }
+            }
+            assertTrue(walls > 550, "F2 模型墙体+家具应栅格化进网格，实际不可通行=" + walls);
             assertEquals(2, grid.exitIds().size(), "F2 应有 2 个楼梯口出口");
             assertEquals(null, grid.firstInvalidExit(), "每个楼梯口出口都必须紧邻可通行格");
             SimEngine engine = new SimEngine(ctx);

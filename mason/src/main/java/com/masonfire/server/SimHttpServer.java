@@ -253,6 +253,7 @@ public final class SimHttpServer {
         server.createContext("/command", cors(new CommandHandler()));
         server.createContext("/scenarios", cors(new ScenariosHandler()));
         server.createContext("/loadScenario", cors(new LoadScenarioHandler()));
+        server.createContext("/buildingSummary", cors(new BuildingSummaryHandler()));
         server.createContext("/loadMap", cors(new LoadMapHandler()));
         server.createContext("/smokeVolume", cors(new SmokeVolumeHandler()));
         server.createContext("/listMaps", cors(new ListMapsHandler()));
@@ -2338,6 +2339,116 @@ public final class SimHttpServer {
             }
             sendJson(ex, resp);
         }
+    }
+
+    /**
+     * GET /buildingSummary?base=teaching-building
+     *
+     * <p>V3-10：把同一栋楼的各层模型驱动场景（&lt;base&gt;、&lt;base&gt;-l2、-l3、-l4）逐层各跑一遍，
+     * 汇总人数/撤离/失能/完成时间/障碍数，供前端「全楼汇总」一键查看。
+     * 这是逐层汇总（尚未做跨层同时仿真的人员耦合），每层结果独立、互不影响。
+     */
+    final class BuildingSummaryHandler implements HttpHandler {
+        private final Object lock = new Object();
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String base = queryParam(q, "base");
+            if (base == null || base.isEmpty()) base = "teaching-building";
+            if (base.endsWith(".json")) base = base.substring(0, base.length() - 5);
+            ObjectNode resp = mapper.createObjectNode();
+            if (!base.matches("[A-Za-z0-9_-]+")) {
+                resp.put("ok", false).put("error", "invalid base");
+                sendJson(ex, resp);
+                return;
+            }
+            synchronized (lock) {
+                try {
+                    Path runRoot = outRoot.resolve("_building")
+                            .resolve(new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date()));
+                    Files.createDirectories(runRoot);
+                    ArrayNode floors = resp.putArray("floors");
+                    int totAgents = 0;
+                    int totEvac = 0;
+                    int totInc = 0;
+                    double maxEvacTime = -1.0;
+                    double maxFinalTime = -1.0;
+                    for (int n = 1; n <= 4; n++) {
+                        String name = n == 1 ? base : base + "-l" + n;
+                        Path src = scenariosDir.resolve(name + ".json");
+                        if (!Files.exists(src)) continue;
+                        ScenarioConfig cfg = new ConfigLoader().load(src);
+                        ObjectNode row = mapper.createObjectNode();
+                        row.put("scenarioId", cfg.scenarioId);
+                        row.put("storey", cfg.building != null && cfg.building.storey != null
+                                ? String.valueOf(cfg.building.storey) : ("L" + n));
+                        row.put("agents", cfg.agents.count);
+                        row.put("obstacles", cfg.geometryPlan == null ? -1 : countPlanWalls(cfg.geometryPlan));
+                        row.put("exits", cfg.exits == null ? 0 : cfg.exits.size());
+                        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, runRoot, "bld-" + name)) {
+                            RunManifest m = new SimEngine(ctx).run();
+                            row.put("status", m.simulationStatus);
+                            row.put("terminationReason", m.terminationReason);
+                            row.put("finalStep", m.finalStep);
+                            double finalTime = Math.round(m.finalTime * 100.0) / 100.0;
+                            row.put("finalTime", finalTime);
+                            if (finalTime > maxFinalTime) maxFinalTime = finalTime;
+                            int ev = 0;
+                            int inc = 0;
+                            double evacTime = -1.0;
+                            Path outJson = ctx.runDir.resolve("output.json");
+                            if (Files.exists(outJson)) {
+                                com.fasterxml.jackson.databind.JsonNode root =
+                                        mapper.readTree(TextFiles.read(outJson, StandardCharsets.UTF_8));
+                                com.fasterxml.jackson.databind.JsonNode metrics = root.path("metrics");
+                                ev = countEvacuated(root.path("trajectory"));
+                                com.fasterxml.jackson.databind.JsonNode et = metrics.path("evac_completion_time");
+                                evacTime = et.isNull() || et.isMissingNode() ? -1.0 : et.asDouble();
+                                inc = metrics.path("incapacitated_count").asInt();
+                            }
+                            row.put("evacuated", ev);
+                            row.put("incapacitated", inc);
+                            row.put("evacCompletionTime", evacTime);
+                            totAgents += cfg.agents.count;
+                            totEvac += ev;
+                            totInc += inc;
+                            if (evacTime > maxEvacTime) maxEvacTime = evacTime;
+                        }
+                        floors.add(row);
+                    }
+                    if (floors.isEmpty()) {
+                        resp.put("ok", false).put("error", "no scenarios found for " + base);
+                    } else {
+                        resp.put("ok", true).put("building", base);
+                        ObjectNode totals = resp.putObject("totals");
+                        totals.put("floors", floors.size());
+                        totals.put("agents", totAgents);
+                        totals.put("evacuated", totEvac);
+                        totals.put("incapacitated", totInc);
+                        totals.put("maxEvacCompletionTime", maxEvacTime);
+                        totals.put("maxFinalTime", maxFinalTime);
+                    }
+                } catch (Exception e) {
+                    resp.removeAll();
+                    resp.put("ok", false).put("error", String.valueOf(e.getMessage()));
+                }
+            }
+            sendJson(ex, resp);
+        }
+    }
+
+    private int countPlanWalls(com.masonfire.bim.BlenderPlan plan) {
+        int walls = 0;
+        if (plan.obstacles != null) {
+            for (String row : plan.obstacles) {
+                if (row == null) continue;
+                for (int i = 0; i < row.length(); i++) {
+                    if (row.charAt(i) == '1') walls++;
+                }
+            }
+        }
+        return walls;
     }
 
     /**
