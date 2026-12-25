@@ -31,6 +31,11 @@ export function stageOnEngineSwitch(): void {
   stage?.onEngineSwitch()
 }
 
+/** V3-8：场景切换后刷新 /environment 并重建楼体 */
+export function stageRefreshEnvironment(): void {
+  stage?.refreshEnvironment()
+}
+
 export function stageApplySmokeVolume(data: SmokeVolumeData): void {
   stage?.applySmokeVolume(data)
 }

@@ -57,6 +57,18 @@ public final class Grid2D {
      * M1 的 json-geometry-v1 最小样例：矩形楼板，最外一圈为墙（impassable），
      * 内部为 floor。出口 cell 由配置 {@code exits[].cells} 单独标入。
      */
+    public static Grid2D fromObstacleRows(int nx, int ny, java.util.List<String> rows) {
+        Grid2D g = new Grid2D(nx, ny);
+        for (int iy = 0; iy < ny; iy++) {
+            String row = rows.get(iy);
+            for (int ix = 0; ix < nx; ix++) {
+                boolean wall = row.charAt(ix) == '1';
+                g.cellType[g.index(ix, iy)] = wall ? IMPASSABLE : FLOOR;
+            }
+        }
+        return g;
+    }
+
     public static Grid2D rectangle(int nx, int ny) {
         Grid2D g = new Grid2D(nx, ny);
         for (int iy = 0; iy < ny; iy++) {

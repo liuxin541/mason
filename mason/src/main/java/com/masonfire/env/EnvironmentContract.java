@@ -79,7 +79,7 @@ public final class EnvironmentContract {
         root.set("world", world);
 
         ObjectNode render = mapper.createObjectNode();
-        render.put("modelUrl", EnvironmentSpec.MODEL_URL);
+        render.put("modelUrl", s.modelUrl == null || s.modelUrl.isEmpty() ? EnvironmentSpec.MODEL_URL : s.modelUrl);
         render.put("modelAvailable", s.modelAvailable);
         render.put("modelVoxelSize", s.modelVoxelSize);
         ArrayNode dims = mapper.createArrayNode();

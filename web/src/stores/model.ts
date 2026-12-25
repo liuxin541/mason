@@ -7,9 +7,10 @@
  * 用户不再需要钻进「⚙️ 引擎 → 渲染器」里找；选「BIM 大楼模型」= 渲染器 bim-glb。
  */
 import { ref } from 'vue'
-import { sendCommand } from '@/stores/sim'
+import { getJson } from '@/api/http'
+import { pollStateOnce, sendCommand } from '@/stores/sim'
 import { addLog } from '@/stores/ui'
-import { stageGetEnvRenderer, stageSetEnvRenderer, stageSetModelMode } from '@/stores/bridge'
+import { stageGetEnvRenderer, stageRefreshEnvironment, stageSetEnvRenderer, stageSetModelMode } from '@/stores/bridge'
 import type { ModelMode } from '@/render3d/stage'
 
 /** 顶栏下拉选项：simple=白底矩形；building=BIM glTF；blender=三层小楼外观；teaching=四层教学楼精细 */
@@ -19,6 +20,10 @@ export type ModelPick = 'simple' | 'building' | 'blender' | 'teaching'
 export const modelMode = ref<ModelMode>('building')
 export const modelPick = ref<ModelPick>('building')
 export const modelLabel = ref('BIM大楼模型')
+
+/** V3-8：当前由顶栏模型自动加载的仿真场景（用于切回 BIM 时恢复办公室场景） */
+let activeModelScenario: string | null = null
+let modelScenarioSeq = 0
 
 export function labelOf(mode: ModelMode): string {
   return mode === 'building' ? 'BIM大楼模型' : '简单矩形房间'
@@ -72,10 +77,66 @@ export function switchModel(mode: ModelMode, opts: { announce?: boolean; command
   }
 }
 
-/** 顶栏下拉切换（V3-7b）：Blender 模型 = building 仿真 + 对应渲染器 */
+/**
+ * V3-8：Blender 教学楼不再只换渲染器——同时让新引擎加载由 GLB 生成的
+ * `teaching-building` 场景（墙体/房间/门/4 个出口/人员出生点都来自模型）。
+ * 旧引擎没有 /scenarios 与 /loadScenario：只画模型并明确提示。
+ */
+async function loadModelDrivenScenario(name: string, renderer: string, logLabel: string): Promise<void> {
+  const seq = ++modelScenarioSeq
+  let list: { scenarios?: { file?: string }[] } | null = null
+  try {
+    list = await getJson<{ scenarios?: { file?: string }[] }>('/scenarios', 6000)
+  } catch {
+    if (seq !== modelScenarioSeq) return
+    addLog(
+      `ℹ️ 当前引擎不支持模型驱动场景（${logLabel}仅做 3D 渲染）；切到新引擎 SimEngine 后会按 GLB 自动加载 ${name} 场景`,
+      'warn'
+    )
+    stageSetEnvRenderer(renderer)
+    return
+  }
+  if (seq !== modelScenarioSeq) return
+  const files = (list.scenarios || []).map((x) => x.file || '')
+  if (files.length > 0 && files.indexOf(name + '.json') < 0) {
+    addLog(`未找到模型配套场景 ${name}.json（请确认 --scenarios-dir 指向 scenarios/bim），${logLabel}仅渲染`, 'warn')
+    stageSetEnvRenderer(renderer)
+    return
+  }
+  addLog(`🧩 ${logLabel}：正在加载配套仿真场景 ${name}（墙体/出口/人员/火源）…`, 'info')
+  try {
+    const d = await getJson<{ ok?: boolean; error?: string; scenario?: string }>(
+      '/loadScenario?name=' + encodeURIComponent(name),
+      15000
+    )
+    if (seq !== modelScenarioSeq) return
+    if (!d || !d.ok) {
+      addLog(`模型配套场景加载失败：${(d && d.error) || '未知原因'}；${logLabel}仅渲染`, 'warn')
+      stageSetEnvRenderer(renderer)
+      return
+    }
+    activeModelScenario = name
+    stageSetEnvRenderer(renderer)
+    stageRefreshEnvironment()
+    void pollStateOnce()
+    addLog(
+      name === 'teaching-building'
+        ? `🧩 已加载模型驱动场景 ${d.scenario || name}：51×31 网格、4 个出口、28 人、房间火源均来自 GLB`
+        : `🧩 已加载配套场景 ${d.scenario || name}：已恢复 ${logLabel}`,
+      'info'
+    )
+  } catch (e) {
+    if (seq !== modelScenarioSeq) return
+    addLog(`模型配套场景请求失败：${e}；${logLabel}仅渲染`, 'error')
+    stageSetEnvRenderer(renderer)
+  }
+}
+
+/** 顶栏下拉切换（V3-7b/V3-8）：Blender 模型 = 对应渲染器；教学楼自动切到模型驱动的仿真场景 */
 export function switchModelPick(pick: ModelPick, opts: { announce?: boolean; command?: boolean } = {}): void {
   if (pick === 'simple') {
     modelPick.value = 'simple'
+    modelScenarioSeq++
     switchModel('simple', opts)
     return
   }
@@ -85,19 +146,25 @@ export function switchModelPick(pick: ModelPick, opts: { announce?: boolean; com
   modelPick.value = pick
   modelLabel.value = labelOfPick(pick)
   if (wasSimple) {
-    // 从简单房间回到楼体模式：先让渲染层清掉白底/体素并异步拉 /environment，再设定目标渲染器
+    // 从简单房间回到楼体模式：先让渲染层清掉白底/体素并异步拉 /environment
     stageSetModelMode('building')
-    stageSetEnvRenderer(renderer)
     if (opts.command !== false) sendCommand('map_building')
+  }
+  if (pick === 'teaching') {
+    // 先让模型/场景加载成功再切渲染器，避免用旧 40×18.5 场景的 ENV 去缩放教学楼
+    void loadModelDrivenScenario('teaching-building', renderer, 'Blender 教学楼（精细）')
+  } else if (pick === 'building' && activeModelScenario === 'teaching-building') {
+    // 从教学楼切回 BIM：恢复默认办公室场景，避免网格/楼体错配
+    void loadModelDrivenScenario('bim-office-1f', renderer, 'BIM 大楼模型')
   } else {
-    // 已在楼体模式：只换渲染器视图（刷新当前 ENV，不清零仿真、不重载场景）
+    modelScenarioSeq++
     stageSetEnvRenderer(renderer)
   }
   if (opts.announce !== false) {
     if (pick === 'teaching') {
-      addLog('🎓 切换到 Blender 教学楼（精细）模型（按 C 剖切隐藏外壳）', 'info')
+      addLog('🎓 切换到 Blender 教学楼（精细）模型：将加载同一 GLB 生成的仿真平面（按 C 剖切外壳）', 'info')
     } else if (pick === 'blender') {
-      addLog('🧱 切换到 Blender 外观模型（三层小楼）', 'info')
+      addLog('🧱 切换到 Blender 外观模型（三层小楼，仅外观；教学楼已接入模型驱动仿真）', 'info')
     } else {
       addLog('🏢 切换到BIM大楼模型', 'info')
     }

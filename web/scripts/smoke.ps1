@@ -27,7 +27,7 @@ if ($Engine -eq 'noai') {
 } else {
     $mainClass = if ($Engine -eq 'new') { 'com.masonfire.server.SimHttpServer' } else { 'sim.app.fireescape.FireEscapeHttpServer' }
     $engineArgs = if ($Engine -eq 'new') {
-        @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--port', "$Port")
+        @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--port', "$Port", '--scenarios-dir', 'scenarios\bim')
     } else {
         @('-Dfile.encoding=UTF-8', "-Dfireescape.webpage=$Page", '-cp', $cp, $mainClass, '--test', '--no-browser', '--port', "$Port")
     }

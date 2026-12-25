@@ -173,6 +173,9 @@ public final class ConfigLoader {
 
         if ("ifc-subset-v1".equals(cfg.building.bimFormat)) {
             loadBimBranch(cfg, baseDir);
+        } else if (cfg.building.bimPath != null && !cfg.building.bimPath.trim().isEmpty()) {
+            // V3-8：json-geometry-v1 可选几何 sidecar（blender-plan-v1），让 Blender 模型驱动 2D 网格
+            loadBlenderPlanBranch(cfg, baseDir);
         } else {
             cfg.inputHash = ConfigHasher.sha256(ConfigHasher.canonicalize(root) + "|geometry-v1-inline");
         }
@@ -260,6 +263,39 @@ public final class ConfigLoader {
             cfg.exits.add(e);
             room--;
         }
+    }
+
+    /**
+     * V3-8：json-geometry-v1 + blender-plan-v1 sidecar。
+     *
+     * <p>路径解析复用 {@link #resolveBimPath}（拒绝绝对路径 / '..'，SEC-001）；
+     * 结构校验失败返回 CFG-001（$.building.bimPath），不新增冻结 Schema 字段。
+     */
+    private void loadBlenderPlanBranch(ScenarioConfig cfg, Path baseDir) throws ConfigException {
+        String raw = cfg.building.bimPath.trim();
+        Path file = resolveBimPath(raw, baseDir);
+        cfg.bimFile = file;
+        final byte[] bytes;
+        final com.masonfire.bim.BlenderPlan plan;
+        try {
+            bytes = Files.readAllBytes(file);
+            plan = mapper.readValue(bytes, com.masonfire.bim.BlenderPlan.class);
+        } catch (IOException | RuntimeException e) {
+            throw new ConfigException("CFG-001", "$.building.bimPath",
+                    mask(file) + ": cannot parse blender plan: " + e.getMessage());
+        }
+        if (plan == null) {
+            throw new ConfigException("CFG-001", "$.building.bimPath", mask(file) + ": empty blender plan");
+        }
+        String bad = plan.validateAgainst(cfg.grid.nx == null ? -1 : cfg.grid.nx.intValue(),
+                cfg.grid.ny == null ? -1 : cfg.grid.ny.intValue(), cfg.grid.cellSizeM);
+        if (bad != null) {
+            throw new ConfigException("CFG-001", "$.building.bimPath", mask(file) + ": " + bad);
+        }
+        cfg.geometryPlan = plan;
+        cfg.inputHash = GeometryImporter.sha256(bytes);
+        warnings.add("模型驱动平面：来自 " + plan.sourceModel + "（" + plan.nx + "×" + plan.ny
+                + " @" + plan.cellSizeM + "m，storey=" + plan.storey + "）");
     }
 
     /**

@@ -476,13 +476,23 @@ const topModel = await ev(`(async () => {
   }
   const labelTeaching = label();
   const srcTeaching = info && info.buildingSource;
+  let envT = null, stT = null;
+  try {
+    envT = await (await fetch('/environment', { cache: 'no-store' })).json();
+    stT = await (await fetch('/state', { cache: 'no-store' })).json();
+  } catch (e) { /* noai/legacy：无 /environment 或 /state 不同结构 */ }
   s.value = 'building'; s.dispatchEvent(new Event('change', { bubbles: true }));
   for (let i = 0; i < 40; i++) {
     await new Promise(r => setTimeout(r, 200));
     info = window.__stageInfo ? window.__stageInfo() : info;
     if (info && info.buildingSource === 'bim-glb') break;
   }
-  return JSON.stringify({ ok: true, opts, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null });
+  let envBack = null;
+  try { envBack = await (await fetch('/environment', { cache: 'no-store' })).json(); } catch (e) {}
+  return JSON.stringify({ ok: true, opts, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null,
+    envT: envT ? { source: envT.source, nx: envT.grid && envT.grid.nx, ny: envT.grid && envT.grid.ny, obs: envT.grid && envT.grid.obstacleCount, modelUrl: envT.render && envT.render.modelUrl } : null,
+    personsT: stT && stT.persons ? stT.persons.length : -1,
+    envBackSource: envBack ? envBack.source : null });
 })()`);
 console.log('topModel     :', topModel);
 
@@ -522,8 +532,17 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
     push('top-model-blender-options', tm.ok && tm.opts.indexOf('blender') >= 0 && tm.opts.indexOf('teaching') >= 0, JSON.stringify(tm.opts));
     push('top-model-teaching-loads', tm.ok && tm.srcTeaching === 'teaching-glb' && tm.labelTeaching.indexOf('教学楼') >= 0,
       JSON.stringify({ src: tm.srcTeaching, label: tm.labelTeaching }));
-    push('top-model-back-bim', tm.ok && tm.info && tm.info.buildingSource === 'bim-glb' && tm.labelBack === 'BIM大楼模型',
-      JSON.stringify({ src: tm.info && tm.info.buildingSource, label: tm.labelBack }));
+    if (engine === 'new') {
+      push('top-model-teaching-drives-scenario', tm.ok && tm.envT && tm.envT.source === 'blender-plan' &&
+        tm.envT.nx === 51 && tm.envT.ny === 31 && tm.envT.obs > 200 && tm.envT.modelUrl === '/models/teaching_building.glb',
+        JSON.stringify(tm.envT));
+    } else {
+      // 旧引擎没有 /scenarios 与 /loadScenario：顶栏选教学楼只换渲染器，网格保持原样（明确降级）
+      push('top-model-legacy-render-only', tm.ok && tm.envT && tm.envT.source !== 'blender-plan', JSON.stringify(tm.envT));
+    }
+    push('top-model-back-bim', tm.ok && tm.info && tm.info.buildingSource === 'bim-glb' && tm.labelBack === 'BIM大楼模型' &&
+      tm.envBackSource !== 'blender-plan',
+      JSON.stringify({ src: tm.info && tm.info.buildingSource, label: tm.labelBack, envBack: tm.envBackSource }));
   }
 }
 

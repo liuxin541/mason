@@ -61,6 +61,8 @@ export interface RenderStage {
   frameScene(d?: RenderState | null): void
   resetScene(): void
   onEngineSwitch(): void
+  /** V3-8：场景切换后重新拉 /environment，并按新网格与模型地址重绘楼体 */
+  refreshEnvironment(): void
   /** 切换环境渲染器（纯前端视图；存 localStorage 并按当前 ENV 重绘） */
   setEnvRenderer(id: string): void
   getEnvRenderer(): string
@@ -334,21 +336,39 @@ class RenderStageImpl implements RenderStage {
   }
 
   // ------------------------------------------------------------ 环境契约与楼体
+  private envReqSeq = 0
   private loadBuildingModel(): void {
     // 环境信息只从 /environment 读取（唯一契约），再按当前选中的渲染器绘制。
+    const seq = ++this.envReqSeq
     getJson<EnvContract>('/environment', 8000)
       .then((env) => {
+        if (seq !== this.envReqSeq) return
         if (!env || env.schema !== 'environment-v1') throw new Error('契约版本不匹配')
         this.ENV = env
         this.applyEnvironment(env)
         this.renderEnvironment(env)
       })
       .catch((err) => {
+        if (seq !== this.envReqSeq) return
         this.ENV = null
         // 降级路径（如极简引擎无 /environment）：只告警不报错，楼体缺失仍可看墙体/人员/烟雾
         addLog(`[WARN] /environment 不可用（${err}），回退默认坐标，楼体可能与仿真网格不对齐`, 'warn')
         this.renderEnvironment(null)
       })
+  }
+
+  /** V3-8：切换模型驱动场景后，丢弃旧楼体并按新契约重建（不重置仿真状态） */
+  refreshEnvironment(): void {
+    this.clearVoxelMesh()
+    this.lastWallGridKey = null
+    this.lastGridKey = null
+    this.cameraFramed = false
+    if (this.buildingGroup) {
+      this.scene.remove(this.buildingGroup)
+      this.envDisposeGroup(this.buildingGroup)
+      this.buildingGroup = null
+    }
+    this.loadBuildingModel()
   }
 
   private applyEnvironment(env: EnvContract): void {

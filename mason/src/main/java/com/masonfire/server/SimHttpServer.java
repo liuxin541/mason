@@ -481,6 +481,18 @@ public final class SimHttpServer {
                         "environment provider not found: " + envId);
             }
             EnvironmentSpec fresh = EnvironmentRegistry.describe(envId, environmentInput());
+            if (cfg != null && cfg.geometryPlan != null) {
+                fresh.source = "blender-plan";
+                fresh.modelUrl = cfg.geometryPlan.modelUrl;
+                fresh.modelAvailable = true;
+                fresh.modelVoxelSize = cfg.grid.cellSizeM;
+                fresh.modelGridDims = new int[]{cfg.grid.nx, cfg.grid.ny, 1};
+                fresh.modelFloorSlabs.clear();
+                fresh.originOffset = new double[]{0.0, 0.0, 0.0};
+                fresh.warnings.removeIf(w -> w != null && (w.contains("semantic_info") || w.contains("building.glb") || w.contains("体素")));
+                fresh.warnings.add("模型驱动平面：来自 " + cfg.geometryPlan.sourceModel
+                        + "（" + cfg.geometryPlan.nx + "×" + cfg.geometryPlan.ny + "）");
+            }
             this.selEnv = envId;
             this.environment = fresh;
             if (cfg != null && baseConfigHash != null) {
@@ -565,6 +577,19 @@ public final class SimHttpServer {
                 EnvironmentSpec s = EnvironmentRegistry.describe(id, in);
                 s.componentId = id;
                 s.componentVersion = nonNull(EnvironmentRegistry.versionOf(id));
+                if (c != null && c.geometryPlan != null) {
+                    // V3-8：Blender 模型驱动场景——模型 URL / 拓扑来源都以 sidecar 为准
+                    s.source = "blender-plan";
+                    s.modelUrl = c.geometryPlan.modelUrl;
+                    s.modelAvailable = true;
+                    s.modelVoxelSize = c.grid.cellSizeM;
+                    s.modelGridDims = new int[]{c.grid.nx, c.grid.ny, 1};
+                    s.modelFloorSlabs.clear();
+                    s.originOffset = new double[]{0.0, 0.0, 0.0};
+                    s.warnings.removeIf(w -> w != null && (w.contains("semantic_info") || w.contains("building.glb") || w.contains("体素")));
+                    s.warnings.add("模型驱动平面：来自 " + c.geometryPlan.sourceModel
+                            + "（" + c.geometryPlan.nx + "×" + c.geometryPlan.ny + "）");
+                }
                 return s;
             } catch (ConfigException e) {
                 // 环境构件是只读视图：装配失败不得阻断仿真启动，降级空契约 + 显式告警。
@@ -1071,13 +1096,21 @@ public final class SimHttpServer {
             java.util.List<String> exitIds = g.exitIds();
             java.util.Map<String, Integer> sideSeq = new java.util.HashMap<String, Integer>();
             java.util.Map<String, String> labels = new java.util.HashMap<String, String>();
+            if (cfg.geometryPlan != null && cfg.geometryPlan.exits != null) {
+                // V3-8：Blender 模型驱动的出口直接使用模型语义名（正面/背面/左侧/右侧出口）
+                for (com.masonfire.bim.BlenderPlan.ExitDef ed : cfg.geometryPlan.exits) {
+                    if (ed.exitId != null && ed.label != null && !ed.label.isEmpty()) {
+                        labels.put(ed.exitId, ed.label);
+                    }
+                }
+            }
             for (int i = 0; i < g.size(); i++) {
                 if (g.cellTypeAt(i) == Grid2D.EXIT) {
                     String side = exitSide(g.ix(i), g.iy(i), g.nx(), g.ny());
                     Integer n = sideSeq.get(side);
                     sideSeq.put(side, n == null ? 1 : n + 1);
                     short ei = g.exitIndexAt(i);
-                    if (ei >= 0 && ei < exitIds.size()) {
+                    if (ei >= 0 && ei < exitIds.size() && !labels.containsKey(exitIds.get(ei))) {
                         labels.put(exitIds.get(ei), side + "外门" + (n == null ? 1 : n + 1));
                     }
                 }

@@ -57,6 +57,9 @@ public class ScenarioConfig {
     /** 阶段 B：解析出的 BIM 文件绝对路径（日志只输出末级目录 + 文件名）。 */
     @JsonIgnore
     public java.nio.file.Path bimFile;
+    /** V3-8：json-geometry-v1 + Blender 模型几何 sidecar（blender-plan-v1）。 */
+    @JsonIgnore
+    public com.masonfire.bim.BlenderPlan geometryPlan;
 
     /** 补齐缺省的顶层对象；不改写用户显式给出的值。 */
     public void normalize() {

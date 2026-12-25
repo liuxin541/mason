@@ -65,6 +65,10 @@ public final class Bootstrap {
         if (bim) {
             grid = cfg.bimPlan.grid;
             geometry = cfg.bimPlan.geometry;
+        } else if (cfg.geometryPlan != null) {
+            // V3-8：Blender 模型驱动的 2D 网格（blender-plan-v1），墙体/房间/门位直接来自 GLB
+            grid = Grid2D.fromObstacleRows(cfg.geometryPlan.nx, cfg.geometryPlan.ny, cfg.geometryPlan.obstacles);
+            geometry = cfg.geometry;
         } else {
             grid = Grid2D.rectangle(cfg.grid.nx, cfg.grid.ny);
             geometry = cfg.geometry;

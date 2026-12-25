@@ -72,6 +72,8 @@ public final class EnvironmentSpec {
 
     // ---- render：3D 渲染资产 ----
     public boolean modelAvailable;
+    /** V3-8：渲染模型地址；默认 IFC glb，Blender 模型驱动场景指向 /models/<glb>。 */
+    public String modelUrl = MODEL_URL;
     public double modelVoxelSize;
     public int[] modelGridDims = {0, 0, 0};
     public List<Integer> modelFloorSlabs = new ArrayList<Integer>();
