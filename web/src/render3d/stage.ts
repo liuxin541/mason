@@ -63,6 +63,8 @@ export interface RenderStage {
   onEngineSwitch(): void
   /** V3-8：场景切换后重新拉 /environment，并按新网格与模型地址重绘楼体 */
   refreshEnvironment(): void
+  /** V3-9：教学楼楼层聚焦（null=整栋；2~4=只显示该层内构并隐藏外壳，配合逐层仿真） */
+  setFloorFocus(floor: number | null): void
   /** 切换环境渲染器（纯前端视图；存 localStorage 并按当前 ENV 重绘） */
   setEnvRenderer(id: string): void
   getEnvRenderer(): string
@@ -146,6 +148,8 @@ class RenderStageImpl implements RenderStage {
   private modelMode: ModelMode = 'simple'
   private walkMode = false
   private clipMode = false
+  /** V3-9：教学楼楼层聚焦（null=整栋；2~4=聚焦该层，外墙/窗/其它层隐藏） */
+  private floorFocus: number | null = null
   private readonly moveKeys = { w: false, a: false, s: false, d: false, space: false, shift: false }
   private readonly moveVelocity = new T_Vector3()
   private readonly moveDirection = new T_Vector3()
@@ -357,6 +361,14 @@ class RenderStageImpl implements RenderStage {
       })
   }
 
+  /** V3-9：设置教学楼楼层聚焦（仅影响 teaching-glb 的可见节点；null 恢复整栋） */
+  setFloorFocus(floor: number | null): void {
+    this.floorFocus = floor != null && floor > 1 ? floor : null
+    if (this.buildingSource === 'teaching-glb' && this.buildingGroup) {
+      this.applyTeachingVisibility()
+    }
+  }
+
   /** V3-8：切换模型驱动场景后，丢弃旧楼体并按新契约重建（不重置仿真状态） */
   refreshEnvironment(): void {
     this.clearVoxelMesh()
@@ -475,7 +487,7 @@ class RenderStageImpl implements RenderStage {
         this.buildingGroup = group
         this.buildingSource = id
         this.scene.add(group)
-        if (this.clipMode && id === 'teaching-glb') this.applyTeachingCutaway(true)
+        if (id === 'teaching-glb') this.applyTeachingVisibility()
         addLog(
           `✅ ${spec.label}加载成功（${rel}，模型 ${mw.toFixed(1)}×${md.toFixed(1)} m → 缩放 ${fit.toFixed(2)}×，仿真足迹 ${simW.toFixed(1)}×${simD.toFixed(1)} m）`,
           'info'
@@ -494,12 +506,32 @@ class RenderStageImpl implements RenderStage {
     )
   }
 
-  /** 教学楼剖切：隐藏外壳（外墙/屋顶/女儿墙/外窗），保留楼板/内墙/楼梯/门/家具/出口标识 */
-  private applyTeachingCutaway(cut: boolean): void {
-    if (!this.buildingGroup) return
+  /**
+   * V3-8/V3-9：教学楼可见性统一收口。
+   * 剖切（C）/楼层聚焦都隐藏外壳（Exterior_/Windows_）；聚焦 F2~F4 时只保留该层带 `_Ln` 的构件，
+   * 并隐藏仅属于一层的 Exit_Door_/Exit_Sign_。聚焦解除后恢复所有节点可见。
+   */
+  private applyTeachingVisibility(): void {
+    if (!this.buildingGroup || this.buildingSource !== 'teaching-glb') return
+    const focus = this.floorFocus
+    const hideShell = this.clipMode || focus != null
     this.buildingGroup.traverse((obj) => {
       const n = obj.name || ''
-      if (/^(Exterior_|Windows_)/.test(n)) obj.visible = !cut
+      if (!n) return
+      if (/^(Exterior_|Windows_)/.test(n)) {
+        obj.visible = !hideShell
+        return
+      }
+      if (focus == null) {
+        obj.visible = true
+        return
+      }
+      if (/^Exit_(Door|Sign)_/.test(n)) {
+        obj.visible = focus === 1
+        return
+      }
+      const m = n.match(/_L(\d+)(?:_|$)/)
+      if (m) obj.visible = Number(m[1]) === focus
     })
   }
 
@@ -709,6 +741,7 @@ class RenderStageImpl implements RenderStage {
   /** 环境渲染器（旧页 setEnvRenderer）：只换视图不清零仿真；ENV 尚未加载时下次加载生效 */
   setEnvRenderer(id: string): void {
     if (id !== 'bim-glb' && id !== 'procedural' && id !== 'grid2d' && id !== 'blender-glb' && id !== 'teaching-glb') return
+    if (id !== 'teaching-glb') this.floorFocus = null
     this.envRenderer = id
     try {
       localStorage.setItem(ENV_RENDERER_KEY, id)
@@ -1015,10 +1048,16 @@ class RenderStageImpl implements RenderStage {
       this.clipMode = !this.clipMode
       this.clearVoxelMesh()
       if (this.buildingSource === 'teaching-glb' && this.buildingGroup) {
-        // 教学楼：剖切只隐藏外壳（外墙/屋顶/外窗），保留楼板/内墙/楼梯/家具，方便看内部疏散
-        this.applyTeachingCutaway(this.clipMode)
+        // 教学楼：剖切只隐藏外壳（外墙/屋顶/外窗），保留楼板/内墙/楼梯/家具；楼层聚焦时仍只显示该层
+        this.applyTeachingVisibility()
         addLog(
-          this.clipMode ? '🔪 教学楼剖面：已隐藏外墙/屋顶/外窗，可观察教室/走廊/楼梯' : '🏠 教学楼剖面关闭（外壳已恢复）',
+          this.clipMode
+            ? this.floorFocus != null
+              ? `🔪 教学楼剖面：外壳隐藏，仍聚焦 F${this.floorFocus} 层`
+              : '🔪 教学楼剖面：已隐藏外墙/屋顶/外窗，可观察教室/走廊/楼梯'
+            : this.floorFocus != null
+              ? `🏠 剖面已关闭，但仍在楼层聚焦 F${this.floorFocus}（外壳保持隐藏）`
+              : '🏠 教学楼剖面关闭（外壳已恢复）',
           'info'
         )
       } else {

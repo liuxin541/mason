@@ -84,6 +84,41 @@ class BlenderPlanTest {
     }
 
     @Test
+    @DisplayName("V3-9: 教学楼上层场景（F2）由 GLB 生成，2 个楼梯口出口 + 28 人可完整疏散")
+    void upperFloorUsesStairwellExits() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenarioDir("bim", "teaching-building-l2.json"));
+        assertNotNull(cfg.geometryPlan);
+        assertEquals("L2", cfg.geometryPlan.storey);
+        assertEquals(2, cfg.geometryPlan.exits.size());
+        assertTrue(cfg.geometryPlan.exits.stream().allMatch(e -> e.label != null && e.label.contains("楼梯")),
+                "上层出口应为楼梯口");
+        assertEquals(28, cfg.agents.spawnCells.size());
+
+        RunManifest m;
+        int evacuated = 0;
+        int terminal = 0;
+        try (SimContext ctx = Bootstrap.create(cfg, tmp.resolve("out-l2"), "teaching-l2")) {
+            Grid2D grid = ctx.grid;
+            assertEquals(2, grid.exitIds().size(), "F2 应有 2 个楼梯口出口");
+            assertEquals(null, grid.firstInvalidExit(), "每个楼梯口出口都必须紧邻可通行格");
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            assertEquals(2, ctx.exitCountInitial);
+            while (!ctx.terminated && ctx.step < cfg.simulation.maxSteps) {
+                engine.step();
+            }
+            evacuated = countState(ctx, "evacuated");
+            terminal = evacuated + countState(ctx, "incapacitated");
+            ctx.terminated = true;
+            m = engine.finalizeRun();
+        }
+        assertEquals("all_terminal", m.terminationReason,
+                "F2 场景应在预算内到达 all_terminal: finalStep=" + m.finalStep);
+        assertTrue(evacuated > 0, "应有人经楼梯口撤离，实际 evacuated=" + evacuated);
+        assertEquals(28, terminal, "全部 28 人应进入终态");
+    }
+
+    @Test
     @DisplayName("V3-8: 模型平面 sidecar 网格尺寸不一致必须 CFG-001 拒绝（防止模型与网格错配静默通过）")
     void mismatchedGeometryIsRejected() throws Exception {
         String bad = "{\n"

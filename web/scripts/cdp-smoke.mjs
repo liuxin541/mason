@@ -481,6 +481,49 @@ const topModel = await ev(`(async () => {
     envT = await (await fetch('/environment', { cache: 'no-store' })).json();
     stT = await (await fetch('/state', { cache: 'no-store' })).json();
   } catch (e) { /* noai/legacy：无 /environment 或 /state 不同结构 */ }
+  // V3-9：教学楼楼层下拉（F1 外门出口 / F2 楼梯口）+ 3D 楼层聚焦
+  const exitLabels = (st) => (st && Array.isArray(st.exits) ? st.exits.map(e => (e && e.label) || '') : []);
+  const floorSel = document.getElementById('floorSelect');
+  const floorOpts = floorSel ? Array.from(floorSel.options).map(o => o.value) : [];
+  let f2 = null, floorBack = null;
+  if (floorSel && envT && envT.source === 'blender-plan') {
+    floorSel.value = '2'; floorSel.dispatchEvent(new Event('change', { bubbles: true }));
+    let st2 = null, e2 = null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      try {
+        e2 = await (await fetch('/environment', { cache: 'no-store' })).json();
+        st2 = await (await fetch('/state', { cache: 'no-store' })).json();
+      } catch (err) {}
+      if (st2 && exitLabels(st2).some(x => x.indexOf('楼梯') >= 0)) break;
+    }
+    const vis = { l2: 0, other: 0, shell: 0, groundExit: 0 };
+    const sc = window.__scene;
+    if (sc) sc.traverse((o) => {
+      if (!o.isMesh) return;
+      const n = o.name || '';
+      const m = n.match(/_L(\\d+)(?:_|$)/);
+      if (m) {
+        if (Number(m[1]) === 2) { if (o.visible) vis.l2++; }
+        else if (o.visible) vis.other++;
+      }
+      if (/^(Exterior_|Windows_)/.test(n) && o.visible) vis.shell++;
+      if (/^Exit_(Door|Sign)_/.test(n) && o.visible) vis.groundExit++;
+    });
+    f2 = { envSource: e2 && e2.source, nx: e2 && e2.grid && e2.grid.nx, ny: e2 && e2.grid && e2.grid.ny,
+      persons: st2 && st2.persons ? st2.persons.length : -1, labels: exitLabels(st2), vis };
+    floorSel.value = '1'; floorSel.dispatchEvent(new Event('change', { bubbles: true }));
+    let st1 = null, e1 = null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      try {
+        e1 = await (await fetch('/environment', { cache: 'no-store' })).json();
+        st1 = await (await fetch('/state', { cache: 'no-store' })).json();
+      } catch (err) {}
+      if (st1 && exitLabels(st1).some(x => x.indexOf('正面') >= 0)) break;
+    }
+    floorBack = { envSource: e1 && e1.source, labels: exitLabels(st1), persons: st1 && st1.persons ? st1.persons.length : -1 };
+  }
   s.value = 'building'; s.dispatchEvent(new Event('change', { bubbles: true }));
   for (let i = 0; i < 40; i++) {
     await new Promise(r => setTimeout(r, 200));
@@ -489,8 +532,9 @@ const topModel = await ev(`(async () => {
   }
   let envBack = null;
   try { envBack = await (await fetch('/environment', { cache: 'no-store' })).json(); } catch (e) {}
-  return JSON.stringify({ ok: true, opts, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null,
+  return JSON.stringify({ ok: true, opts, floorOpts, f2, floorBack, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null,
     envT: envT ? { source: envT.source, nx: envT.grid && envT.grid.nx, ny: envT.grid && envT.grid.ny, obs: envT.grid && envT.grid.obstacleCount, modelUrl: envT.render && envT.render.modelUrl } : null,
+    exitLabelsT: exitLabels(stT),
     personsT: stT && stT.persons ? stT.persons.length : -1,
     envBackSource: envBack ? envBack.source : null });
 })()`);
@@ -532,10 +576,23 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
     push('top-model-blender-options', tm.ok && tm.opts.indexOf('blender') >= 0 && tm.opts.indexOf('teaching') >= 0, JSON.stringify(tm.opts));
     push('top-model-teaching-loads', tm.ok && tm.srcTeaching === 'teaching-glb' && tm.labelTeaching.indexOf('教学楼') >= 0,
       JSON.stringify({ src: tm.srcTeaching, label: tm.labelTeaching }));
+    push('top-model-floor-select', tm.ok && Array.isArray(tm.floorOpts) && tm.floorOpts.join(',') === '1,2,3,4',
+      JSON.stringify(tm.floorOpts));
     if (engine === 'new') {
       push('top-model-teaching-drives-scenario', tm.ok && tm.envT && tm.envT.source === 'blender-plan' &&
-        tm.envT.nx === 51 && tm.envT.ny === 31 && tm.envT.obs > 200 && tm.envT.modelUrl === '/models/teaching_building.glb',
-        JSON.stringify(tm.envT));
+        tm.envT.nx === 51 && tm.envT.ny === 31 && tm.envT.obs > 200 && tm.envT.modelUrl === '/models/teaching_building.glb' &&
+        Array.isArray(tm.exitLabelsT) && tm.exitLabelsT.some(x => x.indexOf('正面') >= 0),
+        JSON.stringify({ env: tm.envT, exits: tm.exitLabelsT }));
+      push('top-model-floor2-drives-scenario', tm.ok && tm.f2 && tm.f2.envSource === 'blender-plan' &&
+        tm.f2.nx === 51 && tm.f2.ny === 31 && tm.f2.persons === 28 &&
+        tm.f2.labels.some(x => x.indexOf('楼梯') >= 0),
+        JSON.stringify(tm.f2));
+      push('top-model-floor2-focus', tm.ok && tm.f2 && tm.f2.vis && tm.f2.vis.l2 > 0 &&
+        tm.f2.vis.other === 0 && tm.f2.vis.shell === 0 && tm.f2.vis.groundExit === 0,
+        JSON.stringify(tm.f2 && tm.f2.vis));
+      push('top-model-floor1-restore', tm.ok && tm.floorBack && tm.floorBack.envSource === 'blender-plan' &&
+        tm.floorBack.persons === 28 && tm.floorBack.labels.some(x => x.indexOf('正面') >= 0),
+        JSON.stringify(tm.floorBack));
     } else {
       // 旧引擎没有 /scenarios 与 /loadScenario：顶栏选教学楼只换渲染器，网格保持原样（明确降级）
       push('top-model-legacy-render-only', tm.ok && tm.envT && tm.envT.source !== 'blender-plan', JSON.stringify(tm.envT));

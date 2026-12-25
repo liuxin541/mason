@@ -36,6 +36,11 @@ export function stageRefreshEnvironment(): void {
   stage?.refreshEnvironment()
 }
 
+/** V3-9：教学楼楼层聚焦（null=整栋；2~4=只显示该层内构） */
+export function stageSetFloorFocus(floor: number | null): void {
+  stage?.setFloorFocus(floor)
+}
+
 export function stageApplySmokeVolume(data: SmokeVolumeData): void {
   stage?.applySmokeVolume(data)
 }

@@ -15,6 +15,36 @@
  */
 import fs from 'fs'
 import path from 'path'
+import { spawnSync } from 'child_process'
+import { fileURLToPath } from 'url'
+
+// 批量模式：node glb-plan.mjs <model.glb> <outDir> --all  → 生成 L1~L4 四层场景与几何 sidecar
+if (process.argv[4] === '--all') {
+  const glb = process.argv[2]
+  const outDir = process.argv[3]
+  if (!glb || !outDir) {
+    console.error('usage: node glb-plan.mjs <model.glb> <outDir> --all')
+    process.exit(2)
+  }
+  fs.mkdirSync(outDir, { recursive: true })
+  let failed = 0
+  for (let n = 1; n <= 4; n++) {
+    const base = n === 1 ? 'teaching-building' : `teaching-building-l${n}`
+    const r = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(import.meta.url),
+        glb,
+        path.join(outDir, base + '.json'),
+        path.join(outDir, base + '.geometry.json'),
+        'L' + n
+      ],
+      { stdio: 'inherit' }
+    )
+    if (r.status !== 0) failed++
+  }
+  process.exit(failed ? 1 : 0)
+}
 
 const [, , glbPath, scenarioOut, geometryOut, storeyArg] = process.argv
 if (!glbPath || !scenarioOut || !geometryOut) {
@@ -22,6 +52,7 @@ if (!glbPath || !scenarioOut || !geometryOut) {
   process.exit(2)
 }
 const STOREY = storeyArg || 'L1'
+const SCENARIO_ID = path.basename(scenarioOut, '.json')
 const MODEL_URL = '/models/' + path.basename(glbPath)
 const CELL = 0.5
 const NX = 51
@@ -196,59 +227,88 @@ for (const name of Object.keys(namedTris)) {
   }
 }
 
-// 2) 出口：由 Exit_Door_* 的空间位置决定边界格 + 向内开一条 2 格通道
+// 2) 出口：L1 由 Exit_Door_* 的空间位置决定边界格 + 向内开通道；
+//    L2~L4 无外门，出口改为两侧楼梯间入口（经楼梯向下撤离），并封闭外墙（窗不是出口）。
 const exitDefs = []
-const EXIT_META = {
-  Front: { id: 'exit-front', label: '正面出口', width: 2.0, side: 'maxY' },
-  Back: { id: 'exit-back', label: '背面出口', width: 1.6, side: 'minY' },
-  Left: { id: 'exit-left', label: '左侧出口', width: 1.6, side: 'minX' },
-  Right: { id: 'exit-right', label: '右侧出口', width: 1.6, side: 'maxX' }
-}
-for (const name of Object.keys(namedTris)) {
-  if (!name.startsWith(EXIT_PREFIX)) continue
-  const suffix = name.slice(EXIT_PREFIX.length)
-  const meta = EXIT_META[suffix]
-  if (!meta) continue
-  const b = meshBBox(namedTris[name])
-  const mx = (b.x0 + b.x1) / 2
-  const mz = (b.z0 + b.z1) / 2
-  const cells = []
-  if (meta.side === 'maxY' || meta.side === 'minY') {
-    const iy = meta.side === 'maxY' ? NY - 1 : 0
-    const center = Math.round((mx - BX0) / CELL - 0.5)
-    const halfSpan = Math.max(1, Math.round((b.x1 - b.x0) / CELL / 2))
-    for (let ix = center - halfSpan + 1; ix <= center + halfSpan - 1; ix++) {
-      if (ix < 0 || ix >= NX) continue
-      cells.push([ix, iy])
-    }
-    // 出口向内贯通一条 3 格宽 × 6 格深通道（穿过外墙/内墙直抵走廊；把门洞语义接进平面）
-    for (let d = 0; d < 6; d++) {
-      const yy = meta.side === 'maxY' ? NY - 1 - d : d
-      if (yy < 0 || yy >= NY) continue
-      for (let dx = -1; dx <= 1; dx++) {
-        const ix = center + dx
-        if (ix >= 0 && ix < NX) wall[at(ix, yy)] = 0
-      }
-    }
-  } else {
-    const ix = meta.side === 'maxX' ? NX - 1 : 0
-    const center = Math.round((mz - BZ0) / CELL - 0.5)
-    const halfSpan = Math.max(1, Math.round((b.z1 - b.z0) / CELL / 2))
-    for (let iy = center - halfSpan + 1; iy <= center + halfSpan - 1; iy++) {
-      if (iy < 0 || iy >= NY) continue
-      cells.push([ix, iy])
-    }
-    // 侧出口：3 格宽 × 8 格深通道（穿过楼梯间侧墙接主走廊）
-    for (let d = 0; d < 8; d++) {
-      const xx = meta.side === 'maxX' ? NX - 1 - d : d
-      if (xx < 0 || xx >= NX) continue
-      for (let dy = -1; dy <= 1; dy++) {
-        const iy = center + dy
-        if (iy >= 0 && iy < NY) wall[at(xx, iy)] = 0
-      }
-    }
+if (STOREY === 'L1') {
+  const EXIT_META = {
+    Front: { id: 'exit-front', label: '正面出口', width: 2.0, side: 'maxY' },
+    Back: { id: 'exit-back', label: '背面出口', width: 1.6, side: 'minY' },
+    Left: { id: 'exit-left', label: '左侧出口', width: 1.6, side: 'minX' },
+    Right: { id: 'exit-right', label: '右侧出口', width: 1.6, side: 'maxX' }
   }
-  exitDefs.push({ exitId: meta.id, label: meta.label, width: meta.width, cells })
+  for (const name of Object.keys(namedTris)) {
+    if (!name.startsWith(EXIT_PREFIX)) continue
+    const suffix = name.slice(EXIT_PREFIX.length)
+    const meta = EXIT_META[suffix]
+    if (!meta) continue
+    const b = meshBBox(namedTris[name])
+    const mx = (b.x0 + b.x1) / 2
+    const mz = (b.z0 + b.z1) / 2
+    const cells = []
+    if (meta.side === 'maxY' || meta.side === 'minY') {
+      const iy = meta.side === 'maxY' ? NY - 1 : 0
+      const center = Math.round((mx - BX0) / CELL - 0.5)
+      const halfSpan = Math.max(1, Math.round((b.x1 - b.x0) / CELL / 2))
+      for (let ix = center - halfSpan + 1; ix <= center + halfSpan - 1; ix++) {
+        if (ix < 0 || ix >= NX) continue
+        cells.push([ix, iy])
+      }
+      // 出口向内贯通一条 3 格宽 × 6 格深通道（穿过外墙/内墙直抵走廊；把门洞语义接进平面）
+      for (let d = 0; d < 6; d++) {
+        const yy = meta.side === 'maxY' ? NY - 1 - d : d
+        if (yy < 0 || yy >= NY) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          const ix = center + dx
+          if (ix >= 0 && ix < NX) wall[at(ix, yy)] = 0
+        }
+      }
+    } else {
+      const ix = meta.side === 'maxX' ? NX - 1 : 0
+      const center = Math.round((mz - BZ0) / CELL - 0.5)
+      const halfSpan = Math.max(1, Math.round((b.z1 - b.z0) / CELL / 2))
+      for (let iy = center - halfSpan + 1; iy <= center + halfSpan - 1; iy++) {
+        if (iy < 0 || iy >= NY) continue
+        cells.push([ix, iy])
+      }
+      // 侧出口：3 格宽 × 8 格深通道（穿过楼梯间侧墙接主走廊）
+      for (let d = 0; d < 8; d++) {
+        const xx = meta.side === 'maxX' ? NX - 1 - d : d
+        if (xx < 0 || xx >= NX) continue
+        for (let dy = -1; dy <= 1; dy++) {
+          const iy = center + dy
+          if (iy >= 0 && iy < NY) wall[at(xx, iy)] = 0
+        }
+      }
+    }
+    exitDefs.push({ exitId: meta.id, label: meta.label, width: meta.width, cells })
+  }
+} else {
+  // 上层：封死边界（Exterior_Walls 投影含一层门洞，上层不能从窗/洞口直接出楼）
+  for (let ix = 0; ix < NX; ix++) {
+    wall[at(ix, 0)] = 1
+    wall[at(ix, NY - 1)] = 1
+  }
+  for (let iy = 0; iy < NY; iy++) {
+    wall[at(0, iy)] = 1
+    wall[at(NX - 1, iy)] = 1
+  }
+  // 楼梯间入口：Stair_Ln_A/B 位于 x∈[-12.2,-9.1] / [9.1,12.2]、z∈[1.98,7.2]，
+  // 在楼梯间与南侧教室之间的墙（ix=7 / ix=43）开 3 格宽门洞，出口格放在楼梯间内（z≈4.5）。
+  const stairCenterIy = Math.round((4.5 - BZ0) / CELL - 0.5)
+  const stairDefs = [
+    { id: 'exit-stair-a', label: '左侧楼梯口', width: 1.6, wallX: 7, entryX: 6 },
+    { id: 'exit-stair-b', label: '右侧楼梯口', width: 1.6, wallX: 43, entryX: 44 }
+  ]
+  for (const s of stairDefs) {
+    const cells = []
+    for (let dy = -1; dy <= 1; dy++) {
+      const iy = stairCenterIy + dy
+      wall[at(s.wallX, iy)] = 0
+      cells.push([s.entryX, iy])
+    }
+    exitDefs.push({ exitId: s.id, label: s.label, width: s.width, cells })
+  }
 }
 exitDefs.sort((a, b) => a.exitId.localeCompare(b.exitId))
 
@@ -371,7 +431,7 @@ fs.writeFileSync(geometryOut, JSON.stringify(geometry, null, 2) + '\n', 'utf8')
 
 // 8) 输出 scenario.json（冻结 schema 1.0.0，不新增字段：bimPath 指向几何 sidecar）
 const scenario = {
-  scenarioId: 'teaching-building',
+  scenarioId: SCENARIO_ID,
   schemaVersion: '1.0.0',
   building: {
     bimFormat: 'json-geometry-v1',
