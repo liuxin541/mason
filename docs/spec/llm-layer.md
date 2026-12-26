@@ -1,7 +1,8 @@
-# LLM 能力层契约（`llm-layer-v1`，V1.3）
+# LLM 能力层契约（`llm-layer-v1`，V1.3 + V3-14 全楼诊断扩展）
 
 > 维护人：`@liuxin541`。本文是 `docs/spec/` 第七份契约文件，冻结 V1.3「LLM 能力层」的
-> 对外口径：**三条能力线的输入输出、开关降级、安全边界、错误码与可复现方式**。
+> 对外口径：**各能力线的输入输出、开关降级、安全边界、错误码与可复现方式**。
+> V3-14 在既有三条能力线之外新增**只读**的全楼同场 AI 诊断（`llm.review`），不改动原有契约。
 > 不描述提示词全文（实现见 `com.masonfire.llm.*`，提示词随版本演进，不属于契约）。
 
 ## 1. 定位与红线
@@ -11,19 +12,24 @@
 | 实时分析师（`llm.advice`） | 读局面摘要 → 给态势结论与**可采纳建议** | 否（只有人点「采纳」才走既有 controller 通道） | 关闭（无 key 即禁用） |
 | LLM 指挥员（`llm.command`） | 每 N 步读摘要 → 输出干预动作并自动落地 | **是**，但仅 `mode=llm\|heuristic` 时 | `off`（不改变任何既有数值） |
 | 场景生成器（`llm.generator`） | 中文需求 → 场景配置 JSON（经真实校验才落盘） | 否（产物是新的场景文件，需人加载） | 关闭（无 key 即禁用） |
+| 全楼同场 AI 诊断（`llm.review`） | 全楼事实摘要（四层独立 + 宏观耦合 + 折展同场）→ 结构化诊断与只读建议 | 否（只读，不落任何可执行动作） | 关闭（无 key 即禁用） |
 
 红线：
 
-- **不逐 agent 调用 LLM**；所有能力只消费 `StateDigest`（结构化局面摘要），不读原始轨迹。
+- **不逐 agent 调用 LLM**；实时分析/指挥只消费 `StateDigest`（结构化局面摘要），不读原始轨迹；
+  全楼诊断只消费 `/buildingSummary` 的紧凑筛选摘要（逐层汇总 + 折展同场 + 出口分布），不读原始轨迹。
 - **模型输出一律视为不可信文本**：动作走白名单、参数做区间校验、场景 JSON 必须过
-  `ConfigLoader` 真实校验 + 模块白名单；前端渲染一律转义。
-- **API key 只来自环境变量**，不入库、不进 `RunManifest`、不进日志（`LlmConfig.describe()`
-  只暴露 `key=set|unset`）。
-- 未配置 key 时服务仍可启动，三条线全部返回 `enabled:false` 并附带提示，既有功能零影响。
+  `ConfigLoader` 真实校验 + 模块白名单、诊断字段做枚举/条数/长度规范化；前端渲染一律转义。
+- **API key 来自 `config/llm.properties`（本地，gitignored）或兼容环境变量**，不入库、不进 `RunManifest`、
+  不进日志（`LlmConfig.describe()` 只暴露 `key=set|unset`；审计 jsonl 只记结果字段）。
+- 未配置 key 时服务仍可启动，各能力线全部返回 `enabled:false` 并附带提示，既有功能零影响。
 
-## 2. 配置（环境变量）
+## 2. 配置（`config/llm.properties`，兼容环境变量）
 
-| 变量 | 默认 | 含义 |
+本地部署默认读取项目根目录 `config/llm.properties`（gitignored，硅基流动 key/baseUrl/model）；
+环境变量仍兼容，查找顺序为环境变量 → `config/llm.properties`（本地不设环境变量即走配置文件）。
+
+| 变量 / 配置键 | 默认 | 含义 |
 |---|---|---|
 | `MASON_LLM_API_KEY` | （空） | API key；为空或 `off` 时整个 LLM 层关闭 |
 | `MASON_LLM_BASE_URL` | `https://api.siliconflow.cn/v1` | OpenAI 兼容 base（拼 `/chat/completions`） |
@@ -31,7 +37,7 @@
 | `MASON_LLM_TIMEOUT_MS` | `15000` | 单次调用超时 |
 | `MASON_LLM_MAX_CALLS` | `200` | 单进程调用总预算 |
 
-场景生成单次超时抬到 `max(TIMEOUT_MS, 45000)`（输出是整份 JSON，15s 会稳定触发 `LLM-004`）；
+场景生成与全楼诊断单次超时抬到 `max(TIMEOUT_MS, 45000)`（输出是整份 JSON，15s 会稳定触发 `LLM-004`）；
 其余调用沿用 `TIMEOUT_MS`。
 
 ## 3. HTTP 端点
@@ -45,6 +51,8 @@
 | `/llm/commander?mode=off\|heuristic\|llm` | POST | 切模式；`llm` 但无 key 时 `ok:false` 并保持原模式 |
 | `/llm/generate` | GET | `enabled/hint/generated[{file,name,scenarioId}]/last` |
 | `/llm/generate` | POST | 体 `{"requirement":"..."}`；同步生成（≤3 轮修复）；响应 = `Result.toJson()` + `enabled` + 成功时 `name:"generated/<file>"` |
+| `/llm/buildingReview` | GET | `ok/enabled/engineUnsupported/base/hint/last`；`last` 为最近一次成功诊断（含 `review/digest/at/latencyMs/attempts/model`）或 `null` |
+| `/llm/buildingReview` | POST | 体 `{"base":"teaching-building"}`；同步执行 `/buildingSummary`（四层独立 + 宏观耦合 + 折展同场）→ 紧凑摘要 → LLM 只读诊断（解析失败最多回喂 1 次）；响应 `ok/status/enabled/base/review/error/latencyMs/attempts/model/digest`，成功附 `at` |
 
 `/llm/generate` 产物落 `scenariosDir/generated/<scenarioId>.json`，`name` 可直接传给
 `/loadScenario?name=`。生成失败不落盘。
@@ -66,6 +74,7 @@ id/class 与中文文案）与迁移前的单文件旧页保持逐项一致。
 | `POST /llm/advice/apply` | 完整 | 显式拒绝：`ok:false` + `error` 提示切新引擎（老引擎无 guidance/hold/blockExit 原语） |
 | `GET/POST /llm/commander` | 完整 | 固定 `mode:"off"`、`modes:"off"`、`llmAvailable:false` + `hint` 提示切新引擎；POST 返回 `ok:false` + `error` |
 | `GET /llm/generate` | 完整 | `ok:true, enabled:false, engineUnsupported:true, generated:[], hint`；POST 返回 `ok:false` + `error` |
+| `GET/POST /llm/buildingReview` | 完整 | GET `ok:true, enabled:false, engineUnsupported:true, last:null, hint`（提示切新引擎）；POST 返回 `ok:false` + `error` |
 
 老引擎摘要卡口径（`LegacyDigestSource`，`moduleId="legacy-mason"`）：人口、出口坐标（按最近边界给
 `exit-<方位>-<序号>` id）、烟气暴露（`Person.getSmokeExposure()` 的 FED 剂量分布，单位与新引擎
@@ -74,10 +83,10 @@ ppm·s 不同，仅作相对量级）取真实模型状态；老引擎不统计�
 动作白名单与参数校验（老引擎无 apply 通道，天然只读）。
 
 前端引擎自适应：`/llm/advice/latest` 的响应按**文本 + `JSON.parse`** 判定是否为 JSON——老版本/自定义引擎
-对未注册路径会回退为首页 HTML 且 HTTP 200（`IndexHandler` 兜底），不能只看状态码。拿到非 JSON 时三块
-AI 面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 引擎」切到新引擎 SimEngine（8089）」并禁用按钮、
-停止轮询；`engApply()` 切换引擎时重置标志并立即重新探测；切回支持的引擎后恢复按钮并刷新三块面板。
-在老引擎的只读模式下：建议按钮显示「仅参考」（不发起 apply）、指挥面板显示切引擎提示、生成面板徽标「不支持」。
+对未注册路径会回退为首页 HTML 且 HTTP 200（`IndexHandler` 兜底），不能只看状态码。拿到非 JSON 时 AI 各面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 引擎」切到新引擎 SimEngine（8089）」并禁用按钮、
+停止轮询；`engApply()` 切换引擎时重置标志并立即重新探测；切回支持的引擎后恢复按钮并刷新各面板。
+在老引擎的只读模式下：建议按钮显示「仅参考」（不发起 apply）、指挥面板显示切引擎提示、生成面板徽标「不支持」、
+全楼诊断面板徽标「不支持」并显示切新引擎提示（`engineUnsupported:true` 时同样禁用「开始整楼诊断」）。
 
 ## 4. 结构化输出契约
 
@@ -91,6 +100,10 @@ AI 面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 
 - **场景配置**：生成结果必须通过 `ConfigLoader.load(bytes, sourceName)` 全量 schema + 语义校验，
   且 `agents.moduleId` 经应用层 `ModuleValidator`（`AgentModuleRegistry`）校验；文件名 `scenarioId`
   归一化清洗防路径穿越（`safeId`）。校验错误原样回喂模型，最多 3 轮。
+- **全楼诊断**：`severity ∈ {info, warning, critical}`；`summary` 必填（缺失判 `LLM-006`）；
+  `bottlenecks ≤ 3`、`recommendations ≤ 4`、`floorNotes ≤ 5`；`priority ∈ {high, medium, low}`
+  （非法回落 `medium`）；`confidence ∈ [0,1]`；字段超长截断。诊断只读，不产生任何可执行动作，
+  审计写 `outRoot/llm-building-review.jsonl`（不含 key）。
 
 ## 5. 错误码
 
@@ -112,7 +125,7 @@ AI 面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 
 
 ## 7. 包边界
 
-`com.masonfire.llm`（含 `advice` / `command` / `digest` / `generator`）不属于内核包集
+`com.masonfire.llm`（含 `advice` / `command` / `digest` / `generator` / `review`）不属于内核包集
 `KERNEL`，允许依赖 `core` 与 `agent`/`config` 层；内核不得反向 import `llm`。
 无头实验入口 `experiment.CommanderExperiment`（零领域依赖）由应用层
 `cli.CommanderExperimentCli` 驱动（`LayerBoundaryTest` 守卫）。
@@ -127,4 +140,10 @@ AI 面板统一显示「当前引擎不提供 AI 能力…请点顶部「⚙️ 
 - 场景生成质量评测（4 个中文需求用例）：4/4 成功，平均 1.5 轮 / 16.4s，结构属性命中 16/16；
   模型偶发首轮 JSON 字符串裸换行，靠错误回喂第 2 轮通过。评测为手动真机 IT
   （`SceneGeneratorEvalIT` / `SceneGeneratorLiveIT`），无 key 时跳过。
+- 全楼同场诊断真机（`teaching-building`，硅基流动 `Qwen/Qwen2.5-7B-Instruct`）：4 次 POST 均 `attempts=1`、
+  耗时约 38~45s、结构 JSON 通过；前 3 次输出暴露小模型语义归属问题（把整栋楼出口分布误归到楼层、
+  把几何墙体计数当疏散障碍），随后在摘要加入 `fieldNotes / keyFacts / exitCountsScope` 并在提示词
+  明确出口分流方向，第 4 次（45.4s）正确引用 `exit-right=68 人（60.7%）` 并建议分流，同时对比
+  独立逐层 44.3s 与折展同场 138.5s。**只证明机制与结构契约，不宣称 7B 诊断正确率**；输出始终是
+  只读参考，可能忽略失能人数等细节，不能替代人工判断。
 - 结构属性评测只校验数量/枚举，不校验语义贴切与方位约定（如「东北角」的 y 轴方向理解）。

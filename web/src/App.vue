@@ -20,7 +20,7 @@ import { mountStage, type RenderStage } from '@/render3d/stage'
 import type { SmokeVolumeData } from '@/render3d/types'
 import { getJson } from '@/api/http'
 import { getLastState, onState, pollStateOnce } from '@/stores/sim'
-import { pollAnalystOnce, pollCommanderOnce, pollGeneratorOnce } from '@/stores/llm'
+import { pollAnalystOnce, pollCommanderOnce, pollGeneratorOnce, pollBuildingReviewOnce } from '@/stores/llm'
 import { registerTask, startScheduler, stopScheduler } from '@/stores/scheduler'
 import { engRestore, setEngineSwitchHook } from '@/stores/engine'
 import { setActiveStage, stageApplySmokeVolume } from '@/stores/bridge'
@@ -88,6 +88,7 @@ onMounted(() => {
   registerTask({ name: 'analyst', intervalMs: 2000, fn: pollAnalystOnce, enabled: onAiPage })
   registerTask({ name: 'commander', intervalMs: 2000, fn: pollCommanderOnce, enabled: onAiPage })
   registerTask({ name: 'generator', intervalMs: 2000, fn: pollGeneratorOnce, enabled: onAiPage })
+  registerTask({ name: 'buildingReview', intervalMs: 2000, fn: pollBuildingReviewOnce, enabled: onAiPage })
   registerTask({ name: 'moduleInfo', intervalMs: 5000, fn: refreshModuleInfo, enabled: onDockOrInfo })
   // ★ 恢复上次选中的引擎（必须在首次 pollState 之前）
   engRestore()

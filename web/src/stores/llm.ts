@@ -181,6 +181,59 @@ export interface GenResult {
   history?: GenHistory[]
 }
 
+export interface ReviewBottleneck {
+  area?: string
+  evidence?: string
+  impact?: string
+}
+
+export interface ReviewRecommendation {
+  priority?: string
+  target?: string
+  action?: string
+  reason?: string
+  expectedEffect?: string
+  confidence?: number
+}
+
+export interface ReviewFloorNote {
+  floor?: string
+  note?: string
+}
+
+export interface BuildingReview {
+  severity?: string
+  summary?: string
+  bottlenecks?: ReviewBottleneck[]
+  recommendations?: ReviewRecommendation[]
+  floorNotes?: ReviewFloorNote[]
+}
+
+export interface BuildingReviewData {
+  ok?: boolean
+  enabled?: boolean
+  status?: string
+  base?: string
+  engineUnsupported?: boolean
+  hint?: string
+  error?: string
+  model?: string
+  latencyMs?: number
+  attempts?: number
+  at?: number
+  review?: BuildingReview | null
+  digest?: unknown
+  last?: BuildingReviewData | null
+}
+
+export interface BuildingReviewState {
+  enabled?: boolean
+  engineUnsupported?: boolean
+  base?: string
+  hint?: string
+  last?: BuildingReviewData | null
+}
+
 // ---------------------------------------------------------------- 状态
 export const llm = reactive({
   /** 当前引擎不提供 /llm（三面板统一降级） */
@@ -201,6 +254,13 @@ export const llm = reactive({
     busy: false,
     statusText: '尚未生成',
     statusColor: '#9cf'
+  },
+  review: {
+    state: null as BuildingReviewState | null,
+    data: null as BuildingReviewData | null,
+    busy: false,
+    statusText: '尚未诊断',
+    statusColor: '#9cf'
   }
 })
 
@@ -212,6 +272,11 @@ function markUnsupported(): void {
 /** 切引擎时调用：重置降级标记（与旧页 engApply 里 llmUnsupported=false 一致） */
 export function resetLlmOnEngineSwitch(): void {
   llm.unsupported = false
+  llm.review.state = null
+  llm.review.data = null
+  llm.review.busy = false
+  llm.review.statusText = '尚未诊断'
+  llm.review.statusColor = '#9cf'
 }
 
 // ---------------------------------------------------------------- 分析师：GET /llm/advice/latest
@@ -416,6 +481,129 @@ export async function runGenerate(requirementRaw: string): Promise<void> {
     llm.gen.statusText = `生成请求失败：${e}`
     addLog(`AI 场景生成请求失败：${e}`, 'error')
     void pollGeneratorOnce()
+  }
+}
+
+// ---------------------------------------------------------------- 全楼同场 AI 诊断：GET/POST /llm/buildingReview
+function reviewDoneStatus(d: BuildingReviewData): void {
+  const bits: string[] = []
+  if ((d.latencyMs ?? 0) > 0) bits.push(((d.latencyMs as number) / 1000).toFixed(1) + 's')
+  if (d.model) bits.push(d.model)
+  if (d.attempts) bits.push(d.attempts + ' 轮')
+  llm.review.statusColor = '#3cdc78'
+  llm.review.statusText = '诊断完成' + (bits.length ? '（' + bits.join(' · ') + '）' : '')
+}
+
+export async function pollBuildingReviewOnce(): Promise<void> {
+  if (llm.unsupported) return
+  try {
+    const r = await fetchText('/llm/buildingReview', { timeoutMs: 6000 })
+    let d: unknown = null
+    try {
+      d = JSON.parse(r.text)
+    } catch {
+      d = null
+    }
+    if (!d || typeof d !== 'object' || !('enabled' in d || 'engineUnsupported' in d)) {
+      // /llm/buildingReview 非 JSON（无 /llm 的一体化引擎回退首页 HTML）→ 与分析师一致的统一降级
+      markUnsupported()
+      llm.review.state = {
+        enabled: false,
+        engineUnsupported: true,
+        base: 'teaching-building',
+        hint: llmUnsupportedMessage(),
+        last: null
+      }
+      llm.review.data = null
+      llm.review.statusText = '当前引擎不支持全楼诊断'
+      llm.review.statusColor = '#fa6'
+      return
+    }
+    const st = d as BuildingReviewState
+    llm.review.state = {
+      enabled: !!st.enabled,
+      engineUnsupported: !!st.engineUnsupported,
+      base: st.base || 'teaching-building',
+      hint: st.hint || '',
+      last: st.last || null
+    }
+    if (st.engineUnsupported) {
+      if (!llm.review.busy) {
+        llm.review.statusText = '当前引擎不支持全楼诊断'
+        llm.review.statusColor = '#fa6'
+      }
+      return
+    }
+    if (st.last && !llm.review.data && !llm.review.busy) {
+      llm.review.data = st.last
+      reviewDoneStatus(st.last)
+    } else if (!llm.review.busy && !llm.review.data) {
+      if (st.enabled) {
+        llm.review.statusText = '尚未诊断'
+        llm.review.statusColor = '#9cf'
+      } else {
+        llm.review.statusText = '未配置 LLM'
+        llm.review.statusColor = '#fa6'
+      }
+    }
+  } catch {
+    /* 引擎暂时不可达时静默 */
+  }
+}
+
+export async function runBuildingReview(): Promise<void> {
+  if (llm.review.busy) return
+  if (llm.unsupported) {
+    addLog('当前引擎不支持全楼同场 AI 诊断：请先切到新引擎 SimEngine（8089）', 'warn')
+    return
+  }
+  const st = llm.review.state
+  if (st && st.engineUnsupported) {
+    addLog('当前引擎不支持全楼同场 AI 诊断：请切到新引擎 SimEngine（8089）', 'warn')
+    return
+  }
+  if (st && !st.enabled) {
+    addLog('未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务', 'warn')
+    return
+  }
+  llm.review.busy = true
+  llm.review.statusColor = '#9cf'
+  llm.review.statusText = '正在汇总四层并调用模型（汇总约 3s，模型通常 10~40s）…'
+  try {
+    // 汇总（四层独立 + 折展同场约 3s）+ 最多 2 轮 LLM × 45s：给足 180s
+    const d = await postJson<BuildingReviewData>(
+      '/llm/buildingReview',
+      { base: (st && st.base) || 'teaching-building' },
+      180000
+    )
+    llm.review.busy = false
+    if (d.engineUnsupported) {
+      llm.review.state = {
+        ...(llm.review.state || {}),
+        enabled: false,
+        engineUnsupported: true,
+        hint: d.hint || d.error || ''
+      }
+      llm.review.statusText = '当前引擎不支持全楼诊断'
+      llm.review.statusColor = '#fa6'
+      addLog(d.error || d.hint || '当前引擎不支持全楼诊断', 'warn')
+      return
+    }
+    if (d.ok && d.review) {
+      d.at = d.at || Date.now()
+      llm.review.data = d
+      reviewDoneStatus(d)
+      addLog('全楼同场 AI 诊断完成：' + llm.review.statusText, 'info')
+    } else {
+      llm.review.statusColor = '#f88'
+      llm.review.statusText = '诊断失败：' + (d.error || '未知原因')
+      addLog('全楼同场 AI 诊断失败：' + (d.error || '未知原因'), 'warn')
+    }
+  } catch (e) {
+    llm.review.busy = false
+    llm.review.statusColor = '#f88'
+    llm.review.statusText = `诊断请求失败：${e}`
+    addLog(`全楼同场 AI 诊断请求失败：${e}`, 'error')
   }
 }
 

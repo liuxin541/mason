@@ -83,6 +83,8 @@ public final class SimHttpServer {
     private volatile com.masonfire.llm.generator.SceneGenerator generator;
     /** 最近一次生成结果（GET /llm/generate 带回，刷新页面也能看到）。 */
     private volatile ObjectNode lastGenerate;
+    /** V3-14：全楼同场 AI 诊断（只读建议；start() 时初始化，无 key 时 available=false）。 */
+    private volatile com.masonfire.llm.review.BuildingReviewService buildingReview;
 
     // ===== 服务端配置（包级可见，便于同包集成测试直接构造） =====
     int port = 8080;
@@ -250,13 +252,23 @@ public final class SimHttpServer {
         } catch (Exception e) {
             this.generator = null;
         }
+        // V3-14：全楼同场 AI 诊断（只读；与场景生成同样的独立超时下限 45s；审计落 outRoot/llm-building-review.jsonl）
+        try {
+            this.buildingReview = new com.masonfire.llm.review.BuildingReviewService(
+                    com.masonfire.llm.LlmClients.fromEnvForGeneration(
+                            outRoot.resolve("llm-building-review-calls.jsonl"), 45000),
+                    outRoot.resolve(com.masonfire.llm.review.BuildingReviewService.AUDIT_FILE));
+        } catch (Exception e) {
+            this.buildingReview = null;
+        }
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/state", cors(new StateHandler()));
         server.createContext("/command", cors(new CommandHandler()));
         server.createContext("/scenarios", cors(new ScenariosHandler()));
         server.createContext("/loadScenario", cors(new LoadScenarioHandler()));
-        server.createContext("/buildingSummary", cors(new BuildingSummaryHandler()));
+        BuildingSummaryHandler summaryHandler = new BuildingSummaryHandler();
+        server.createContext("/buildingSummary", cors(summaryHandler));
         // V3-13：平面图——折展全楼同场平面（静态折展网格 + 逐时间帧 112 人轨迹 + 楼层/楼梯井元数据）
         server.createContext("/buildingAllPlan", cors(new BuildingAllPlanHandler()));
         server.createContext("/loadMap", cors(new LoadMapHandler()));
@@ -283,6 +295,8 @@ public final class SimHttpServer {
         server.createContext("/llm/commander", cors(new LlmCommanderHandler()));
         // V1.3 M5：LLM 场景生成器（GET 列表+最近结果 / POST {"requirement":"..."} 生成并落盘）
         server.createContext("/llm/generate", cors(new LlmGenerateHandler()));
+        // V3-14：全楼同场 AI 诊断（GET 能力/最近结果；POST 汇总四层+折展同场 → LLM 只读诊断）
+        server.createContext("/llm/buildingReview", cors(new BuildingReviewHandler(summaryHandler)));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
@@ -2362,12 +2376,21 @@ public final class SimHttpServer {
             String base = queryParam(q, "base");
             if (base == null || base.isEmpty()) base = "teaching-building";
             if (base.endsWith(".json")) base = base.substring(0, base.length() - 5);
-            ObjectNode resp = mapper.createObjectNode();
             if (!base.matches("[A-Za-z0-9_-]+")) {
-                resp.put("ok", false).put("error", "invalid base");
-                sendJson(ex, resp);
+                ObjectNode bad = mapper.createObjectNode();
+                bad.put("ok", false).put("error", "invalid base");
+                sendJson(ex, bad);
                 return;
             }
+            sendJson(ex, computeBuildingSummary(base));
+        }
+
+        /**
+         * 跑四层独立仿真 + 宏观耦合估算 + 折展同场仿真，返回完整 summary。
+         * V3-14：抽出为方法，供 {@code /buildingSummary} 与 {@code /llm/buildingReview} 复用同一份事实源。
+         */
+        ObjectNode computeBuildingSummary(String base) {
+            ObjectNode resp = mapper.createObjectNode();
             synchronized (lock) {
                 try {
                     Path runRoot = outRoot.resolve("_building")
@@ -2489,7 +2512,116 @@ public final class SimHttpServer {
                     resp.put("ok", false).put("error", String.valueOf(e.getMessage()));
                 }
             }
-            sendJson(ex, resp);
+            return resp;
+        }
+    }
+
+    /**
+     * V3-14：{@code GET/POST /llm/buildingReview?base=teaching-building} —— 全楼同场 AI 诊断（只读建议）。
+     *
+     * <p>GET 返回能力与最近一次诊断；POST 先调用 {@link BuildingSummaryHandler#computeBuildingSummary}
+     * （四层独立 + 宏观耦合 + 折展同场），经 {@code BuildingReviewDigestBuilder} 压成紧凑摘要后交给 LLM，
+     * 输出结构化 JSON 诊断（severity/summary/bottlenecks/recommendations/floorNotes）。不修改任何仿真状态。
+     */
+    final class BuildingReviewHandler implements HttpHandler {
+        private final BuildingSummaryHandler summaryHandler;
+        private final Object lock = new Object();
+        private volatile ObjectNode last;
+        private volatile String lastBase = "";
+        private volatile long lastAtMs = 0L;
+
+        BuildingReviewHandler(BuildingSummaryHandler summaryHandler) {
+            this.summaryHandler = summaryHandler;
+        }
+
+        private String parseBase(HttpExchange ex, String body) {
+            String base = queryParam(ex.getRequestURI().getQuery(), "base");
+            if (base == null || base.isEmpty()) base = queryParam(ex.getRequestURI().getRawQuery(), "base");
+            if ((base == null || base.isEmpty()) && body != null && !body.trim().isEmpty()) {
+                try {
+                    com.fasterxml.jackson.databind.JsonNode n = mapper.readTree(body);
+                    base = n.path("base").asText("");
+                } catch (Exception ignore) {
+                    // 非法 body 退回默认楼栋
+                }
+            }
+            if (base == null || base.isEmpty()) base = "teaching-building";
+            if (base.endsWith(".json")) base = base.substring(0, base.length() - 5);
+            return base;
+        }
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String method = ex.getRequestMethod();
+            boolean post = "POST".equalsIgnoreCase(method);
+            String body = null;
+            if (post) {
+                try {
+                    body = new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+                } catch (Exception ignore) {
+                    body = null;
+                }
+            }
+            String base = parseBase(ex, body);
+            ObjectNode resp = mapper.createObjectNode();
+            if (!base.matches("[A-Za-z0-9_-]+")) {
+                resp.put("ok", false).put("enabled", false).put("error", "invalid base");
+                sendJson(ex, resp);
+                return;
+            }
+            com.masonfire.llm.review.BuildingReviewService svc = buildingReview;
+            boolean enabled = svc != null && svc.available();
+            long now = System.currentTimeMillis();
+            if (!post) {
+                resp.put("ok", true).put("enabled", enabled).put("engineUnsupported", false)
+                        .put("base", base);
+                resp.put("hint", enabled
+                        ? "将汇总四层独立仿真 + 宏观耦合估算 + 折展同一场景 140 帧回放（112 人）交给 LLM 做只读诊断；不会修改仿真。"
+                        : "未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务（当前不发起任何模型调用）。");
+                if (last != null) {
+                    ObjectNode l = last.deepCopy();
+                    l.put("at", lastAtMs);
+                    resp.set("last", l);
+                } else {
+                    resp.putNull("last");
+                }
+                sendJson(ex, resp);
+                return;
+            }
+            if (svc == null || !enabled) {
+                resp.put("ok", false).put("enabled", false).put("status", "disabled").put("base", base)
+                        .put("engineUnsupported", false)
+                        .put("error", "LLM-001: 未配置 LLM（请在 config/llm.properties 中配置 apiKey）")
+                        .put("hint", "未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务。");
+                sendJson(ex, resp);
+                return;
+            }
+            synchronized (lock) {
+                try {
+                    ObjectNode summary = summaryHandler.computeBuildingSummary(base);
+                    if (!summary.path("ok").asBoolean(false)) {
+                        resp.put("ok", false).put("enabled", true).put("status", "error").put("base", base)
+                                .put("error", "整楼摘要不可用：" + summary.path("error").asText("unknown"))
+                                .put("latencyMs", 0).put("attempts", 0);
+                        sendJson(ex, resp);
+                        return;
+                    }
+                    ObjectNode digest = com.masonfire.llm.review.BuildingReviewDigestBuilder.build(base, summary);
+                    ObjectNode out = svc.analyze(base, digest);
+                    out.set("digest", digest);
+                    if (out.path("ok").asBoolean(false)) {
+                        out.put("at", System.currentTimeMillis());
+                        last = out.deepCopy();
+                        lastBase = base;
+                        lastAtMs = System.currentTimeMillis();
+                    }
+                    sendJson(ex, out);
+                } catch (Exception e) {
+                    resp.put("ok", false).put("enabled", true).put("status", "error").put("base", base)
+                            .put("error", "全楼诊断执行失败：" + e.getMessage());
+                    sendJson(ex, resp);
+                }
+            }
         }
     }
 

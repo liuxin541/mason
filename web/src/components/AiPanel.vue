@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * AI 分析页（#rpPageAi）：态势分析 + 在线指挥员 + 场景生成器三块。
+ * AI 分析页（#rpPageAi）：态势分析 + 在线指挥员 + 全楼同场诊断 + 场景生成器四块。
  *
  * 渲染文案/样式/元素 id 与旧页 8.5~8.7 逐项对齐（e2e 依赖 llmBadge / llmHead / llmHint / llmAdvice /
  * llmSituation / llmRisks / llmSuggestions / cmdBadge / cmd-mode-btn / cmdHead / cmdHint / cmdStatus /
- * genBadge / genReq / genBtn / genStatus / genHint / genHistory / genList 等 DOM 契约）。
+ * genBadge / genReq / genBtn / genStatus / genHint / genHistory / genList /
+ * reviewBadge / reviewBtn / reviewStatus / reviewHint / reviewResult / reviewDigestBox / reviewDigestPre 等 DOM 契约）。
  * 旧页用 innerHTML 拼接的片段（风险列表、建议卡片、指挥状态、生成过程）这里同样用计算后的 HTML 渲染，保证输出一致。
  */
 import { computed, ref } from 'vue'
@@ -21,7 +22,8 @@ import {
   applySuggestion,
   setCommanderMode,
   runGenerate,
-  loadGeneratedScenario
+  loadGeneratedScenario,
+  runBuildingReview
 } from '@/stores/llm'
 
 // ================================================================ 分析师
@@ -293,6 +295,152 @@ const cmdStatusHtml = computed(() => {
   return lines.join('')
 })
 
+// ================================================================ 全楼同场 AI 诊断
+const REVIEW_PRI_LABEL: Record<string, string> = { high: '高', medium: '中', low: '低' }
+const reviewState = computed(() => llm.review.state)
+const rData = computed(() => llm.review.data)
+const reviewEnabled = computed(() => !!(reviewState.value && reviewState.value.enabled))
+
+const reviewBadgeText = computed(() => {
+  if (llm.unsupported) return '不支持'
+  const st = reviewState.value
+  if (!st) return '--'
+  if (st.engineUnsupported) return '不支持'
+  if (llm.review.busy) return '诊断中…'
+  if (!reviewEnabled.value) return '未配置'
+  return rData.value && rData.value.review ? '已完成' : '可用'
+})
+
+const reviewBadgeColor = computed(() => {
+  if (llm.unsupported) return '#9cf'
+  const st = reviewState.value
+  if (st && st.engineUnsupported) return '#9cf'
+  if (llm.review.busy) return '#9cf'
+  if (rData.value && rData.value.review) return '#3cdc78'
+  if (!reviewEnabled.value) return '#fa6'
+  return '#9cf'
+})
+
+const reviewBtnDisabled = computed(() => llm.unsupported || llm.review.busy || !reviewEnabled.value)
+const reviewBtnStyle = computed(() => ({
+  fontSize: '12px',
+  padding: '3px 10px',
+  cursor: reviewBtnDisabled.value ? 'default' : 'pointer',
+  opacity: reviewBtnDisabled.value ? 0.45 : 1
+}))
+
+const reviewStatus = computed<{ text: string; color: string }>(() => {
+  if (llm.unsupported) return { text: '当前引擎不支持全楼诊断', color: '#fa6' }
+  const st = reviewState.value
+  if (st && st.engineUnsupported) return { text: '当前引擎不支持全楼诊断', color: '#fa6' }
+  return { text: llm.review.statusText, color: llm.review.statusColor }
+})
+
+const reviewHint = computed<{ text: string; color: string }>(() => {
+  if (llm.unsupported) return { text: llmUnsupportedMessage(), color: '#fa6' }
+  const st = reviewState.value
+  if (st && st.engineUnsupported) {
+    return { text: st.hint || '当前引擎不支持全楼同场 AI 诊断：请切到新引擎 SimEngine（8089）。', color: '#fa6' }
+  }
+  if (st && !reviewEnabled.value) {
+    return { text: st.hint || '未配置 LLM：请检查 config/llm.properties。', color: '#fa6' }
+  }
+  return { text: (st && st.hint) || '', color: '#888' }
+})
+
+const reviewHead = computed(() => {
+  if (llm.unsupported) return ''
+  const d = rData.value
+  if (!d) return '尚未诊断'
+  const bits: string[] = []
+  if (d.base) bits.push('楼栋 ' + d.base)
+  if ((d.latencyMs ?? 0) > 0) bits.push(((d.latencyMs as number) / 1000).toFixed(1) + 's')
+  if (d.attempts) bits.push(d.attempts + ' 轮')
+  if (d.model) bits.push(d.model)
+  if (d.at) bits.push(new Date(d.at as number).toLocaleTimeString())
+  return bits.join(' · ') || '尚未诊断'
+})
+
+const reviewResultHtml = computed(() => {
+  if (llm.unsupported) {
+    return '<span style="color:#fa6;">当前引擎不支持全楼同场诊断：请切到新引擎 SimEngine（8089）。</span>'
+  }
+  const st = reviewState.value
+  if (st && st.engineUnsupported) {
+    return '<span style="color:#fa6;">当前引擎不支持全楼同场诊断：请切到新引擎 SimEngine（8089）。</span>'
+  }
+  const d = rData.value
+  if (!d || !d.ok || !d.review) {
+    return '<span style="color:#8ab;">尚未诊断：点击「开始整楼诊断」。</span>'
+  }
+  const rv = d.review
+  const sev = rv.severity || 'info'
+  const sevColor = LLM_SEV_COLOR[sev] || '#9cf'
+  const html: string[] = []
+  html.push(
+    '<div style="margin:2px 0;"><span style="color:' + sevColor + ';">[' + llmEsc(sev) + ']</span> ' +
+      '<span style="color:#dde;">' + llmEsc(rv.summary || '') + '</span></div>'
+  )
+  const bs = rv.bottlenecks || []
+  if (bs.length) {
+    html.push('<div style="color:#fa6; margin:4px 0 2px;">瓶颈（' + bs.length + '）：</div>')
+    html.push('<ul style="margin:0 0 4px 16px; padding:0;">')
+    bs.forEach((b) => {
+      html.push(
+        '<li style="margin:2px 0;"><b style="color:#cfe;">' + llmEsc(b.area || '') + '</b>' +
+          (b.evidence ? ' — ' + llmEsc(b.evidence) : '') +
+          (b.impact ? '<div style="font-size:11px; color:#8ab;">影响：' + llmEsc(b.impact) + '</div>' : '') +
+          '</li>'
+      )
+    })
+    html.push('</ul>')
+  }
+  const rs = rv.recommendations || []
+  if (rs.length) {
+    html.push('<div style="color:#9cf; margin:4px 0 2px;">建议（只读参考，' + rs.length + ' 条）：</div>')
+    rs.forEach((r) => {
+      const pc = r.priority === 'high' ? '#f66' : r.priority === 'medium' ? '#fa6' : '#9cf'
+      const pct = typeof r.confidence === 'number' ? Math.round(r.confidence * 100) + '%' : ''
+      html.push(
+        '<div style="border:1px solid #3a4a5a; border-radius:6px; padding:6px; margin:4px 0; background:rgba(30,45,60,0.6);">' +
+          '<div style="display:flex; gap:6px; align-items:center;">' +
+          '<span style="font-size:11px; color:' + pc + '; border:1px solid ' + pc + '; border-radius:3px; padding:0 4px;">' +
+          (REVIEW_PRI_LABEL[r.priority || 'medium'] || '中') + '</span>' +
+          '<b style="color:#cfe;">' + llmEsc(r.target || '全楼') + '</b>' +
+          '<span style="flex:1;"></span>' +
+          (pct ? '<span style="font-size:11px; color:#8ab;">置信 ' + pct + '</span>' : '') +
+          '</div>' +
+          '<div style="color:#dde; margin-top:3px;">' + llmEsc(r.action || '') + '</div>' +
+          (r.reason ? '<div style="color:#bcd; margin-top:2px; font-size:11px;">依据：' + llmEsc(r.reason) + '</div>' : '') +
+          (r.expectedEffect
+            ? '<div style="color:#89a; margin-top:2px; font-size:11px;">预期：' + llmEsc(r.expectedEffect) + '</div>'
+            : '') +
+          '</div>'
+      )
+    })
+  }
+  const fs = rv.floorNotes || []
+  if (fs.length) {
+    html.push('<div style="color:#9cf; margin:4px 0 2px;">楼层提示：</div>')
+    fs.forEach((f) => {
+      html.push(
+        '<div style="margin:1px 0;"><b style="color:#cfe;">' + llmEsc(f.floor || '全楼') + '</b>：' +
+          llmEsc(f.note || '') + '</div>'
+      )
+    })
+  }
+  return html.join('')
+})
+
+const reviewDigestText = computed(() => {
+  const g = rData.value && rData.value.digest
+  return g ? JSON.stringify(g, null, 1) : ''
+})
+
+function onReviewClick(): void {
+  void runBuildingReview()
+}
+
 // ================================================================ 场景生成器
 const genReq = ref('')
 const gState = computed(() => llm.gen.state)
@@ -425,6 +573,33 @@ void CMD_MODES
       </div>
       <div id="cmdHint" style="font-size: 11px; line-height: 1.5;" :style="{ color: cmdHint.color }">{{ cmdHint.text }}</div>
       <div id="cmdStatus" style="font-size: 12px; color: #bcd; line-height: 1.5; margin-top: 2px;" v-html="cmdStatusHtml"></div>
+
+      <!-- ★ V3-14 全楼同场 AI 诊断（只读建议；复用 /buildingSummary 四层+折展同场事实） -->
+      <hr style="border: none; border-top: 1px solid #2e3f50; margin: 8px 0;" />
+      <h3>
+        🏢 全楼同场 AI 诊断
+        <span
+          id="reviewBadge"
+          style="margin-left: 6px; font-size: 11px; font-weight: normal;"
+          :style="{ color: reviewBadgeColor }"
+        >{{ reviewBadgeText }}</span>
+      </h3>
+      <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;">
+        <button id="reviewBtn" :disabled="reviewBtnDisabled" :style="reviewBtnStyle" @click="onReviewClick">
+          🧠 开始整楼诊断
+        </button>
+        <span id="reviewHead" style="font-size: 11px; color: #9cf;">{{ reviewHead }}</span>
+      </div>
+      <div id="reviewStatus" style="font-size: 11px;" :style="{ color: reviewStatus.color }">{{ reviewStatus.text }}</div>
+      <div id="reviewHint" style="font-size: 11px; line-height: 1.5;" :style="{ color: reviewHint.color }">{{ reviewHint.text }}</div>
+      <div id="reviewResult" style="font-size: 12px; line-height: 1.5; margin-top: 4px;" v-html="reviewResultHtml"></div>
+      <details id="reviewDigestBox" style="margin-top: 6px; font-size: 12px; color: #8ab;">
+        <summary style="cursor: pointer;">📄 模型看到的整楼摘要</summary>
+        <pre
+          id="reviewDigestPre"
+          style="white-space: pre-wrap; word-break: break-all; font-size: 11px; color: #8ab; max-height: 200px; overflow: auto; margin: 4px 0 0 0;"
+        >{{ reviewDigestText }}</pre>
+      </details>
 
       <!-- ★ V1.3 M6 AI 场景生成器 -->
       <hr style="border: none; border-top: 1px solid #2e3f50; margin: 8px 0;" />

@@ -165,6 +165,23 @@ class LegacyLlmEndpointsTest {
     }
 
     @Test
+    @DisplayName("/llm/buildingReview：老引擎 GET 返回 engineUnsupported=true + 提示；POST 返回 ok=false")
+    void buildingReviewExplicitlyUnsupported() throws Exception {
+        JsonNode g = send("GET", "/llm/buildingReview");
+        assertTrue(g.path("ok").asBoolean(), g.toString());
+        assertFalse(g.path("enabled").asBoolean());
+        assertTrue(g.path("engineUnsupported").asBoolean(), g.toString());
+        assertTrue(g.path("last").isNull(), g.toString());
+        assertTrue(g.path("hint").asText().contains("新引擎"), g.toString());
+        assertTrue(g.path("hint").asText().contains("8089"), g.toString());
+
+        JsonNode p = send("POST", "/llm/buildingReview");
+        assertFalse(p.path("ok").asBoolean(), p.toString());
+        assertTrue(p.path("error").asText().contains("不支持"), p.toString());
+        assertTrue(p.path("error").asText().contains("新引擎"), p.toString());
+    }
+
+    @Test
     @DisplayName("/llm/advice/apply：老引擎无干预原语，显式拒绝并引导切新引擎")
     void applyExplicitlyUnsupported() throws Exception {
         JsonNode r = send("POST", "/llm/advice/apply");
@@ -199,6 +216,7 @@ class LegacyLlmEndpointsTest {
         // 降级行为由三引擎 cdp-smoke（legacy-* / noai-* 断言）守。
         for (String marker : new String[]{
                 "llmBadge", "llmHint", "cmdBadge", "cmdHint", "genStatus", "genHint",
+                "reviewBadge", "reviewStatus", "reviewHint", "/llm/buildingReview",
                 "engineUnsupported", "legacy-mason", "当前引擎不提供 AI 能力"}) {
             assertTrue(html.contains(marker), "首页应包含引擎自适应标记: " + marker.replace("\n", "\\n"));
         }
