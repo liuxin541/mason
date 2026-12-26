@@ -32,12 +32,42 @@ interface CoupledEstimate {
   stairBLastArrivalF1: number
 }
 
+interface LinkedFloor {
+  floor: number
+  agents: number
+  evacuated: number
+  firstEvacTime: number
+  lastEvacTime: number
+}
+
+interface LinkedSim {
+  available?: boolean
+  error?: string
+  model?: string
+  scenarioId?: string
+  grid?: string
+  agents?: number
+  exits?: number
+  description?: string
+  boundaries?: string
+  status?: string
+  terminationReason?: string
+  finalStep?: number
+  finalTime?: number
+  evacuated?: number
+  incapacitated?: number
+  evacCompletionTime?: number
+  bySourceFloor?: LinkedFloor[]
+  exitCounts?: Record<string, number>
+}
+
 interface SummaryResp {
   ok?: boolean
   error?: string
   building?: string
   floors?: SummaryFloor[]
   coupled?: CoupledEstimate
+  linked?: LinkedSim
   totals?: {
     floors: number
     agents: number
@@ -70,6 +100,13 @@ async function runBuildingSummary(): Promise<void> {
         `🏢 全楼逐层汇总：${t ? t.floors : 0} 层 / ${t ? t.agents : 0} 人 / 撤离 ${t ? t.evacuated : 0} / 失能 ${t ? t.incapacitated : 0} / 最长 ${t && t.maxEvacCompletionTime >= 0 ? t.maxEvacCompletionTime.toFixed(1) : '—'} s`,
         'info'
       )
+      const lk = d.linked
+      if (lk && lk.available) {
+        addLog(
+          `🧬 全楼同场微观（折展单网格）：撤离 ${lk.evacuated}/${lk.agents} / 完成 ${lk.finalTime != null ? lk.finalTime.toFixed(1) : '—'} s / 失能 ${lk.incapacitated}`,
+          'info'
+        )
+      }
     }
   } catch (e) {
     summaryError.value = '全楼汇总请求失败：' + (e instanceof Error ? e.message : String(e))
@@ -132,7 +169,7 @@ function onFloorChange(ev: Event): void {
       v-if="modelPick === 'teaching'"
       id="buildingSummaryBtn"
       :disabled="summaryLoading"
-      title="逐层跑完教学楼 F1~F4 并汇总人数/撤离/失能/耗时（逐层独立推演，非跨层同时耦合）"
+      title="逐层跑完教学楼 F1~F4，并做宏观跨层估算与折展全楼同场微观耦合（112 人同场、共用楼梯井与首层外门）"
       style="margin-left: 6px; padding: 4px 10px; border-radius: 6px; border: 1px solid #4a90d9; background: #eaf3ff; color: #1a5fb4; cursor: pointer; font-size: 12px; font-weight: 600;"
       @click="runBuildingSummary"
     >
@@ -201,8 +238,30 @@ function onFloorChange(ev: Event): void {
             {{ summaryData.coupled.groundWalkSeconds }} s 做流量排队估算；基于逐层微观到达时间线，不是四层人员同场微观仿真。
           </div>
         </div>
+        <div v-if="summaryData.linked" style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cfd8e3;">
+          <div style="color: #1a5fb4; font-weight: 600; margin-bottom: 4px;">🧬 全楼同场微观耦合（折展单网格 · 112 人同场）</div>
+          <template v-if="summaryData.linked.available">
+            <div>
+              同场撤离完成：<b>{{ summaryData.linked.finalTime != null ? summaryData.linked.finalTime.toFixed(1) : '—' }} s</b>
+              （撤离 {{ summaryData.linked.evacuated }}/{{ summaryData.linked.agents }}，失能 {{ summaryData.linked.incapacitated }}，{{ summaryData.linked.status }}/{{ summaryData.linked.terminationReason }}）
+            </div>
+            <div>
+              网格 {{ summaryData.linked.grid }} · 出口 {{ summaryData.linked.exits }} · 步数 {{ summaryData.linked.finalStep }}
+            </div>
+            <div v-if="summaryData.linked.bySourceFloor" style="margin-top: 3px;">
+              <span v-for="f in summaryData.linked.bySourceFloor" :key="f.floor">
+                F{{ f.floor }} 出生 {{ f.evacuated }}/{{ f.agents }}（末撤 {{ f.lastEvacTime >= 0 ? f.lastEvacTime.toFixed(1) : '—' }} s）； 
+              </span>
+            </div>
+            <div style="margin-top: 4px; color: #666; font-size: 12px;">
+              折展网格：四层平面纵向展开成 59×124 单张网格，左右两条 2 格宽楼梯井贯通四层；112 人同场经楼梯井下到首层、共用 4 个外门，排队与拥堵由内核真实涌现。
+              已关闭火源/烟气与出口评分拥堵重选（fireSources=[]、smoke=none、crowdWeight=0，聚焦楼梯/出口流量耦合）；不是真 3D 网格，含烟火的全楼仿真尚未实现。
+            </div>
+          </template>
+          <div v-else style="color: #b00020;">折展场景不可用：{{ summaryData.linked.error || '未知原因' }}</div>
+        </div>
         <div style="margin-top: 6px; color: #666; font-size: 12px;">
-          说明：逐层独立推演汇总（非跨层同时耦合）；每层墙体/门/家具/出口/人员/火源由同一 GLB 生成。
+          说明：逐层独立推演 + 宏观跨层估算 + 折展全楼同场微观耦合；每层墙体/门/家具/出口/人员由同一 GLB 生成。
         </div>
       </template>
     </div>

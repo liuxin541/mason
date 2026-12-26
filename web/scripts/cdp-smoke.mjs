@@ -499,17 +499,26 @@ const topModel = await ev(`(async () => {
     }
     const vis = { l2: 0, other: 0, shell: 0, groundExit: 0 };
     const sc = window.__scene;
-    if (sc) sc.traverse((o) => {
-      if (!o.isMesh) return;
-      const n = o.name || '';
-      const m = n.match(/_L(\\d+)(?:_|$)/);
-      if (m) {
-        if (Number(m[1]) === 2) { if (o.visible) vis.l2++; }
-        else if (o.visible) vis.other++;
-      }
-      if (/^(Exterior_|Windows_)/.test(n) && o.visible) vis.shell++;
-      if (/^Exit_(Door|Sign)_/.test(n) && o.visible) vis.groundExit++;
-    });
+    const scanVis = () => {
+      if (!sc) return;
+      sc.traverse((o) => {
+        if (!o.isMesh) return;
+        const n = o.name || '';
+        const m = n.match(/_L(\\d+)(?:_|$)/);
+        if (m) {
+          if (Number(m[1]) === 2) { if (o.visible) vis.l2++; }
+          else if (o.visible) vis.other++;
+        }
+        if (/^(Exterior_|Windows_)/.test(n) && o.visible) vis.shell++;
+        if (/^Exit_(Door|Sign)_/.test(n) && o.visible) vis.groundExit++;
+      });
+    };
+    // 3D 显隐随楼层切换异步刷新，等 L2 节点可见后再采样，避免刚切层帧竞态
+    for (let k = 0; k < 15; k++) {
+      scanVis();
+      if (vis.l2 > 0) break;
+      await new Promise(r => setTimeout(r, 200));
+    }
     f2 = { envSource: e2 && e2.source, nx: e2 && e2.grid && e2.grid.nx, ny: e2 && e2.grid && e2.grid.ny,
       persons: st2 && st2.persons ? st2.persons.length : -1, labels: exitLabels(st2), vis };
     floorSel.value = '1'; floorSel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -602,20 +611,24 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
         tm.envT.nx === 51 && tm.envT.ny === 31 && tm.envT.obs > 200 && tm.envT.modelUrl === '/models/teaching_building.glb' &&
         Array.isArray(tm.exitLabelsT) && tm.exitLabelsT.some(x => x.indexOf('正面') >= 0),
         JSON.stringify({ env: tm.envT, exits: tm.exitLabelsT }));
+      // 注：/state 的 persons 为当前活动人员；轮询到 F2 时可能已有少数人到达楼梯口撤离（实测 25/28），
+// 因此这里校验「0<活动人数≤28」+ 场景标识，总人数 28 由 BlenderPlanTest 精确断言。
       push('top-model-floor2-drives-scenario', tm.ok && tm.f2 && tm.f2.envSource === 'blender-plan' &&
-        tm.f2.nx === 51 && tm.f2.ny === 31 && tm.f2.persons === 28 &&
+        tm.f2.nx === 51 && tm.f2.ny === 31 && tm.f2.persons > 0 && tm.f2.persons <= 28 &&
         tm.f2.labels.some(x => x.indexOf('楼梯') >= 0),
         JSON.stringify(tm.f2));
       push('top-model-floor2-focus', tm.ok && tm.f2 && tm.f2.vis && tm.f2.vis.l2 > 0 &&
         tm.f2.vis.other === 0 && tm.f2.vis.shell === 0 && tm.f2.vis.groundExit === 0,
         JSON.stringify(tm.f2 && tm.f2.vis));
       push('top-model-floor1-restore', tm.ok && tm.floorBack && tm.floorBack.envSource === 'blender-plan' &&
-        tm.floorBack.persons === 28 && tm.floorBack.labels.some(x => x.indexOf('正面') >= 0),
+        tm.floorBack.persons > 0 && tm.floorBack.persons <= 28 && tm.floorBack.labels.some(x => x.indexOf('正面') >= 0),
         JSON.stringify(tm.floorBack));
       push('top-model-building-summary', tm.ok && tm.summary && Array.isArray(tm.summary.rows) && tm.summary.rows.length === 4 &&
         tm.summary.rows.join('|').indexOf('L1') >= 0 && tm.summary.rows.join('|').indexOf('L4') >= 0 &&
         tm.summary.text.indexOf('112') >= 0 && tm.summary.text.indexOf('跨层联动估算') >= 0 &&
-        tm.summary.text.indexOf('估算全楼撤离完成') >= 0,
+        tm.summary.text.indexOf('估算全楼撤离完成') >= 0 &&
+        tm.summary.text.indexOf('全楼同场微观耦合') >= 0 && tm.summary.text.indexOf('同场撤离完成') >= 0 &&
+        tm.summary.text.indexOf('撤离 112/112') >= 0 && tm.summary.text.indexOf('F4 出生 28/28') >= 0,
         JSON.stringify(tm.summary ? { rows: tm.summary.rows, text: tm.summary.text.slice(0, 320) } : null));
     } else {
       // 旧引擎没有 /scenarios 与 /loadScenario：顶栏选教学楼只换渲染器，网格保持原样（明确降级）

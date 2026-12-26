@@ -2471,6 +2471,16 @@ public final class SimHttpServer {
                         if (coupled != null) {
                             resp.set("coupled", coupled);
                         }
+                        // V3-12：折展全楼同场微观耦合仿真（若 <base>-all.json 存在则运行一次）
+                        try {
+                            ObjectNode linked = computeLinkedSimulation(base, runRoot);
+                            if (linked != null) {
+                                resp.set("linked", linked);
+                            }
+                        } catch (Exception le) {
+                            ObjectNode leo = resp.putObject("linked");
+                            leo.put("available", false).put("error", String.valueOf(le.getMessage()));
+                        }
                     }
                 } catch (Exception e) {
                     resp.removeAll();
@@ -2613,6 +2623,108 @@ public final class SimHttpServer {
             }
         }
         return walls;
+    }
+
+    /**
+     * V3-12：折展全楼同场微观耦合仿真。
+     *
+     * <p>读取 {@code <base>-all.json}（由 {@code web/scripts/glb-floor-all.mjs} 生成）：
+     * 四层 51×31 平面纵向折展进一张 59×124 网格（每格 0.5 m），左右两条 2 格宽楼梯井贯通四层，
+     * 112 名人员同场、经楼梯井下到首层并共用 4 个外门；内核不改，仍用现有 Grid2D / SimEngine。
+     *
+     * <p><b>边界</b>：折展场景显式关闭火源、烟气与出口评分中的拥堵重选（{@code fireSources=[]}、
+     * {@code smoke=none}、{@code crowdWeight=0}），用于验证楼梯/出口流量耦合；竖直楼层被展开到 2D、
+     * 楼梯井是 2 格宽竖直通道，不是真 3D 网格；含烟火的全楼仿真仍未实现。
+     */
+    private ObjectNode computeLinkedSimulation(String base, Path runRoot) throws Exception {
+        Path src = scenariosDir.resolve(base + "-all.json");
+        if (!Files.exists(src)) return null;
+        ScenarioConfig cfg = new ConfigLoader().load(src);
+        ObjectNode obj = mapper.createObjectNode();
+        obj.put("available", true);
+        obj.put("model", "folded-whole-building-single-grid-v1");
+        obj.put("scenarioId", cfg.scenarioId);
+        obj.put("grid", cfg.grid.nx + "x" + cfg.grid.ny + "@" + cfg.grid.cellSizeM + "m");
+        obj.put("agents", cfg.agents.count);
+        obj.put("exits", cfg.exits == null ? 0 : cfg.exits.size());
+        obj.put("description",
+                "四层平面纵向折展为一张 59×124 网格，左右两条 2 格宽楼梯井贯通四层；112 人同场经楼梯井下到首层、共用 4 个外门，拥堵与排队由内核真实涌现");
+        obj.put("boundaries",
+                "已关闭火源/烟气与出口评分拥堵重选（fireSources=[]、smoke=none、crowdWeight=0），仅验证楼梯/出口流量耦合；楼层被折展到 2D，非真 3D 网格");
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, runRoot, "linked-" + cfg.scenarioId)) {
+            RunManifest m = new SimEngine(ctx).run();
+            obj.put("status", m.simulationStatus);
+            obj.put("terminationReason", m.terminationReason);
+            obj.put("finalStep", m.finalStep);
+            obj.put("finalTime", round2(m.finalTime));
+            int ev = 0;
+            int inc = 0;
+            double evacTime = -1.0;
+            Path outJson = ctx.runDir.resolve("output.json");
+            if (Files.exists(outJson)) {
+                com.fasterxml.jackson.databind.JsonNode root =
+                        mapper.readTree(TextFiles.read(outJson, StandardCharsets.UTF_8));
+                com.fasterxml.jackson.databind.JsonNode metrics = root.path("metrics");
+                ev = countEvacuated(root.path("trajectory"));
+                com.fasterxml.jackson.databind.JsonNode et = metrics.path("evac_completion_time");
+                evacTime = et.isNull() || et.isMissingNode() ? -1.0 : et.asDouble();
+                inc = metrics.path("incapacitated_count").asInt();
+            }
+            obj.put("evacuated", ev);
+            obj.put("incapacitated", inc);
+            obj.put("evacCompletionTime", round2(evacTime));
+
+            // 按出生楼层统计（spawnCells 顺序为 F1..F4，每层等量），证明上层人员确实经楼梯井撤到首层
+            int perFloor = cfg.agents.spawnCells != null && !cfg.agents.spawnCells.isEmpty()
+                    ? cfg.agents.spawnCells.size() / 4 : Math.max(1, cfg.agents.count / 4);
+            int[] floorEvac = new int[5];
+            double[] floorFirst = new double[5];
+            double[] floorLast = new double[5];
+            java.util.Arrays.fill(floorFirst, -1.0);
+            java.util.Arrays.fill(floorLast, -1.0);
+            ObjectNode exitCounts = mapper.createObjectNode();
+            Path evFile = ctx.runDir.resolve("events.jsonl");
+            if (Files.exists(evFile)) {
+                for (String line : Files.readAllLines(evFile, StandardCharsets.UTF_8)) {
+                    if (line == null || line.trim().isEmpty()) continue;
+                    try {
+                        com.fasterxml.jackson.databind.JsonNode evt = mapper.readTree(line);
+                        if (!"agent_evacuated".equals(evt.path("eventType").asText())) continue;
+                        String eid = evt.path("exitId").asText("");
+                        double et = evt.path("time").asDouble();
+                        exitCounts.put(eid, exitCounts.path(eid).asInt(0) + 1);
+                        String aid = evt.path("agentId").asText("");
+                        int idx = -1;
+                        try {
+                            idx = Integer.parseInt(aid.replaceAll("[^0-9]", ""));
+                        } catch (Exception ignore) {
+                            // 非 agent-NNNN 格式不参与分层统计
+                        }
+                        if (idx >= 0 && idx < cfg.agents.count) {
+                            int fl = Math.min(4, idx / perFloor + 1);
+                            floorEvac[fl]++;
+                            if (floorFirst[fl] < 0 || et < floorFirst[fl]) floorFirst[fl] = et;
+                            if (et > floorLast[fl]) floorLast[fl] = et;
+                        }
+                    } catch (Exception ignore) {
+                        // 单行解析失败不影响汇总
+                    }
+                }
+            }
+            ArrayNode byFloor = obj.putArray("bySourceFloor");
+            for (int fl = 1; fl <= 4; fl++) {
+                int start = (fl - 1) * perFloor;
+                int cnt = Math.min(perFloor, Math.max(0, cfg.agents.count - start));
+                ObjectNode fo = byFloor.addObject();
+                fo.put("floor", fl);
+                fo.put("agents", cnt);
+                fo.put("evacuated", floorEvac[fl]);
+                fo.put("firstEvacTime", floorFirst[fl] < 0 ? -1.0 : round2(floorFirst[fl]));
+                fo.put("lastEvacTime", floorLast[fl] < 0 ? -1.0 : round2(floorLast[fl]));
+            }
+            obj.set("exitCounts", exitCounts);
+        }
+        return obj;
     }
 
     /**

@@ -126,6 +126,46 @@ class BlenderPlanTest {
     }
 
     @Test
+    @DisplayName("V3-12: 折展全楼场景（4 层 112 人同场）经楼梯井下行、共用首层 4 出口可完整疏散")
+    void foldedWholeBuildingRunsAll112() throws Exception {
+        ScenarioConfig cfg = new ConfigLoader().load(TestFixtures.scenarioDir("bim", "teaching-building-all.json"));
+        assertNotNull(cfg.geometryPlan);
+        assertEquals(59, cfg.geometryPlan.nx);
+        assertEquals(124, cfg.geometryPlan.ny);
+        assertEquals(4, cfg.geometryPlan.exits.size());
+        assertEquals(112, cfg.agents.count);
+        assertEquals(112, cfg.agents.spawnCells.size());
+        RunManifest m;
+        int evacuated = 0;
+        int terminal = 0;
+        int walls = 0;
+        try (SimContext ctx = Bootstrap.create(cfg, tmp.resolve("out-all"), "teaching-all")) {
+            Grid2D grid = ctx.grid;
+            assertEquals(59, grid.nx());
+            assertEquals(124, grid.ny());
+            for (int i = 0; i < grid.size(); i++) {
+                if (!grid.isStaticallyPassable(i)) walls++;
+            }
+            assertTrue(walls > 2000, "折展网格墙体应 >2000，实际=" + walls);
+            assertEquals(4, grid.exitIds().size());
+            assertEquals(null, grid.firstInvalidExit());
+            SimEngine engine = new SimEngine(ctx);
+            engine.init();
+            while (!ctx.terminated && ctx.step < cfg.simulation.maxSteps) {
+                engine.step();
+            }
+            evacuated = countState(ctx, "evacuated");
+            terminal = evacuated + countState(ctx, "incapacitated");
+            ctx.terminated = true;
+            m = engine.finalizeRun();
+        }
+        assertEquals("all_terminal", m.terminationReason,
+                "全楼折展场景应到达 all_terminal: finalStep=" + m.finalStep);
+        assertEquals(112, terminal, "全部 112 人应进入终态：撤离 " + evacuated);
+        assertTrue(evacuated > 28, "应有上层人员经楼梯井下到首层并撤离（>28），实际=" + evacuated);
+    }
+
+    @Test
     @DisplayName("V3-8: 模型平面 sidecar 网格尺寸不一致必须 CFG-001 拒绝（防止模型与网格错配静默通过）")
     void mismatchedGeometryIsRejected() throws Exception {
         String bad = "{\n"
