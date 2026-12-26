@@ -22,6 +22,10 @@ export const modelPick = ref<ModelPick>('building')
 export const modelLabel = ref('BIM大楼模型')
 /** V3-9：教学楼当前仿真楼层（1~4，每层由同一 GLB 生成独立平面；F1 用外门，F2~F4 用楼梯口） */
 export const modelFloor = ref(1)
+/** V3-13：模型驱动教学楼场景是否已成功加载（旧引擎/加载失败时为 false，平面图据此降级为普通单层） */
+export const teachingScenarioReady = ref(false)
+/** V3-13：已实际加载完成的楼层（供平面图缩略图缓存；切换加载中仍保留旧值） */
+export const teachingLoadedFloor = ref(0)
 
 /** V3-8：当前由顶栏模型自动加载的仿真场景（用于切回 BIM 时恢复办公室场景） */
 let activeModelScenario: string | null = null
@@ -101,6 +105,10 @@ async function loadModelDrivenScenario(
       `ℹ️ 当前引擎不支持模型驱动场景（${logLabel}仅做 3D 渲染）；切到新引擎 SimEngine 后会按 GLB 自动加载 ${name} 场景`,
       'warn'
     )
+    if (renderer === 'teaching-glb') {
+      teachingScenarioReady.value = false
+      teachingLoadedFloor.value = 0
+    }
     stageSetEnvRenderer(renderer)
     stageSetFloorFocus(focus)
     return
@@ -109,6 +117,10 @@ async function loadModelDrivenScenario(
   const files = (list.scenarios || []).map((x) => x.file || '')
   if (files.length > 0 && files.indexOf(name + '.json') < 0) {
     addLog(`未找到模型配套场景 ${name}.json（请确认 --scenarios-dir 指向 scenarios/bim），${logLabel}仅渲染`, 'warn')
+    if (renderer === 'teaching-glb') {
+      teachingScenarioReady.value = false
+      teachingLoadedFloor.value = 0
+    }
     stageSetEnvRenderer(renderer)
     stageSetFloorFocus(focus)
     return
@@ -122,11 +134,23 @@ async function loadModelDrivenScenario(
     if (seq !== modelScenarioSeq) return
     if (!d || !d.ok) {
       addLog(`模型配套场景加载失败：${(d && d.error) || '未知原因'}；${logLabel}仅渲染`, 'warn')
+      if (renderer === 'teaching-glb') {
+        teachingScenarioReady.value = false
+        teachingLoadedFloor.value = 0
+      }
       stageSetEnvRenderer(renderer)
       stageSetFloorFocus(focus)
       return
     }
     activeModelScenario = name
+    const isTeachingPlan = name === 'teaching-building' || name.startsWith('teaching-building-l')
+    if (isTeachingPlan) {
+      teachingScenarioReady.value = true
+      teachingLoadedFloor.value = floor || 1
+    } else {
+      teachingScenarioReady.value = false
+      teachingLoadedFloor.value = 0
+    }
     stageSetEnvRenderer(renderer)
     stageSetFloorFocus(focus)
     stageRefreshEnvironment()
@@ -145,6 +169,10 @@ async function loadModelDrivenScenario(
   } catch (e) {
     if (seq !== modelScenarioSeq) return
     addLog(`模型配套场景请求失败：${e}；${logLabel}仅渲染`, 'error')
+    if (renderer === 'teaching-glb') {
+      teachingScenarioReady.value = false
+      teachingLoadedFloor.value = 0
+    }
     stageSetEnvRenderer(renderer)
     stageSetFloorFocus(focus)
   }
@@ -172,6 +200,8 @@ export function switchModelPick(pick: ModelPick, opts: { announce?: boolean; com
     modelPick.value = 'simple'
     modelFloor.value = 1
     modelScenarioSeq++
+    teachingScenarioReady.value = false
+    teachingLoadedFloor.value = 0
     stageSetFloorFocus(null)
     switchModel('simple', opts)
     return
@@ -185,6 +215,11 @@ export function switchModelPick(pick: ModelPick, opts: { announce?: boolean; com
     // 从简单房间回到楼体模式：先让渲染层清掉白底/体素并异步拉 /environment
     stageSetModelMode('building')
     if (opts.command !== false) sendCommand('map_building')
+  }
+  if (pick !== 'teaching') {
+    // 离开教学楼：无论切到 BIM 还是 Blender 外观模型，都清掉模型驱动教学楼状态
+    teachingScenarioReady.value = false
+    teachingLoadedFloor.value = 0
   }
   if (pick === 'teaching') {
     // 先让模型/场景加载成功再切渲染器，避免用旧 40×18.5 场景的 ENV 去缩放教学楼

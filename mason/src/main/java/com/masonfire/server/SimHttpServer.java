@@ -257,6 +257,8 @@ public final class SimHttpServer {
         server.createContext("/scenarios", cors(new ScenariosHandler()));
         server.createContext("/loadScenario", cors(new LoadScenarioHandler()));
         server.createContext("/buildingSummary", cors(new BuildingSummaryHandler()));
+        // V3-13：平面图——折展全楼同场平面（静态折展网格 + 逐时间帧 112 人轨迹 + 楼层/楼梯井元数据）
+        server.createContext("/buildingAllPlan", cors(new BuildingAllPlanHandler()));
         server.createContext("/loadMap", cors(new LoadMapHandler()));
         server.createContext("/smokeVolume", cors(new SmokeVolumeHandler()));
         server.createContext("/listMaps", cors(new ListMapsHandler()));
@@ -2489,6 +2491,200 @@ public final class SimHttpServer {
             }
             sendJson(ex, resp);
         }
+    }
+
+    /**
+     * V3-13：平面图折展全楼数据。
+     *
+     * <p>返回 {@code <base>-all} 的静态折展平面（障碍行串、出口、楼层条带、楼梯井）以及同场仿真
+     * 的逐秒轨迹帧（agents 元素为 {@code [x,y,state,originFloor]}，state: 0=在场,1=已撤离,2=失能）。
+     * 结果按 base 缓存（场景文件变更需重启服务）。
+     */
+    final class BuildingAllPlanHandler implements HttpHandler {
+        private final Object lock = new Object();
+        private String cachedBase = "";
+        private ObjectNode cached;
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            String q = ex.getRequestURI().getQuery();
+            String base = queryParam(q, "base");
+            if (base == null || base.isEmpty()) base = "teaching-building";
+            if (base.endsWith(".json")) base = base.substring(0, base.length() - 5);
+            ObjectNode resp;
+            if (!base.matches("[A-Za-z0-9_-]+")) {
+                resp = mapper.createObjectNode();
+                resp.put("ok", false).put("error", "invalid base");
+                sendJson(ex, resp);
+                return;
+            }
+            synchronized (lock) {
+                if (cached == null || !base.equals(cachedBase)) {
+                    try {
+                        cached = buildFoldedPlan(base);
+                        cachedBase = base;
+                    } catch (Exception e) {
+                        resp = mapper.createObjectNode();
+                        resp.put("ok", false).put("error", String.valueOf(e.getMessage()));
+                        sendJson(ex, resp);
+                        return;
+                    }
+                }
+                resp = cached;
+            }
+            sendJson(ex, resp);
+        }
+    }
+
+    private ObjectNode buildFoldedPlan(String base) throws Exception {
+        Path src = scenariosDir.resolve(base + "-all.json");
+        Path geoPath = scenariosDir.resolve(base + "-all.geometry.json");
+        ObjectNode resp = mapper.createObjectNode();
+        if (!Files.exists(src) || !Files.exists(geoPath)) {
+            resp.put("ok", false).put("error", "折展全楼场景不存在：" + base + "-all.json / .geometry.json");
+            return resp;
+        }
+        ScenarioConfig cfg = new ConfigLoader().load(src);
+        com.fasterxml.jackson.databind.JsonNode geo =
+                mapper.readTree(TextFiles.read(geoPath, StandardCharsets.UTF_8));
+        int nx = geo.path("nx").asInt(cfg.grid.nx);
+        int ny = geo.path("ny").asInt(cfg.grid.ny);
+        double cellSizeM = geo.path("cellSizeM").asDouble(cfg.grid.cellSizeM);
+
+        resp.put("ok", true);
+        resp.put("base", base);
+        resp.put("scenarioId", cfg.scenarioId);
+        resp.put("nx", nx);
+        resp.put("ny", ny);
+        resp.put("cellSizeM", cellSizeM);
+        resp.put("gridLabel", nx + "×" + ny + " @" + cellSizeM + "m");
+        resp.put("folded", true);
+        resp.put("agents", cfg.agents.count);
+        int perFloor = cfg.agents.spawnCells != null && !cfg.agents.spawnCells.isEmpty()
+                ? Math.max(1, cfg.agents.spawnCells.size() / 4) : Math.max(1, cfg.agents.count / 4);
+        resp.put("perFloorAgents", perFloor);
+
+        ArrayNode floors = resp.putArray("floors");
+        com.fasterxml.jackson.databind.JsonNode layoutFloors = geo.path("foldedLayout").path("floors");
+        if (layoutFloors.isArray() && layoutFloors.size() > 0) {
+            for (com.fasterxml.jackson.databind.JsonNode fl : layoutFloors) {
+                ObjectNode f = floors.addObject();
+                f.put("floor", fl.path("floor").asInt(1));
+                f.put("y0", fl.path("y0").asInt(0));
+                f.put("y1", fl.path("y1").asInt(0));
+            }
+        } else {
+            int band = ny / 4;
+            for (int i = 1; i <= 4; i++) {
+                ObjectNode f = floors.addObject();
+                f.put("floor", i);
+                f.put("y0", (i - 1) * band);
+                f.put("y1", i * band);
+            }
+        }
+        ArrayNode stairWells = resp.putArray("stairWells");
+        com.fasterxml.jackson.databind.JsonNode layoutStairs = geo.path("foldedLayout").path("stairWells");
+        if (layoutStairs.isArray() && layoutStairs.size() > 0) {
+            for (com.fasterxml.jackson.databind.JsonNode sw : layoutStairs) {
+                ObjectNode s = stairWells.addObject();
+                s.put("x", sw.path("x").asInt(1));
+                s.put("y", sw.path("y").asInt(0));
+                s.put("w", sw.path("w").asInt(2));
+                s.put("h", sw.path("h").asInt(ny));
+                s.put("label", sw.path("label").asText("楼梯井"));
+            }
+        } else {
+            ObjectNode s1 = stairWells.addObject();
+            s1.put("x", 1).put("y", 0).put("w", 2).put("h", ny).put("label", "左侧楼梯井");
+            ObjectNode s2 = stairWells.addObject();
+            s2.put("x", nx - 4).put("y", 0).put("w", 2).put("h", ny).put("label", "右侧楼梯井");
+        }
+        resp.set("obstacles", geo.path("obstacles"));
+
+        ArrayNode exits = resp.putArray("exits");
+        for (com.fasterxml.jackson.databind.JsonNode e : geo.path("exits")) {
+            com.fasterxml.jackson.databind.JsonNode cell = e.path("cells").path(0);
+            ObjectNode xo = exits.addObject();
+            xo.put("id", e.path("exitId").asText("exit"));
+            xo.put("label", e.path("label").asText("出口"));
+            xo.put("x", cell.path(0).asInt(0));
+            xo.put("y", cell.path(1).asInt(0));
+            xo.put("z", 0);
+        }
+        resp.put("description",
+                "四层平面纵向折展为一张 59×124 网格，左右两条 2 格宽楼梯井贯通四层；112 人同场经楼梯井下到首层、共用 4 个外门，拥堵与排队由内核真实涌现");
+        resp.put("boundaries",
+                "已关闭火源/烟气与出口评分拥堵重选（fireSources=[]、smoke=none、crowdWeight=0），仅验证楼梯/出口流量耦合；楼层被折展到 2D，非真 3D 网格");
+
+        Path runRoot = outRoot.resolve("_building")
+                .resolve("folded-plan-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date())
+                        + "-" + System.nanoTime() % 100000);
+        try (SimContext ctx = com.masonfire.app.Bootstrap.create(cfg, runRoot, "folded-plan-" + cfg.scenarioId)) {
+            RunManifest m = new SimEngine(ctx).run();
+            resp.put("finalStep", m.finalStep);
+            resp.put("finalTime", round2(m.finalTime));
+            Path outJson = ctx.runDir.resolve("output.json");
+            com.fasterxml.jackson.databind.JsonNode root =
+                    mapper.readTree(TextFiles.read(outJson, StandardCharsets.UTF_8));
+            com.fasterxml.jackson.databind.JsonNode metrics = root.path("metrics");
+            int ev = countEvacuated(root.path("trajectory"));
+            double evacTime = metrics.path("evac_completion_time").isNumber()
+                    ? metrics.path("evac_completion_time").asDouble() : -1.0;
+            resp.put("evacuated", ev);
+            resp.put("incapacitated", metrics.path("incapacitated_count").asInt());
+            resp.put("evacCompletionTime", round2(evacTime));
+
+            java.util.TreeMap<Integer, ObjectNode> byStep = new java.util.TreeMap<Integer, ObjectNode>();
+            for (com.fasterxml.jackson.databind.JsonNode row : root.path("trajectory")) {
+                int step = row.path("step").asInt(0);
+                ObjectNode fr = byStep.get(step);
+                if (fr == null) {
+                    fr = mapper.createObjectNode();
+                    fr.put("step", step);
+                    fr.put("t", round2(row.path("time").asDouble(0.0)));
+                    fr.putArray("agents");
+                    byStep.put(step, fr);
+                }
+                com.fasterxml.jackson.databind.JsonNode cell = row.path("cell");
+                int x = cell.path(0).asInt(-1);
+                int y = cell.path(1).asInt(-1);
+                if (x < 0 || y < 0) continue;
+                String state = row.path("state").asText("");
+                int sc = "evacuated".equals(state) ? 1 : ("incapacitated".equals(state) ? 2 : 0);
+                String aid = row.path("agentId").asText("");
+                int idx = -1;
+                try {
+                    idx = Integer.parseInt(aid.replaceAll("[^0-9]", ""));
+                } catch (Exception ignore) {
+                    // 非 agent-NNNN 格式归入 F1
+                }
+                int floor = idx >= 0 ? Math.min(4, idx / perFloor + 1) : 1;
+                ArrayNode ag = (ArrayNode) fr.get("agents");
+                ArrayNode a = ag.addArray();
+                a.add(x);
+                a.add(y);
+                a.add(sc);
+                a.add(floor);
+            }
+            ArrayNode frames = resp.putArray("frames");
+            for (ObjectNode fr : byStep.values()) {
+                int active = 0;
+                int fevac = 0;
+                int finc = 0;
+                for (com.fasterxml.jackson.databind.JsonNode a : fr.path("agents")) {
+                    int sc = a.path(2).asInt(0);
+                    if (sc == 1) fevac++;
+                    else if (sc == 2) finc++;
+                    else active++;
+                }
+                fr.put("active", active);
+                fr.put("evacuated", fevac);
+                fr.put("incapacitated", finc);
+                frames.add(fr);
+            }
+            resp.put("frameCount", frames.size());
+        }
+        return resp;
     }
 
     /**

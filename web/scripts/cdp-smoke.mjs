@@ -462,6 +462,27 @@ console.log('teaching     :', teaching);
 
 // V3-7b：顶栏模型下拉直接可选 Blender 模型（教学楼精细 / 外观模型），不必进引擎弹窗
 const topModel = await ev(`(async () => {
+  const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return true; } catch (e) {} await new Promise(r => setTimeout(r, 100)); } return false; };
+  const txt = (id) => ((document.getElementById(id) || {}).textContent || '').trim();
+  const planNow = () => Object.assign({
+    fiFloor: txt('fi-floor'), floorLabel: txt('floor-label'),
+    thumbs: document.querySelectorAll('#floor-thumb-strip canvas').length,
+    modelTag: txt('fi-model-tag'),
+    floorSel: (document.getElementById('floorSelect') || {}).value,
+    foldedBtn: !!document.getElementById('btn-folded-plan')
+  }, (window.__planDebug ? window.__planDebug() : {}));
+  const openPlanTab = async () => { document.querySelector('#rpTabs .rp-tab[data-rp="plan"]').click(); await new Promise(r => setTimeout(r, 250)); };
+  const waitStateExitLabel = async (needle, ms) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      await new Promise(r => setTimeout(r, 200));
+      try {
+        const st = await (await fetch('/state', { cache: 'no-store' })).json();
+        if (st && Array.isArray(st.exits) && st.exits.some(e => (((e && e.label) || '').indexOf(needle) >= 0))) return true;
+      } catch (e) {}
+    }
+    return false;
+  };
   const s = document.getElementById('modelSelect');
   if (!s) return JSON.stringify({ ok: false, why: 'no select' });
   const opts = Array.from(s.options).map(o => o.value);
@@ -485,7 +506,7 @@ const topModel = await ev(`(async () => {
   const exitLabels = (st) => (st && Array.isArray(st.exits) ? st.exits.map(e => (e && e.label) || '') : []);
   const floorSel = document.getElementById('floorSelect');
   const floorOpts = floorSel ? Array.from(floorSel.options).map(o => o.value) : [];
-  let f2 = null, floorBack = null;
+  let f2 = null, floorBack = null, planF2 = null, planF1 = null, planStepUp = null, planStepBack = null, folded = null, foldedExit = null;
   if (floorSel && envT && envT.source === 'blender-plan') {
     floorSel.value = '2'; floorSel.dispatchEvent(new Event('change', { bubbles: true }));
     let st2 = null, e2 = null;
@@ -521,6 +542,11 @@ const topModel = await ev(`(async () => {
     }
     f2 = { envSource: e2 && e2.source, nx: e2 && e2.grid && e2.grid.nx, ny: e2 && e2.grid && e2.grid.ny,
       persons: st2 && st2.persons ? st2.persons.length : -1, labels: exitLabels(st2), vis };
+    // V3-13：平面图跟随教学楼模型驱动（F1~F4 标签/缩略条/模型驱动标识）
+    await openPlanTab();
+    await waitFor(() => txt('fi-floor').indexOf('F2') >= 0 && txt('floor-label') === 'F2' &&
+      document.querySelectorAll('#floor-thumb-strip canvas').length === 4, 5000);
+    planF2 = planNow();
     floorSel.value = '1'; floorSel.dispatchEvent(new Event('change', { bubbles: true }));
     let st1 = null, e1 = null;
     for (let i = 0; i < 50; i++) {
@@ -532,6 +558,22 @@ const topModel = await ev(`(async () => {
       if (st1 && exitLabels(st1).some(x => x.indexOf('正面') >= 0)) break;
     }
     floorBack = { envSource: e1 && e1.source, labels: exitLabels(st1), persons: st1 && st1.persons ? st1.persons.length : -1 };
+    await openPlanTab();
+    await waitFor(() => txt('fi-floor').indexOf('F1') >= 0 && txt('floor-label') === 'F1', 5000);
+    planF1 = planNow();
+    // V3-13：平面图自己的楼层按钮（▲/▼ 与缩略条）驱动教学楼楼层切换并等待 /state 出口标签变化
+    const upBtn = document.getElementById('floor-up');
+    if (upBtn) {
+      upBtn.click();
+      await waitStateExitLabel('楼梯', 10000);
+      planStepUp = planNow();
+      const downBtn = document.getElementById('floor-down');
+      if (downBtn) {
+        downBtn.click();
+        await waitStateExitLabel('正面', 10000);
+        planStepBack = planNow();
+      }
+    }
   }
   // V3-10：全楼逐层汇总（按钮 → /buildingSummary → 面板 4 行 + 112 人）
   let summary = null;
@@ -552,6 +594,40 @@ const topModel = await ev(`(async () => {
       if (closeBtn) closeBtn.click();
     }
   }
+  // V3-13：折展全楼同场平面（🧬 全楼同场 → /buildingAllPlan → 回放时间轴 0→终帧）
+  const countDrawn = () => {
+    try {
+      const c = document.getElementById('minimap');
+      if (!c) return 0;
+      const ctx = c.getContext('2d');
+      const im = ctx.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < im.length; i += 16) {
+        if (im[i] + im[i + 1] + im[i + 2] > 90) n++;
+      }
+      return n;
+    } catch (e) { return -1; }
+  };
+  const foldedBtn = document.getElementById('btn-folded-plan');
+  if (foldedBtn) {
+    foldedBtn.click();
+    await waitFor(() => { const pd = window.__planDebug ? window.__planDebug() : null; return !!(pd && pd.foldedMode && pd.foldedFrameCount > 0); }, 30000);
+    await new Promise(r => setTimeout(r, 250));
+    const start = planNow();
+    const startDrawn = countDrawn();
+    const slider = document.getElementById('folded-plan-slider');
+    if (slider) {
+      slider.value = slider.max;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(r => setTimeout(r, 400));
+    }
+    const end = planNow();
+    const endDrawn = countDrawn();
+    folded = { start, end, startDrawn, endDrawn, label: txt('folded-plan-label'), legend: txt('folded-plan-legend'), title: txt('minimap-title') };
+    const exBtn = document.getElementById('folded-plan-exit');
+    if (exBtn) { exBtn.click(); await new Promise(r => setTimeout(r, 400)); }
+    foldedExit = planNow();
+  }
   s.value = 'building'; s.dispatchEvent(new Event('change', { bubbles: true }));
   for (let i = 0; i < 40; i++) {
     await new Promise(r => setTimeout(r, 200));
@@ -560,7 +636,7 @@ const topModel = await ev(`(async () => {
   }
   let envBack = null;
   try { envBack = await (await fetch('/environment', { cache: 'no-store' })).json(); } catch (e) {}
-  return JSON.stringify({ ok: true, opts, floorOpts, f2, floorBack, summary, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null,
+  return JSON.stringify({ ok: true, opts, floorOpts, f2, floorBack, planF2, planF1, planStepUp, planStepBack, folded, foldedExit, summary, labelTeaching, srcTeaching, labelBack: label(), info: window.__stageInfo ? window.__stageInfo() : null,
     envT: envT ? { source: envT.source, nx: envT.grid && envT.grid.nx, ny: envT.grid && envT.grid.ny, obs: envT.grid && envT.grid.obstacleCount, modelUrl: envT.render && envT.render.modelUrl } : null,
     exitLabelsT: exitLabels(stT),
     personsT: stT && stT.persons ? stT.persons.length : -1,
@@ -630,6 +706,32 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
         tm.summary.text.indexOf('全楼同场微观耦合') >= 0 && tm.summary.text.indexOf('同场撤离完成') >= 0 &&
         tm.summary.text.indexOf('撤离 112/112') >= 0 && tm.summary.text.indexOf('F4 出生 28/28') >= 0,
         JSON.stringify(tm.summary ? { rows: tm.summary.rows, text: tm.summary.text.slice(0, 320) } : null));
+      // V3-13：平面图跟上模型驱动（F1~F4 标签/缩略条/平面图楼层按钮）与折展全楼同场回放
+      push('top-model-plan-follows-f2', tm.ok && tm.planF2 && tm.planF2.modelDriven === true &&
+        tm.planF2.fiFloor.indexOf('F2') >= 0 && tm.planF2.floorLabel === 'F2' &&
+        tm.planF2.thumbs === 4 && tm.planF2.thumbCount === 4 && tm.planF2.modelTag.indexOf('模型驱动') >= 0 &&
+        tm.planF2.fiExits === '2',
+        JSON.stringify(tm.planF2));
+      push('top-model-plan-follows-f1', tm.ok && tm.planF1 && tm.planF1.fiFloor.indexOf('F1') >= 0 &&
+        tm.planF1.floorLabel === 'F1' && tm.planF1.thumbs === 4 && tm.planF1.fiExits === '4',
+        JSON.stringify(tm.planF1));
+      push('top-model-plan-floor-controls', tm.ok &&
+        tm.planStepUp && tm.planStepUp.floorSel === '2' && tm.planStepUp.fiFloor.indexOf('F2') >= 0 &&
+        tm.planStepUp.floorLabel === 'F2' &&
+        tm.planStepBack && tm.planStepBack.floorSel === '1' && tm.planStepBack.fiFloor.indexOf('F1') >= 0 &&
+        tm.planStepBack.floorLabel === 'F1',
+        JSON.stringify({ up: tm.planStepUp, back: tm.planStepBack }));
+      push('top-model-folded-plan', tm.ok && tm.folded && tm.folded.start && tm.folded.end &&
+        tm.folded.start.foldedMode === true && tm.folded.start.foldedAvailable === true &&
+        tm.folded.start.foldedFrameCount > 100 && tm.folded.start.foldedGridLabel.indexOf('59×124') >= 0 &&
+        tm.folded.end.foldedMode === true && tm.folded.end.foldedEvac === 112 && tm.folded.end.foldedActive === 0 &&
+        tm.folded.startDrawn > 500 && tm.folded.endDrawn > 200 &&
+        (tm.folded.label || '').indexOf('撤离 112/112') >= 0 &&
+        (tm.folded.legend || '').indexOf('楼梯井') >= 0 && (tm.folded.legend || '').indexOf('F4') >= 0,
+        JSON.stringify(tm.folded));
+      push('top-model-folded-plan-exit', tm.ok && tm.foldedExit && tm.foldedExit.foldedMode === false &&
+        tm.foldedExit.fiFloor.indexOf('F1') >= 0 && tm.foldedExit.floorLabel === 'F1',
+        JSON.stringify(tm.foldedExit));
     } else {
       // 旧引擎没有 /scenarios 与 /loadScenario：顶栏选教学楼只换渲染器，网格保持原样（明确降级）
       push('top-model-legacy-render-only', tm.ok && tm.envT && tm.envT.source !== 'blender-plan', JSON.stringify(tm.envT));

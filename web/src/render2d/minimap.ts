@@ -69,6 +69,9 @@ export interface FloorLayerOpts {
   dim?: number
   range?: { bottom: number; top: number } | null
   tint?: string | null
+  /** V3-13：折展全楼模式下按「出生楼层」给人员着色（personFloors 与 persons 等长） */
+  personFloors?: number[]
+  personColors?: string[]
 }
 
 export function rangeOfDisplayZ(ranges: FloorRange[], z: number): FloorRange | null {
@@ -277,8 +280,11 @@ export function drawFloorLayer(
       const pz = p[2]
       if (zInThisFloor(pz)) {
         const kl = pk && typeof pk[pi] === 'number' ? pk[pi] : -1
-        ctx.fillStyle =
-          kl === 1
+        const fl = opts.personFloors ? opts.personFloors[pi] : 0
+        const floorColor = opts.personColors && fl > 0 ? opts.personColors[fl] : ''
+        ctx.fillStyle = floorColor
+          ? floorColor
+          : kl === 1
             ? `rgba(60,220,120,${dim})`
             : kl === 0
               ? `rgba(80,160,255,${dim})`
@@ -331,6 +337,14 @@ export function drawCameraMarker(
   ctx.restore()
 }
 
+export interface FoldedOverlay {
+  floors: { floor: number; y0: number; y1: number }[]
+  stairWells: { x: number; y: number; w: number; h: number; label?: string }[]
+  personFloors?: number[]
+  /** 下标 = 出生楼层（1..4），颜色按楼层区分 */
+  personColors?: string[]
+}
+
 export interface MinimapRuntime {
   data: PlanData
   view: PlanView
@@ -341,6 +355,8 @@ export interface MinimapRuntime {
   hover: { x: number; y: number } | null
   voxelSize: number
   cam: CamInfo | null
+  /** V3-13：折展全楼同场平面（四层纵向展开）的楼层条带/楼梯井/人员出生楼层着色 */
+  folded?: FoldedOverlay | null
 }
 
 /** 建筑四角坐标参考标记（与 3D 对照） */
@@ -525,6 +541,17 @@ function drawLayers(
   ctx.translate(view.offsetX, view.offsetY)
   ctx.scale(view.scale, view.scale)
 
+  // V3-13：折展全楼模式下先铺两条贯通四层的楼梯井高亮（在墙体/人员之下）
+  if (rt.folded) {
+    for (const sw of rt.folded.stairWells || []) {
+      ctx.fillStyle = 'rgba(0, 190, 255, 0.14)'
+      ctx.fillRect(sw.x * cellW, sw.y * cellH, sw.w * cellW, sw.h * cellH)
+      ctx.strokeStyle = 'rgba(0, 210, 255, 0.45)'
+      ctx.lineWidth = 1 / view.scale
+      ctx.strokeRect(sw.x * cellW, sw.y * cellH, sw.w * cellW, sw.h * cellH)
+    }
+  }
+
   if (rt.options.overlay && rt.floors.length > 1) {
     const floorCount = rt.floors.length
     const offsetStep = Math.max(overlayOffsetStep, Math.min(cellW, cellH) * (overlayOffsetStep > 4 ? 0.8 : 0.5))
@@ -565,9 +592,48 @@ function drawLayers(
     ctx,
     canvas,
     zSlice,
-    { walls: true, smoke: true, fire: true, exits: true, sources: true, persons: true, dim: 1.0, range: curRange },
+    {
+      walls: true,
+      smoke: true,
+      fire: true,
+      exits: true,
+      sources: true,
+      persons: true,
+      dim: 1.0,
+      range: curRange,
+      personFloors: rt.folded ? rt.folded.personFloors : undefined,
+      personColors: rt.folded ? rt.folded.personColors : undefined
+    },
     data
   )
+
+  // V3-13：折展全楼模式——楼层分隔线与 F1~F4 标签（位置按折叠行带划分）
+  if (rt.folded) {
+    const bands = rt.folded.floors || []
+    for (let bi = 0; bi < bands.length; bi++) {
+      const b = bands[bi]
+      if (bi > 0) {
+        ctx.strokeStyle = 'rgba(160, 190, 240, 0.55)'
+        ctx.lineWidth = 1.2 / view.scale
+        ctx.setLineDash([4 / view.scale, 3 / view.scale])
+        ctx.beginPath()
+        ctx.moveTo(0, b.y0 * cellH)
+        ctx.lineTo(w * cellW, b.y0 * cellH)
+        ctx.stroke()
+        ctx.setLineDash([])
+      }
+      const fs = 12 / view.scale
+      const tx = 3 * cellW
+      const ty = (b.y0 + 3.2) * cellH
+      ctx.fillStyle = 'rgba(5, 10, 20, 0.72)'
+      ctx.fillRect(tx - 2 / view.scale, ty - fs * 0.85, 30 / view.scale, fs * 1.15)
+      ctx.fillStyle = '#dbe8ff'
+      ctx.font = `bold ${fs}px sans-serif`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.fillText('F' + b.floor, tx, ty - fs * 0.8)
+    }
+  }
 
   // 网格线
   if (rt.options.grid && cellW * view.scale > 4) {
@@ -654,10 +720,11 @@ export function drawMinimap(ctx: CanvasRenderingContext2D, canvas: { width: numb
 
   drawLayers(ctx, canvas, rt, zSlice, curRange, view, 3)
 
-  // 相机位置/朝向（屏幕空间）
-  drawCameraMarker(ctx, w, h, W, H, view, rt.cam)
-
-  drawCornerMarkers(ctx, w, h, cell, view, false)
+  // 相机位置/朝向（屏幕空间）——折展全楼平面与 3D 相机无关，不画
+  if (!rt.folded) {
+    drawCameraMarker(ctx, w, h, W, H, view, rt.cam)
+    drawCornerMarkers(ctx, w, h, cell, view, false)
+  }
 
   // 悬停高亮
   if (rt.hover) {
@@ -697,9 +764,10 @@ export function drawZoomMap(
 
   drawLayers(ctx, canvas, rt, zSlice, curRange, zoomView, 4)
 
-  drawCameraMarker(ctx, w, h, W, H, zoomView, rt.cam)
-
-  drawCornerMarkers(ctx, w, h, cell, zoomView, true)
+  if (!rt.folded) {
+    drawCameraMarker(ctx, w, h, W, H, zoomView, rt.cam)
+    drawCornerMarkers(ctx, w, h, cell, zoomView, true)
+  }
 
   if (zoomHover) {
     const sx = zoomHover.x * cell * zoomView.scale + zoomView.offsetX

@@ -24,11 +24,19 @@ import {
   minimapClick,
   minimapHover,
   minimapLeave,
-  openZoomModal
+  openZoomModal,
+  toggleFoldedPlan,
+  foldedTogglePlay,
+  foldedSeek
 } from '@/stores/plan'
 import PlanZoomModal from '@/components/PlanZoomModal.vue'
 
 const minimapRef = ref<HTMLCanvasElement | null>(null)
+
+function onFoldedSeek(e: Event): void {
+  const v = Number((e.target as HTMLInputElement | null)?.value || '0')
+  foldedSeek(v)
+}
 
 onMounted(() => {
   setMinimapCanvas(minimapRef.value)
@@ -54,7 +62,66 @@ onBeforeUnmount(() => {
       <span class="fi-item">👥 人员: <strong id="fi-persons">{{ planUi.fiPersons }}</strong></span>
       <span class="fi-item">🚪 出口: <strong id="fi-exits">{{ planUi.fiExits }}</strong></span>
       <span class="fi-item" id="fi-status-wrap">⚠️ 状态: <strong id="fi-status" :class="planUi.fiStatusClass">{{ planUi.fiStatus }}</strong></span>
+      <span v-if="planUi.modelDriven" id="fi-model-tag" class="fi-item" title="平面图已联动 Blender 教学楼模型驱动场景（F1~F4 与顶栏/3D 同步）">🏫 模型驱动 · 4 层</span>
+      <button
+        v-if="planUi.foldedAvailable"
+        id="btn-folded-plan"
+        :disabled="planUi.foldedLoading"
+        :title="planUi.foldedMode ? '退出折展全楼同场平面，返回当前楼层' : '查看折展全楼同场平面（四层 59×124 单网格 + 112 人回放）'"
+        style="margin-left: auto; padding: 3px 10px; border-radius: 6px; border: 1px solid #4a90d9; background: #eaf3ff; color: #1a5fb4; cursor: pointer; font-size: 11px; font-weight: 600;"
+        @click="toggleFoldedPlan"
+      >
+        {{ planUi.foldedMode ? '↩ 返回楼层' : planUi.foldedLoading ? '⏳ 生成全楼…' : '🧬 全楼同场' }}
+      </button>
     </div>
+    <!-- ★ V3-13：折展全楼同场回放控制条 -->
+    <div
+      v-if="planUi.foldedMode"
+      id="folded-plan-bar"
+      style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 8px; margin-bottom: 4px; border-radius: 8px; border: 1px solid rgba(100, 160, 255, 0.3); background: rgba(20, 35, 65, 0.85); font-size: 11px; color: #bcd;"
+    >
+      <button
+        id="folded-plan-play"
+        style="padding: 2px 9px; border-radius: 5px; border: 1px solid #4a90d9; background: #eaf3ff; color: #1a5fb4; cursor: pointer; font-weight: 600;"
+        @click="foldedTogglePlay"
+      >
+        {{ planUi.foldedPlaying ? '⏸ 暂停' : '▶ 播放' }}
+      </button>
+      <input
+        id="folded-plan-slider"
+        type="range"
+        min="0"
+        :max="Math.max(0, planUi.foldedFrameCount - 1)"
+        :value="planUi.foldedFrameIdx"
+        style="flex: 1 1 160px; min-width: 120px;"
+        @input="onFoldedSeek"
+      />
+      <span id="folded-plan-label" style="white-space: nowrap;">
+        t={{ planUi.foldedTime }} s · 在场 {{ planUi.foldedActive }} · 撤离 {{ planUi.foldedEvac }}/{{ planUi.foldedAgents }}（完成 {{ planUi.foldedFinalTime.toFixed(1) }} s）
+      </span>
+      <button
+        id="folded-plan-exit"
+        style="padding: 2px 8px; border-radius: 5px; border: 1px solid #6b7f9e; background: transparent; color: #bcd; cursor: pointer;"
+        @click="toggleFoldedPlan"
+      >
+        ✕ 退出全楼
+      </button>
+    </div>
+    <div
+      v-if="planUi.foldedMode"
+      id="folded-plan-legend"
+      style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 8px; margin-bottom: 4px; font-size: 10px; color: #8fa8c8;"
+    >
+      <span>折展全楼 {{ planUi.foldedGridLabel }} · {{ planUi.foldedFrameCount }} 帧</span>
+      <span style="color: #ffd54f;">● F1</span>
+      <span style="color: #4fc3f7;">● F2</span>
+      <span style="color: #81c784;">● F3</span>
+      <span style="color: #e57373;">● F4</span>
+      <span style="color: #00c8ff;">▮ 楼梯井</span>
+      <span style="color: #4caf50;">● 出口</span>
+      <span>人员按出生楼层着色；已撤离/失能不再绘制；无烟火（仅楼梯/出口流量耦合）</span>
+    </div>
+    <div v-if="planUi.foldedError" id="folded-plan-error" style="color: #ff8a80; font-size: 11px; padding: 2px 6px;">{{ planUi.foldedError }}</div>
     <div class="plan-body">
       <!-- ★ 楼层缩略条（点击直跳楼层） -->
       <div id="floor-thumb-strip" :style="{ display: planUi.thumbShow ? 'flex' : 'none' }">
@@ -75,8 +142,8 @@ onBeforeUnmount(() => {
       <!-- ★ 小地图（主图） -->
       <div id="minimap-container">
         <div id="minimap-title">
-          <span>◉ FLOOR PLAN</span>
-          <div id="floor-controls">
+          <span>{{ planUi.foldedMode ? '🧬 FOLDED WHOLE BUILDING · ' + planUi.foldedGridLabel : '◉ FLOOR PLAN' }}</span>
+          <div id="floor-controls" v-show="!planUi.foldedMode">
             <button id="floor-down" title="下一层" @click="floorStep(-1)">▼</button>
             <span id="floor-label">{{ planUi.floorLabel }}</span>
             <button id="floor-up" title="上一层" @click="floorStep(1)">▲</button>

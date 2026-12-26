@@ -100,6 +100,13 @@ const geometry = {
   nx: NX,
   ny: NY,
   folded: true,
+  foldedLayout: {
+    floors: FLOORS.map((f) => ({ floor: f.n, y0: (f.n - 1) * LOCAL_NY, y1: f.n * LOCAL_NY })),
+    stairWells: [
+      { x: 1, y: 0, w: 2, h: NY, label: '左侧楼梯井' },
+      { x: 55, y: 0, w: 2, h: NY, label: '右侧楼梯井' }
+    ]
+  },
   obstacles: obstacleRows,
   exits: exits.map((e) => ({ exitId: e.exitId, label: e.label, cells: e.cells })),
   fireCell: fire,
