@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * AI 分析页（#rpPageAi）：态势分析 + 在线指挥员 + 全楼同场诊断 + 场景生成器四块。
+ * AI 分析页（#rpPageAi）：态势分析 + 在线指挥员 + 全楼同场诊断 + 仿真复盘报告 + 场景生成器五块。
  *
  * 渲染文案/样式/元素 id 与旧页 8.5~8.7 逐项对齐（e2e 依赖 llmBadge / llmHead / llmHint / llmAdvice /
  * llmSituation / llmRisks / llmSuggestions / cmdBadge / cmd-mode-btn / cmdHead / cmdHint / cmdStatus /
  * genBadge / genReq / genBtn / genStatus / genHint / genHistory / genList /
- * reviewBadge / reviewBtn / reviewStatus / reviewHint / reviewResult / reviewDigestBox / reviewDigestPre 等 DOM 契约）。
+ * reviewBadge / reviewBtn / reviewStatus / reviewHint / reviewResult / reviewDigestBox / reviewDigestPre /
+ * debriefBadge / debriefBtn / debriefStatus / debriefHint / debriefResult / debriefDigestBox / debriefDigestPre 等 DOM 契约）。
  * 旧页用 innerHTML 拼接的片段（风险列表、建议卡片、指挥状态、生成过程）这里同样用计算后的 HTML 渲染，保证输出一致。
  */
 import { computed, ref } from 'vue'
@@ -23,7 +24,10 @@ import {
   setCommanderMode,
   runGenerate,
   loadGeneratedScenario,
-  runBuildingReview
+  runBuildingReview,
+  runDebrief,
+  debriefVerdictLabel,
+  debriefVerdictColor
 } from '@/stores/llm'
 
 // ================================================================ 分析师
@@ -441,6 +445,166 @@ function onReviewClick(): void {
   void runBuildingReview()
 }
 
+// ================================================================ 仿真复盘报告（V3-15）
+const debriefState = computed(() => llm.debrief.state)
+const dData = computed(() => llm.debrief.data)
+const debriefEnabled = computed(() => !!(debriefState.value && debriefState.value.enabled))
+
+const debriefBadgeText = computed(() => {
+  if (llm.unsupported) return '不支持'
+  const st = debriefState.value
+  if (!st) return '--'
+  if (st.engineUnsupported) return '不支持'
+  if (llm.debrief.busy) return '复盘中…'
+  if (!debriefEnabled.value) return '未配置'
+  return dData.value && dData.value.review ? '已完成' : '可用'
+})
+
+const debriefBadgeColor = computed(() => {
+  if (llm.unsupported) return '#9cf'
+  const st = debriefState.value
+  if (st && st.engineUnsupported) return '#9cf'
+  if (llm.debrief.busy) return '#9cf'
+  if (dData.value && dData.value.review) {
+    return debriefVerdictColor(dData.value.review.verdict)
+  }
+  if (!debriefEnabled.value) return '#fa6'
+  return '#9cf'
+})
+
+const debriefBtnDisabled = computed(() => llm.unsupported || llm.debrief.busy || !debriefEnabled.value)
+const debriefBtnStyle = computed(() => ({
+  fontSize: '12px',
+  padding: '3px 10px',
+  cursor: debriefBtnDisabled.value ? 'default' : 'pointer',
+  opacity: debriefBtnDisabled.value ? 0.45 : 1
+}))
+
+const debriefStatus = computed<{ text: string; color: string }>(() => {
+  if (llm.unsupported) return { text: '当前引擎不支持复盘报告', color: '#fa6' }
+  const st = debriefState.value
+  if (st && st.engineUnsupported) return { text: '当前引擎不支持复盘报告', color: '#fa6' }
+  return { text: llm.debrief.statusText, color: llm.debrief.statusColor }
+})
+
+const debriefHint = computed<{ text: string; color: string }>(() => {
+  if (llm.unsupported) return { text: llmUnsupportedMessage(), color: '#fa6' }
+  const st = debriefState.value
+  if (st && st.engineUnsupported) {
+    return { text: st.hint || '当前引擎不支持仿真复盘报告：请切到新引擎 SimEngine（8089）。', color: '#fa6' }
+  }
+  if (st && !debriefEnabled.value) {
+    return { text: st.hint || '未配置 LLM：请检查 config/llm.properties。', color: '#fa6' }
+  }
+  return { text: (st && st.hint) || '', color: '#888' }
+})
+
+const debriefHead = computed(() => {
+  if (llm.unsupported) return ''
+  const d = dData.value
+  const bits: string[] = []
+  if (d) {
+    if (d.scenarioId) bits.push('场景 ' + d.scenarioId)
+    if ((d.latencyMs ?? 0) > 0) bits.push(((d.latencyMs as number) / 1000).toFixed(1) + 's')
+    if (d.attempts) bits.push(d.attempts + ' 轮')
+    if (d.model) bits.push(d.model)
+    if (d.at) bits.push(new Date(d.at as number).toLocaleTimeString())
+  }
+  const rs = debriefState.value && debriefState.value.runStatus
+  if (rs && rs.loaded) {
+    bits.push(rs.finalized ? '已收尾' : (rs.terminated ? '已终止未保存' : '进行中/未收尾'))
+  }
+  return bits.join(' · ') || '尚未复盘'
+})
+
+const debriefResultHtml = computed(() => {
+  if (llm.unsupported) {
+    return '<span style="color:#fa6;">当前引擎不支持仿真复盘报告：请切到新引擎 SimEngine（8089）。</span>'
+  }
+  const st = debriefState.value
+  if (st && st.engineUnsupported) {
+    return '<span style="color:#fa6;">当前引擎不支持仿真复盘报告：请切到新引擎 SimEngine（8089）。</span>'
+  }
+  const d = dData.value
+  if (!d || !d.ok || !d.review) {
+    return '<span style="color:#8ab;">尚未复盘：点击「生成复盘报告」（未收尾时生成阶段性复盘；收尾并保存后含 output.json 指标）。</span>'
+  }
+  const rv = d.review
+  const rvColor = debriefVerdictColor(rv.verdict)
+  const html: string[] = []
+  const dg = (d.digest || {}) as { run?: { finalized?: boolean } }
+  if (dg.run && dg.run.finalized === false) {
+    html.push('<div style="color:#fa6; font-size:11px; margin:2px 0;">⚠ 本次运行尚未收尾/保存：这是阶段性复盘，未包含 output.json 最终指标。</div>')
+  }
+  html.push(
+    '<div style="margin:2px 0;"><span style="color:' + rvColor + '; border:1px solid ' + rvColor +
+      '; border-radius:3px; padding:0 4px; font-size:11px;">' +
+      llmEsc(debriefVerdictLabel(rv.verdict)) + '</span> ' +
+      '<span style="color:#dde;">' + llmEsc(rv.summary || '') + '</span></div>'
+  )
+  const strengths = rv.strengths || []
+  if (strengths.length) {
+    html.push('<div style="color:#3cdc78; margin:4px 0 2px;">有效环节（' + strengths.length + '）：</div>')
+    html.push('<ul style="margin:0 0 4px 16px; padding:0;">')
+    strengths.forEach((s) => html.push('<li style="margin:1px 0; color:#cfe;">' + llmEsc(s) + '</li>'))
+    html.push('</ul>')
+  }
+  const problems = rv.problems || []
+  if (problems.length) {
+    html.push('<div style="color:#fa6; margin:4px 0 2px;">问题（' + problems.length + '）：</div>')
+    problems.forEach((p) => {
+      html.push(
+        '<div style="border:1px solid #3a4a5a; border-radius:6px; padding:5px 6px; margin:3px 0; background:rgba(45,35,30,0.45);">' +
+          '<b style="color:#fcc;">' + llmEsc(p.issue || '') + '</b>' +
+          (p.evidence ? '<div style="font-size:11px; color:#bcd; margin-top:2px;">依据：' + llmEsc(p.evidence) + '</div>' : '') +
+          (p.impact ? '<div style="font-size:11px; color:#8ab; margin-top:2px;">影响：' + llmEsc(p.impact) + '</div>' : '') +
+          '</div>'
+      )
+    })
+  }
+  const rs = rv.recommendations || []
+  if (rs.length) {
+    html.push('<div style="color:#9cf; margin:4px 0 2px;">改进建议（只读参考，' + rs.length + ' 条）：</div>')
+    rs.forEach((r) => {
+      const pc = r.priority === 'high' ? '#f66' : r.priority === 'medium' ? '#fa6' : '#9cf'
+      const pct = typeof r.confidence === 'number' ? Math.round(r.confidence * 100) + '%' : ''
+      html.push(
+        '<div style="border:1px solid #3a4a5a; border-radius:6px; padding:6px; margin:4px 0; background:rgba(30,45,60,0.6);">' +
+          '<div style="display:flex; gap:6px; align-items:center;">' +
+          '<span style="font-size:11px; color:' + pc + '; border:1px solid ' + pc + '; border-radius:3px; padding:0 4px;">' +
+          (REVIEW_PRI_LABEL[r.priority || 'medium'] || '中') + '</span>' +
+          '<b style="color:#cfe;">' + llmEsc(r.target || '本次运行') + '</b>' +
+          '<span style="flex:1;"></span>' +
+          (pct ? '<span style="font-size:11px; color:#8ab;">置信 ' + pct + '</span>' : '') +
+          '</div>' +
+          '<div style="color:#dde; margin-top:3px;">' + llmEsc(r.action || '') + '</div>' +
+          (r.reason ? '<div style="color:#bcd; margin-top:2px; font-size:11px;">依据：' + llmEsc(r.reason) + '</div>' : '') +
+          (r.expectedEffect
+            ? '<div style="color:#89a; margin-top:2px; font-size:11px;">预期：' + llmEsc(r.expectedEffect) + '</div>'
+            : '') +
+          '</div>'
+      )
+    })
+  }
+  const exps = rv.nextExperiments || []
+  if (exps.length) {
+    html.push('<div style="color:#9cf; margin:4px 0 2px;">下一轮对照实验（参数化设想，未执行）：</div>')
+    html.push('<ul style="margin:0 0 4px 16px; padding:0;">')
+    exps.forEach((s) => html.push('<li style="margin:1px 0; color:#cfe;">' + llmEsc(s) + '</li>'))
+    html.push('</ul>')
+  }
+  return html.join('')
+})
+
+const debriefDigestText = computed(() => {
+  const g = dData.value && dData.value.digest
+  return g ? JSON.stringify(g, null, 1) : ''
+})
+
+function onDebriefClick(): void {
+  void runDebrief()
+}
+
 // ================================================================ 场景生成器
 const genReq = ref('')
 const gState = computed(() => llm.gen.state)
@@ -599,6 +763,33 @@ void CMD_MODES
           id="reviewDigestPre"
           style="white-space: pre-wrap; word-break: break-all; font-size: 11px; color: #8ab; max-height: 200px; overflow: auto; margin: 4px 0 0 0;"
         >{{ reviewDigestText }}</pre>
+      </details>
+
+      <!-- ★ V3-15 仿真复盘报告（只读；最新局面 + output.json 指标 + 干预记录 + 指挥状态） -->
+      <hr style="border: none; border-top: 1px solid #2e3f50; margin: 8px 0;" />
+      <h3>
+        🧾 仿真复盘报告
+        <span
+          id="debriefBadge"
+          style="margin-left: 6px; font-size: 11px; font-weight: normal;"
+          :style="{ color: debriefBadgeColor }"
+        >{{ debriefBadgeText }}</span>
+      </h3>
+      <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;">
+        <button id="debriefBtn" :disabled="debriefBtnDisabled" :style="debriefBtnStyle" @click="onDebriefClick">
+          📝 生成复盘报告
+        </button>
+        <span id="debriefHead" style="font-size: 11px; color: #9cf;">{{ debriefHead }}</span>
+      </div>
+      <div id="debriefStatus" style="font-size: 11px;" :style="{ color: debriefStatus.color }">{{ debriefStatus.text }}</div>
+      <div id="debriefHint" style="font-size: 11px; line-height: 1.5;" :style="{ color: debriefHint.color }">{{ debriefHint.text }}</div>
+      <div id="debriefResult" style="font-size: 12px; line-height: 1.5; margin-top: 4px;" v-html="debriefResultHtml"></div>
+      <details id="debriefDigestBox" style="margin-top: 6px; font-size: 12px; color: #8ab;">
+        <summary style="cursor: pointer;">📄 模型看到的复盘摘要</summary>
+        <pre
+          id="debriefDigestPre"
+          style="white-space: pre-wrap; word-break: break-all; font-size: 11px; color: #8ab; max-height: 200px; overflow: auto; margin: 4px 0 0 0;"
+        >{{ debriefDigestText }}</pre>
       </details>
 
       <!-- ★ V1.3 M6 AI 场景生成器 -->

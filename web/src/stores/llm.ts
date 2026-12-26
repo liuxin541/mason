@@ -234,6 +234,67 @@ export interface BuildingReviewState {
   last?: BuildingReviewData | null
 }
 
+// ---------------------------------------------------------------- 仿真复盘报告（V3-15）：GET/POST /llm/debrief
+export interface DebriefProblem {
+  issue?: string
+  evidence?: string
+  impact?: string
+}
+
+export interface DebriefRecommendation {
+  priority?: string
+  target?: string
+  action?: string
+  reason?: string
+  expectedEffect?: string
+  confidence?: number
+}
+
+export interface DebriefReview {
+  verdict?: string
+  summary?: string
+  strengths?: string[]
+  problems?: DebriefProblem[]
+  recommendations?: DebriefRecommendation[]
+  nextExperiments?: string[]
+}
+
+export interface DebriefRunStatus {
+  loaded?: boolean
+  finalized?: boolean
+  terminated?: boolean
+  step?: number
+  time?: number
+  terminationReason?: string
+}
+
+export interface DebriefData {
+  ok?: boolean
+  enabled?: boolean
+  status?: string
+  scenarioId?: string
+  engineUnsupported?: boolean
+  hint?: string
+  error?: string
+  model?: string
+  latencyMs?: number
+  attempts?: number
+  at?: number
+  review?: DebriefReview | null
+  digest?: unknown
+  runStatus?: DebriefRunStatus
+  last?: DebriefData | null
+}
+
+export interface DebriefState {
+  enabled?: boolean
+  engineUnsupported?: boolean
+  scenarioId?: string
+  hint?: string
+  runStatus?: DebriefRunStatus
+  last?: DebriefData | null
+}
+
 // ---------------------------------------------------------------- 状态
 export const llm = reactive({
   /** 当前引擎不提供 /llm（三面板统一降级） */
@@ -261,6 +322,13 @@ export const llm = reactive({
     busy: false,
     statusText: '尚未诊断',
     statusColor: '#9cf'
+  },
+  debrief: {
+    state: null as DebriefState | null,
+    data: null as DebriefData | null,
+    busy: false,
+    statusText: '尚未复盘',
+    statusColor: '#9cf'
   }
 })
 
@@ -277,6 +345,11 @@ export function resetLlmOnEngineSwitch(): void {
   llm.review.busy = false
   llm.review.statusText = '尚未诊断'
   llm.review.statusColor = '#9cf'
+  llm.debrief.state = null
+  llm.debrief.data = null
+  llm.debrief.busy = false
+  llm.debrief.statusText = '尚未复盘'
+  llm.debrief.statusColor = '#9cf'
 }
 
 // ---------------------------------------------------------------- 分析师：GET /llm/advice/latest
@@ -318,6 +391,7 @@ export async function pollAnalystOnce(): Promise<void> {
     llm.unsupported = false
     void pollCommanderOnce()
     void pollGeneratorOnce()
+    void pollDebriefOnce()
   }
   renderAnalyst(d as AnalystData)
 }
@@ -604,6 +678,157 @@ export async function runBuildingReview(): Promise<void> {
     llm.review.statusColor = '#f88'
     llm.review.statusText = `诊断请求失败：${e}`
     addLog(`全楼同场 AI 诊断请求失败：${e}`, 'error')
+  }
+}
+
+// ---------------------------------------------------------------- 仿真复盘报告（V3-15）：GET/POST /llm/debrief
+const DEBRIEF_VERDICT_LABEL: Record<string, string> = {
+  success: '成功',
+  partial: '部分成功',
+  failed: '失败',
+  inconclusive: '数据不足/阶段性'
+}
+const DEBRIEF_VERDICT_COLOR: Record<string, string> = {
+  success: '#3cdc78',
+  partial: '#fa6',
+  failed: '#f88',
+  inconclusive: '#9cf'
+}
+
+export function debriefVerdictLabel(v?: string): string {
+  return DEBRIEF_VERDICT_LABEL[v || ''] || '数据不足/阶段性'
+}
+
+export function debriefVerdictColor(v?: string): string {
+  return DEBRIEF_VERDICT_COLOR[v || ''] || '#9cf'
+}
+
+function debriefDoneStatus(d: DebriefData): void {
+  const bits: string[] = []
+  const verdict = d.review && d.review.verdict ? d.review.verdict : ''
+  bits.push(debriefVerdictLabel(verdict))
+  if ((d.latencyMs ?? 0) > 0) bits.push(((d.latencyMs as number) / 1000).toFixed(1) + 's')
+  if (d.model) bits.push(d.model)
+  if (d.attempts) bits.push(d.attempts + ' 轮')
+  llm.debrief.statusColor = debriefVerdictColor(verdict)
+  llm.debrief.statusText = '复盘完成（' + bits.join(' · ') + '）'
+}
+
+export async function pollDebriefOnce(): Promise<void> {
+  if (llm.unsupported) return
+  try {
+    const r = await fetchText('/llm/debrief', { timeoutMs: 6000 })
+    let d: unknown = null
+    try {
+      d = JSON.parse(r.text)
+    } catch {
+      d = null
+    }
+    if (!d || typeof d !== 'object' || !('enabled' in d || 'engineUnsupported' in d)) {
+      // /llm/debrief 非 JSON（无 /llm 的一体化引擎回退首页 HTML）→ 与分析师一致的统一降级
+      markUnsupported()
+      llm.debrief.state = {
+        enabled: false,
+        engineUnsupported: true,
+        scenarioId: '',
+        hint: llmUnsupportedMessage(),
+        runStatus: { loaded: false },
+        last: null
+      }
+      llm.debrief.data = null
+      llm.debrief.statusText = '当前引擎不支持复盘报告'
+      llm.debrief.statusColor = '#fa6'
+      return
+    }
+    const st = d as DebriefState
+    llm.debrief.state = {
+      enabled: !!st.enabled,
+      engineUnsupported: !!st.engineUnsupported,
+      scenarioId: st.scenarioId || '',
+      hint: st.hint || '',
+      runStatus: st.runStatus || { loaded: false },
+      last: st.last || null
+    }
+    if (st.engineUnsupported) {
+      if (!llm.debrief.busy) {
+        llm.debrief.statusText = '当前引擎不支持复盘报告'
+        llm.debrief.statusColor = '#fa6'
+      }
+      return
+    }
+    if (!llm.debrief.busy && llm.debrief.data && llm.debrief.state &&
+        (llm.debrief.state.scenarioId || '') !== (llm.debrief.data.scenarioId || '')) {
+      // 切换/重载场景后不展示上一次场景的旧复盘
+      llm.debrief.data = null
+      llm.debrief.statusText = '尚未复盘'
+      llm.debrief.statusColor = '#9cf'
+    }
+    if (st.last && !llm.debrief.data && !llm.debrief.busy) {
+      llm.debrief.data = st.last
+      debriefDoneStatus(st.last)
+    } else if (!llm.debrief.busy && !llm.debrief.data) {
+      if (st.enabled) {
+        llm.debrief.statusText = '尚未复盘'
+        llm.debrief.statusColor = '#9cf'
+      } else {
+        llm.debrief.statusText = '未配置 LLM'
+        llm.debrief.statusColor = '#fa6'
+      }
+    }
+  } catch {
+    /* 引擎暂时不可达时静默 */
+  }
+}
+
+export async function runDebrief(): Promise<void> {
+  if (llm.debrief.busy) return
+  if (llm.unsupported) {
+    addLog('当前引擎不支持仿真复盘报告：请先切到新引擎 SimEngine（8089）', 'warn')
+    return
+  }
+  const st = llm.debrief.state
+  if (st && st.engineUnsupported) {
+    addLog('当前引擎不支持仿真复盘报告：请切到新引擎 SimEngine（8089）', 'warn')
+    return
+  }
+  if (st && !st.enabled) {
+    addLog('未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务', 'warn')
+    return
+  }
+  llm.debrief.busy = true
+  llm.debrief.statusColor = '#9cf'
+  llm.debrief.statusText = '正在汇总本次运行事实并调用模型（通常 10~45s）…'
+  try {
+    // 服务端最多 2 轮 LLM × 45s：给足 180s
+    const d = await postJson<DebriefData>('/llm/debrief', {}, 180000)
+    llm.debrief.busy = false
+    if (d.engineUnsupported) {
+      llm.debrief.state = {
+        ...(llm.debrief.state || {}),
+        enabled: false,
+        engineUnsupported: true,
+        hint: d.hint || d.error || ''
+      }
+      llm.debrief.statusText = '当前引擎不支持复盘报告'
+      llm.debrief.statusColor = '#fa6'
+      addLog(d.error || d.hint || '当前引擎不支持复盘报告', 'warn')
+      return
+    }
+    if (d.ok && d.review) {
+      d.at = d.at || Date.now()
+      llm.debrief.data = d
+      debriefDoneStatus(d)
+      addLog('仿真复盘报告完成：' + llm.debrief.statusText, 'info')
+    } else {
+      llm.debrief.statusColor = '#f88'
+      llm.debrief.statusText = '复盘失败：' + (d.error || '未知原因')
+      addLog('仿真复盘报告失败：' + (d.error || '未知原因'), 'warn')
+    }
+  } catch (e) {
+    llm.debrief.busy = false
+    llm.debrief.statusColor = '#f88'
+    llm.debrief.statusText = `复盘请求失败：${e}`
+    addLog(`仿真复盘报告请求失败：${e}`, 'error')
   }
 }
 

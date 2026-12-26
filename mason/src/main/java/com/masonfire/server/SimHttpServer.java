@@ -85,6 +85,11 @@ public final class SimHttpServer {
     private volatile ObjectNode lastGenerate;
     /** V3-14：全楼同场 AI 诊断（只读建议；start() 时初始化，无 key 时 available=false）。 */
     private volatile com.masonfire.llm.review.BuildingReviewService buildingReview;
+    /** V3-15：仿真复盘报告（只读；start() 时初始化，无 key 时 available=false）。 */
+    private volatile com.masonfire.llm.debrief.DebriefService debrief;
+    /** 最近一次成功的复盘结果（GET /llm/debrief 带回；切换/重载场景时清空）。 */
+    private volatile ObjectNode lastDebrief;
+    private volatile long lastDebriefAtMs = 0L;
 
     // ===== 服务端配置（包级可见，便于同包集成测试直接构造） =====
     int port = 8080;
@@ -261,6 +266,15 @@ public final class SimHttpServer {
         } catch (Exception e) {
             this.buildingReview = null;
         }
+        // V3-15：仿真复盘报告（只读；独立超时下限 45s；审计落 outRoot/llm-debrief.jsonl）
+        try {
+            this.debrief = new com.masonfire.llm.debrief.DebriefService(
+                    com.masonfire.llm.LlmClients.fromEnvForGeneration(
+                            outRoot.resolve("llm-debrief-calls.jsonl"), 45000),
+                    outRoot.resolve(com.masonfire.llm.debrief.DebriefService.AUDIT_FILE));
+        } catch (Exception e) {
+            this.debrief = null;
+        }
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", cors(new IndexHandler()));
         server.createContext("/state", cors(new StateHandler()));
@@ -297,6 +311,8 @@ public final class SimHttpServer {
         server.createContext("/llm/generate", cors(new LlmGenerateHandler()));
         // V3-14：全楼同场 AI 诊断（GET 能力/最近结果；POST 汇总四层+折展同场 → LLM 只读诊断）
         server.createContext("/llm/buildingReview", cors(new BuildingReviewHandler(summaryHandler)));
+        // V3-15：仿真复盘报告（GET 能力/最近结果/当前运行状态；POST 汇总本次运行事实 → LLM 只读复盘）
+        server.createContext("/llm/debrief", cors(new DebriefHandler()));
         // ★ 楼体静态资源：新老引擎共用同一份 glTF（building.glb）与体素文件。
         //   老服务 FireEscapeHttpServer 早就有 /ifc_output 静态目录，新服务此前只暴露了
         //   semantic_info.json 单文件，导致前端切到新引擎时 building.glb 404、楼体消失。
@@ -571,6 +587,8 @@ public final class SimHttpServer {
             this.commander = newCommander;
             this.finalized = false;
             this.finalSnapshot = null;
+            lastDebrief = null;
+            lastDebriefAtMs = 0L;
             if (oldCommander != null) {
                 try { oldCommander.close(); } catch (RuntimeException ignored) { /* 关闭异常不阻断 */ }
             }
@@ -2619,6 +2637,153 @@ public final class SimHttpServer {
                 } catch (Exception e) {
                     resp.put("ok", false).put("enabled", true).put("status", "error").put("base", base)
                             .put("error", "全楼诊断执行失败：" + e.getMessage());
+                    sendJson(ex, resp);
+                }
+            }
+        }
+    }
+
+    /**
+     * V3-15：{@code GET/POST /llm/debrief} —— 仿真复盘报告（只读）。
+     *
+     * <p>GET 返回能力、当前加载/运行状态与最近一次复盘；POST 汇总本次运行的最新 StateDigest、已收尾时的
+     * {@code output.json} metrics、{@code interventions.jsonl} 与在线指挥状态，经 {@code DebriefDigestBuilder}
+     * 压成紧凑事实摘要后交给 LLM，输出结构化复盘（verdict/summary/strengths/problems/recommendations/nextExperiments）。
+     * 不推进、不修改任何仿真状态；未收尾时只生成阶段性复盘并显式标注。
+     */
+    final class DebriefHandler implements HttpHandler {
+        private final Object lock = new Object();
+
+        private com.fasterxml.jackson.databind.JsonNode readOutputRoot(Path runDir) {
+            if (runDir == null) return null;
+            try {
+                Path p = runDir.resolve("output.json");
+                if (!Files.isRegularFile(p)) return null;
+                return mapper.readTree(p.toFile());
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        private java.util.List<String> readInterventions(Path runDir) {
+            java.util.List<String> lines = new java.util.ArrayList<>();
+            if (runDir == null) return lines;
+            try {
+                Path p = runDir.resolve("interventions.jsonl");
+                if (Files.isRegularFile(p)) lines.addAll(Files.readAllLines(p, StandardCharsets.UTF_8));
+            } catch (Exception ignore) {
+                // 无记录或读失败按无干预处理
+            }
+            return lines;
+        }
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            boolean post = "POST".equalsIgnoreCase(ex.getRequestMethod());
+            if (post) {
+                try {
+                    readAll(ex.getRequestBody());
+                } catch (Exception ignore) {
+                    // 复盘请求体不使用；丢弃即可
+                }
+            }
+            ObjectNode resp = mapper.createObjectNode();
+            com.masonfire.llm.debrief.DebriefService svc = debrief;
+            boolean enabled = svc != null && svc.available();
+            SimController c = controller;
+            SimContext cctx = c == null ? null : c.ctx;
+            ScenarioConfig ccfg = c == null ? null : c.cfg;
+            String currentScenario = ccfg == null || ccfg.scenarioId == null ? "" : ccfg.scenarioId;
+
+            if (!post) {
+                resp.put("ok", true).put("enabled", enabled).put("engineUnsupported", false)
+                        .put("scenarioId", currentScenario);
+                ObjectNode rs = resp.putObject("runStatus");
+                if (cctx != null) {
+                    rs.put("loaded", true);
+                    rs.put("finalized", c.finalized);
+                    rs.put("terminated", cctx.terminated);
+                    rs.put("step", cctx.step);
+                    rs.put("time", Math.round(cctx.time * 100.0) / 100.0);
+                    String reason = c.manifestReason();
+                    rs.put("terminationReason", reason == null ? "" : reason);
+                } else {
+                    rs.put("loaded", false);
+                }
+                resp.put("hint", enabled
+                        ? "基于当前运行的最新局面、output.json 指标（收尾后）、干预记录与在线指挥状态生成只读复盘；未收尾时只做阶段性复盘，不会推进或修改仿真。"
+                        : "未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务（当前不发起任何模型调用）。");
+                ObjectNode l = lastDebrief;
+                if (l != null) {
+                    ObjectNode copy = l.deepCopy();
+                    copy.put("at", lastDebriefAtMs);
+                    resp.set("last", copy);
+                } else {
+                    resp.putNull("last");
+                }
+                sendJson(ex, resp);
+                return;
+            }
+
+            if (svc == null || !enabled) {
+                resp.put("ok", false).put("enabled", false).put("status", "disabled")
+                        .put("engineUnsupported", false).put("scenarioId", currentScenario)
+                        .put("error", "LLM-001: 未配置 LLM（请在 config/llm.properties 中配置 apiKey）")
+                        .put("hint", "未配置 LLM：请在 config/llm.properties 写入硅基流动 apiKey 后重启服务。");
+                sendJson(ex, resp);
+                return;
+            }
+            synchronized (lock) {
+                try {
+                    c = controller;
+                    cctx = c == null ? null : c.ctx;
+                    ccfg = c == null ? null : c.cfg;
+                    if (cctx == null || ccfg == null) {
+                        resp.put("ok", false).put("enabled", true).put("status", "no-scenario")
+                                .put("scenarioId", "").put("engineUnsupported", false)
+                                .put("error", "尚未加载场景，无法生成复盘")
+                                .put("latencyMs", 0).put("attempts", 0);
+                        sendJson(ex, resp);
+                        return;
+                    }
+                    String scenarioId = ccfg.scenarioId == null ? "" : ccfg.scenarioId;
+                    ObjectNode runInfo = mapper.createObjectNode();
+                    runInfo.put("scenarioId", scenarioId);
+                    String moduleId = ccfg.agents == null || ccfg.agents.moduleId == null ? "" : ccfg.agents.moduleId;
+                    runInfo.put("moduleId", moduleId);
+                    runInfo.put("finalized", c.finalized);
+                    runInfo.put("terminated", cctx.terminated);
+                    runInfo.put("step", cctx.step);
+                    runInfo.put("time", Math.round(cctx.time * 100.0) / 100.0);
+                    String reason = c.manifestReason();
+                    runInfo.put("terminationReason", reason == null ? "" : reason);
+
+                    com.fasterxml.jackson.databind.JsonNode outputRoot = readOutputRoot(cctx.runDir);
+                    if (outputRoot != null && outputRoot.path("runManifest").hasNonNull("seed")) {
+                        runInfo.set("seed", outputRoot.path("runManifest").path("seed").deepCopy());
+                    }
+                    com.fasterxml.jackson.databind.JsonNode digestJson = null;
+                    if (c.digestCollector != null) {
+                        com.masonfire.llm.digest.StateDigest sd = c.digestCollector.latest();
+                        if (sd != null) digestJson = sd.toJson();
+                    }
+                    com.fasterxml.jackson.databind.JsonNode commander = c.commander == null ? null : c.commander.statusJson();
+                    java.util.List<String> ivLines = readInterventions(cctx.runDir);
+
+                    ObjectNode digest = com.masonfire.llm.debrief.DebriefDigestBuilder.build(
+                            runInfo, digestJson, outputRoot, commander, ivLines);
+                    ObjectNode out = svc.analyze(scenarioId, digest);
+                    out.set("digest", digest);
+                    if (out.path("ok").asBoolean(false)) {
+                        out.put("at", System.currentTimeMillis());
+                        lastDebrief = out.deepCopy();
+                        lastDebriefAtMs = System.currentTimeMillis();
+                    }
+                    sendJson(ex, out);
+                } catch (Exception e) {
+                    resp.put("ok", false).put("enabled", true).put("status", "error")
+                            .put("error", "复盘生成失败：" + e.getMessage())
+                            .put("latencyMs", 0).put("attempts", 0);
                     sendJson(ex, resp);
                 }
             }

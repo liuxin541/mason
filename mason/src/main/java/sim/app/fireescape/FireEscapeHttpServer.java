@@ -93,6 +93,8 @@ public class FireEscapeHttpServer {
         server.createContext("/llm/commander", cors(new LegacyLlmCommanderHandler()));
         server.createContext("/llm/generate", cors(new LegacyLlmGenerateHandler()));
         server.createContext("/llm/buildingReview", cors(new LegacyLlmBuildingReviewHandler()));
+        // V3-15：老引擎没有新引擎的运行摘要/output 指标事实源，显式不支持 + 切引擎引导
+        server.createContext("/llm/debrief", cors(new LegacyLlmDebriefHandler()));
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Web 界面已启动: http://localhost:" + serverPort);
@@ -527,6 +529,8 @@ public class FireEscapeHttpServer {
             + "请点顶部「⚙️ 引擎」切换到新引擎 SimEngine（8089）使用 AI 场景生成";
     static final String LEGACY_NO_REVIEW = "当前引擎为老引擎 MASON：不支持全楼同场 AI 诊断（没有 /buildingSummary 与折展全楼场景）；"
             + "请点顶部「⚙️ 引擎」切换到新引擎 SimEngine（8089）使用全楼诊断";
+    static final String LEGACY_NO_DEBRIEF = "当前引擎为老引擎 MASON：不支持仿真复盘报告（没有新引擎的运行摘要与 output 指标事实源）；"
+            + "请点顶部「⚙️ 引擎」切换到新引擎 SimEngine（8089）使用复盘报告";
 
     /** GET /llm/advice/latest：AnalystService.View JSON + 当前摘要卡（与新引擎同字段）。 */
     static class LegacyLlmAdviceHandler implements HttpHandler {
@@ -621,6 +625,25 @@ public class FireEscapeHttpServer {
             resp.put("enabled", false).put("engineUnsupported", true).put("base", "teaching-building")
                     .put("hint", LEGACY_NO_REVIEW).put("engine", LegacyDigestSource.MODULE_ID)
                     .putNull("last");
+            sendJsonBytes(ex, resp);
+        }
+    }
+
+    /** GET/POST /llm/debrief：老引擎没有新引擎的复盘事实源，显式不支持 + 切引擎引导。 */
+    static class LegacyLlmDebriefHandler implements HttpHandler {
+        @Override public void handle(HttpExchange ex) throws IOException {
+            ObjectNode resp = JSON.createObjectNode();
+            boolean post = "POST".equalsIgnoreCase(ex.getRequestMethod());
+            if (post) {
+                try { while (ex.getRequestBody().read() >= 0) { /* drain */ } } catch (Exception ignore) { /* ignore */ }
+                resp.put("ok", false).put("error", LEGACY_NO_DEBRIEF);
+            } else {
+                resp.put("ok", true);
+            }
+            resp.put("enabled", false).put("engineUnsupported", true).put("scenarioId", "")
+                    .put("hint", LEGACY_NO_DEBRIEF).put("engine", LegacyDigestSource.MODULE_ID);
+            resp.putObject("runStatus").put("loaded", false);
+            resp.putNull("last");
             sendJsonBytes(ex, resp);
         }
     }

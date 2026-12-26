@@ -170,6 +170,7 @@ console.log('gateAi       :', gateAi);
 const ai = await ev(`JSON.stringify((() => {
   const ids = ['llmBadge','llmHead','llmHint','llmAdvice','llmSituation','llmRisks','llmSuggestions','llmDigestBox','llmDigestPre',
     'cmdBadge','cmdHead','cmdHint','cmdStatus','reviewBadge','reviewHead','reviewStatus','reviewHint','reviewResult','reviewDigestBox','reviewDigestPre',
+    'debriefBadge','debriefHead','debriefStatus','debriefHint','debriefResult','debriefDigestBox','debriefDigestPre',
     'genBadge','genReq','genBtn','genStatus','genHint','genHistory','genList'];
   const missing = ids.filter(id => !document.getElementById(id));
   const t = id => { const e = document.getElementById(id); return e ? (e.textContent || '').trim() : null; };
@@ -185,6 +186,8 @@ const ai = await ev(`JSON.stringify((() => {
     cmdBtns: Array.from(document.querySelectorAll('.cmd-mode-btn')).map(b => ({ mode: b.getAttribute('data-mode'), disabled: b.disabled, opacity: b.style.opacity })),
     reviewBadge: t('reviewBadge'), reviewHead: t('reviewHead'), reviewStatus: t('reviewStatus'), reviewHint: t('reviewHint'), reviewResult: t('reviewResult'),
     reviewDisabled: (document.getElementById('reviewBtn') || {}).disabled,
+    debriefBadge: t('debriefBadge'), debriefHead: t('debriefHead'), debriefStatus: t('debriefStatus'), debriefHint: t('debriefHint'), debriefResult: t('debriefResult'),
+    debriefDisabled: (document.getElementById('debriefBtn') || {}).disabled,
     genBadge: t('genBadge'), genStatus: t('genStatus'), genHint: t('genHint'), genList: t('genList'),
     genDisabled: (document.getElementById('genBtn') || {}).disabled
   };
@@ -827,6 +830,8 @@ if (engine === 'noai') {
   push('noai-gen-hint', (a.genHint || '').indexOf('当前引擎不提供 AI 能力') >= 0, a.genHint.slice(0, 40));
   push('noai-review-unsupported', a.reviewBadge === '不支持' && a.reviewStatus === '当前引擎不支持全楼诊断' && a.reviewDisabled === true, a.reviewBadge + ' / ' + a.reviewStatus);
   push('noai-review-hint', (a.reviewHint || '').indexOf('当前引擎不提供 AI 能力') >= 0, (a.reviewHint || '').slice(0, 40));
+  push('noai-debrief-unsupported', a.debriefBadge === '不支持' && a.debriefStatus === '当前引擎不支持复盘报告' && a.debriefDisabled === true, a.debriefBadge + ' / ' + a.debriefStatus);
+  push('noai-debrief-hint', (a.debriefHint || '').indexOf('当前引擎不提供 AI 能力') >= 0, (a.debriefHint || '').slice(0, 40));
 } else if (engine === 'legacy') {
   // 老引擎已补 /llm/* 只读分析（engine=legacy-mason），但无干预原语 / 无场景生成：
   // 白名单能力由服务端字段表达（heuristic/llm 按钮禁用、gen 返回 engineUnsupported），面板仍走正常 JSON 渲染。
@@ -836,6 +841,8 @@ if (engine === 'noai') {
   push('legacy-gen-unsupported', a.genStatus === '当前引擎不支持场景生成' && a.genDisabled === true, a.genStatus + ' / disabled=' + a.genDisabled);
   push('legacy-review-unsupported', a.reviewBadge === '不支持' && a.reviewStatus === '当前引擎不支持全楼诊断' && a.reviewDisabled === true, a.reviewBadge + ' / ' + a.reviewStatus);
   push('legacy-review-hint', (a.reviewHint || '').indexOf('新引擎') >= 0, (a.reviewHint || '').slice(0, 50));
+  push('legacy-debrief-unsupported', a.debriefBadge === '不支持' && a.debriefStatus === '当前引擎不支持复盘报告' && a.debriefDisabled === true, a.debriefBadge + ' / ' + a.debriefStatus);
+  push('legacy-debrief-hint', (a.debriefHint || '').indexOf('新引擎') >= 0, (a.debriefHint || '').slice(0, 50));
   // 有本地 key（config/llm.properties）时「立即分析」应可点；无 key 时灰置并提示未配置
   const noKey = (a.llmHint || '').indexOf('未配置 LLM') >= 0
   push('legacy-analyze-key-consistent', noKey ? a.analyzeDisabled === true : a.analyzeDisabled === false,
@@ -851,6 +858,11 @@ if (engine === 'noai') {
   push('new-review-btn-consistent', a.reviewDisabled === !reviewReady, 'disabled=' + a.reviewDisabled + ' badge=' + a.reviewBadge);
   push('new-review-status-not-unsupported', a.reviewStatus !== '当前引擎不支持全楼诊断', a.reviewStatus);
   push('new-review-hint-not-unsupported', (a.reviewHint || '').indexOf('当前引擎不提供 AI 能力') < 0, (a.reviewHint || '').slice(0, 50));
+  const debriefReady = a.debriefBadge === '可用' || a.debriefBadge === '已完成'
+  push('new-debrief-badge-json', debriefReady || a.debriefBadge === '未配置', a.debriefBadge + ' / ' + a.debriefStatus);
+  push('new-debrief-btn-consistent', a.debriefDisabled === !debriefReady, 'disabled=' + a.debriefDisabled + ' badge=' + a.debriefBadge);
+  push('new-debrief-status-not-unsupported', a.debriefStatus !== '当前引擎不支持复盘报告', a.debriefStatus);
+  push('new-debrief-hint-not-unsupported', (a.debriefHint || '').indexOf('当前引擎不提供 AI 能力') < 0, (a.debriefHint || '').slice(0, 50));
 }
 
 const inf = JSON.parse(info);
