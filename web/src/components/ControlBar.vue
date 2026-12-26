@@ -4,6 +4,7 @@ import { sendCommand } from '@/stores/sim'
 import { addLog } from '@/stores/ui'
 import { stageFrameScene, stageResetScene } from '@/stores/bridge'
 import { openMapModal as openMapModalDialog } from '@/stores/mapModal'
+import { agentCam, toggleAgentCam } from '@/stores/agentCam'
 
 const personsHidden = ref(false)
 const noFireActive = ref(false)
@@ -60,6 +61,15 @@ function resetScene(): void {
     <button id="mapBtn" class="map-btn" @click="openMapModal">🗺️ 地图</button>
     <button id="togglePersonsBtn" class="toggle-persons-btn" @click="togglePersons">
       {{ personsHidden ? '👤 显示人员' : '👤 隐藏人员' }}
+    </button>
+    <button
+      id="agentCamBtn"
+      class="toggle-persons-btn agent-cam-btn"
+      :class="{ active: agentCam.open }"
+      title="逃生人员第一视角小窗（可切换跟随人员）"
+      @click="toggleAgentCam"
+    >
+      {{ agentCam.open ? '📹 人视角(开)' : '📹 人视角' }}
     </button>
     <button id="btn-fit3d" class="toggle-persons-btn" title="3D 视角：按 BIM 模型包围盒重新取全景" @click="fit3d">
       🖼️ 3D 适配

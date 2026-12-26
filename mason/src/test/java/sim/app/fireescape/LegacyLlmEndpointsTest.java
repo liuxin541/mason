@@ -134,6 +134,22 @@ class LegacyLlmEndpointsTest {
     }
 
     @Test
+    @DisplayName("V3-17: 老引擎 /state 暴露与 persons 等长的稳定 personIds 旁路（人视角小窗）")
+    void statePersonIdsSidecar() throws Exception {
+        JsonNode st = send("GET", "/state");
+        JsonNode persons = st.path("persons");
+        JsonNode ids = st.path("personIds");
+        assertTrue(persons.size() > 0, "老引擎默认场景应有活动人员");
+        assertEquals(persons.size(), ids.size(), "personIds 必须与 persons 等长");
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        for (JsonNode id : ids) {
+            String v = id.asText();
+            assertTrue(v.startsWith("p"), "personId 应为稳定 p<index>: " + v);
+            assertTrue(seen.add(v), "personId 不得重复: " + v);
+        }
+    }
+
+    @Test
     @DisplayName("/llm/commander：老引擎固定 off + llmAvailable=false + 明确切新引擎提示；POST 切模式返回 ok=false")
     void commanderExplicitlyUnsupported() throws Exception {
         JsonNode g = send("GET", "/llm/commander");

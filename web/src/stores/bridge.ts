@@ -23,6 +23,16 @@ export function stageFrameScene(): void {
   stage?.frameScene()
 }
 
+/** V3-17：逃生人员第一视角小窗（挂载/卸载小画布） */
+export function stageAttachAgentCamCanvas(canvas: HTMLCanvasElement | null): void {
+  stage?.attachAgentCamCanvas(canvas)
+}
+
+/** V3-17：小窗切换跟随人员（±1） */
+export function stageCycleAgentCam(delta: number): void {
+  stage?.cycleAgentCam(delta)
+}
+
 export function stageResetScene(): void {
   stage?.resetScene()
 }

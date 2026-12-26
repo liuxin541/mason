@@ -766,6 +766,50 @@ if (engine === 'noai') {
   push('three-camera-framed', th.info && th.info.cameraFramed === true, String(th.info && th.info.cameraFramed));
 }
 
+// V3-17：逃生人员第一视角小窗（按钮打开/跟随/切换/关闭；三引擎同构）
+const ac = JSON.parse(await ev(`(async () => {
+  const btn = document.getElementById('agentCamBtn');
+  const had = !!document.getElementById('agentCamWindow');
+  if (!btn) return JSON.stringify({ had, noBtn: true });
+  btn.click();
+  await new Promise(r => setTimeout(r, 1000));
+  const win = document.getElementById('agentCamWindow');
+  const c = document.getElementById('agentCamCanvas');
+  const txt = id => ((document.getElementById(id) || {}).textContent || '').trim();
+  const who0 = txt('agentCamWho');
+  const hint0 = txt('agentCamHint');
+  const empty = !!document.getElementById('agentCamEmpty');
+  const info0 = window.__stageInfo ? window.__stageInfo() : null;
+  const canvas = c ? { w: c.clientWidth, h: c.clientHeight, bw: c.width, bh: c.height } : null;
+  const frames0 = info0 ? info0.agentCamFrames : 0;
+  let who1 = who0;
+  let changed = false;
+  const next = document.getElementById('agentCamNext');
+  if (next && !next.disabled) {
+    next.click();
+    await new Promise(r => setTimeout(r, 450));
+    who1 = txt('agentCamWho');
+    changed = who1.length > 0 && who1 !== who0;
+  }
+  const close = document.getElementById('agentCamClose');
+  if (close) close.click();
+  await new Promise(r => setTimeout(r, 300));
+  const closed = !document.getElementById('agentCamWindow');
+  const info1 = window.__stageInfo ? window.__stageInfo() : null;
+  return JSON.stringify({ btnText: (btn.textContent || '').trim(), had, opened: !!win, canvas, who0, who1, changed, hint0, empty, frames0,
+    openInfo: !!(info0 && info0.agentCamOpen), closed, openAfterClose: !!(info1 && info1.agentCamOpen) });
+})()`));
+console.log('agent-cam    :', JSON.stringify(ac));
+push('agent-cam-dom', !!ac.btnText && ac.had === false && ac.noBtn !== true, JSON.stringify({ btn: ac.btnText, had: ac.had }));
+push('agent-cam-opens', ac.opened === true && !!ac.canvas && ac.canvas.w > 0 && ac.canvas.h > 0, JSON.stringify(ac.canvas));
+if (engine === 'noai') {
+  push('agent-cam-no-person', ac.empty === true && ac.frames0 === 0, JSON.stringify({ empty: ac.empty, frames: ac.frames0 }));
+} else {
+  push('agent-cam-follows', ac.who0.length > 0 && ac.openInfo === true && ac.frames0 > 0, JSON.stringify({ who: ac.who0, open: ac.openInfo, frames: ac.frames0, hint: ac.hint0 }));
+  push('agent-cam-cycle', ac.changed === true, JSON.stringify({ from: ac.who0, to: ac.who1 }));
+}
+push('agent-cam-closes', ac.closed === true && ac.openAfterClose === false, JSON.stringify({ closed: ac.closed, openAfter: ac.openAfterClose }));
+
 // V3-4 性能埋点 + 隐藏页停轮询（三引擎同构）
 const perf = JSON.parse(await ev(`JSON.stringify(window.__perfDebug ? window.__perfDebug() : null)`));
 console.log('perf         :', JSON.stringify(perf && { marks: perf.marks, ttiMs: perf.ttiMs, frame: perf.frame, render: perf.render }));

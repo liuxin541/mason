@@ -16,6 +16,7 @@ import { addLog } from '@/stores/ui'
 import { FireParticleSystem, disposeGlowTexture, makeGlowTexture } from './fire'
 import { VolumeSmoke } from './smokeVolume'
 import { mark, tryMarkTTI, reportFrameWindow, reportRender } from '@/stores/perf'
+import { updateAgentCam } from '@/stores/agentCam'
 import { T_AMB, type EnvContract, type EnvSolid, type FireSource, type RenderState, type SmokeVolumeData } from './types'
 
 export type ModelMode = 'simple' | 'building'
@@ -37,6 +38,10 @@ export interface StageInfo {
   cameraFramed: boolean
   canvasW: number
   canvasH: number
+  /** V3-17：逃生人员第一视角小窗（冒烟/调试用） */
+  agentCamOpen: boolean
+  agentCamFollowing: string | null
+  agentCamFrames: number
 }
 
 /** 平面图相机标记 / 点击定位所需的相机快照（V3-3b） */
@@ -59,6 +64,10 @@ export interface RenderStage {
   applySmokeVolume(data: SmokeVolumeData): void
   setModelMode(mode: ModelMode): void
   frameScene(d?: RenderState | null): void
+  /** V3-17：逃生人员第一视角小窗（挂载/卸载小画布；null 停止并释放第二路渲染器） */
+  attachAgentCamCanvas(canvas: HTMLCanvasElement | null): void
+  /** V3-17：小窗切换跟随人员（±1，在行动人员中循环） */
+  cycleAgentCam(delta: number): void
   resetScene(): void
   onEngineSwitch(): void
   /** V3-8：场景切换后重新拉 /environment，并按新网格与模型地址重绘楼体 */
@@ -81,6 +90,20 @@ const BLENDER_MODELS: Record<BlenderModelId, { rel: string; label: string }> = {
   'teaching-glb': { rel: '/models/teaching_building.glb', label: 'Blender 教学楼' }
 }
 type LightWithBase = T_PointLight & { baseIntensity?: number }
+
+/** V3-17：agent facing 方向码 0..7 → 世界平面方向 (x, z)；与 SimEngine 轨迹映射一致（0=N=-y 等） */
+const AGENT_FACING_VEC: ReadonlyArray<readonly [number, number]> = [
+  [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]
+]
+const AGENT_EYE_HEIGHT_M = 1.6
+
+interface AgentCamPerson {
+  id: string
+  x: number
+  y: number
+  z: number
+  facing: number | null
+}
 
 function fireSourcesKey(srcs: FireSource[] | undefined): string {
   try {
@@ -120,6 +143,23 @@ class RenderStageImpl implements RenderStage {
   private lastWallGridKey: string | null = null
   private cameraFramed = false
   private personCount = 0
+
+  // V3-17：逃生人员第一视角小窗（仅在窗口挂载时创建第二路 renderer，约 15fps；关闭即释放）
+  private agentCamRenderer: T_WebGLRenderer | null = null
+  private agentCamCamera: T_PerspectiveCamera | null = null
+  private agentCamOpen = false
+  private agentCamTargetId: string | null = null
+  private agentCamHasPerson = false
+  private agentCamHint = ''
+  private readonly agentCamTargetPos = new T_Vector3()
+  private readonly agentCamHeadingTarget = new T_Vector3(0, 0, 1)
+  private readonly agentCamHeadingCur = new T_Vector3(0, 0, 1)
+  private agentCamHeadingSnap = true
+  private readonly agentCamPrevPos = new Map<string, { x: number; z: number }>()
+  private agentCamLastFrame = 0
+  private agentCamFrames = 0
+  private readonly agentCamW = 384
+  private readonly agentCamH = 240
 
   // 环境契约（environment-v1）
   private ENV: EnvContract | null = null
@@ -767,6 +807,9 @@ class RenderStageImpl implements RenderStage {
     }
     this.update3DWorld(d)
 
+    // V3-17：第一视角小窗打开时同步跟随者（人员消失自动切换）
+    if (this.agentCamOpen) this.syncAgentCamTarget()
+
     // ★ GPU 粒子系统：同步火源物理参数与浓度场
     //   性能：仅当仿真步进或火源布局变化时才全网格扫描重建次级火源
     const fsKey = fireSourcesKey(d.fireSources)
@@ -1003,6 +1046,204 @@ class RenderStageImpl implements RenderStage {
     this.volumeSmoke.update(data, this.dx, this.dz)
   }
 
+  // ------------------------------------------------------------ V3-17：逃生人员第一视角小窗
+  /** 把 /state.persons（[x,y,z]）换算成世界坐标 + 稳定 id / facing（旁路缺失时降级） */
+  private readAgentCamPersons(data: RenderState | null): AgentCamPerson[] {
+    const ps = data && Array.isArray(data.persons) ? data.persons : []
+    if (ps.length === 0) return []
+    const rawIds = data ? (data.personIds as unknown) : null
+    const rawFacing = data ? (data.personFacing as unknown) : null
+    const ids = Array.isArray(rawIds) ? rawIds : null
+    const facings = Array.isArray(rawFacing) ? rawFacing : null
+    const alignedIds = ids && ids.length === ps.length
+    const alignedFacing = facings && facings.length === ps.length
+    const out: AgentCamPerson[] = []
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i]
+      if (!p || p.length < 2) continue
+      const id = alignedIds && ids![i] != null ? String(ids![i]) : '#' + (i + 1)
+      const facing = alignedFacing && typeof facings![i] === 'number' ? (Number(facings![i]) | 0) & 7 : null
+      out.push({
+        id,
+        x: Number(p[0]) * this.dx + this.dx / 2,
+        // p[2] 是地面层高（米）；人眼抬到地面以上 1.6m
+        y: Number(p[2] || 0) * this.dz + AGENT_EYE_HEIGHT_M,
+        z: Number(p[1]) * this.dx + this.dx / 2,
+        facing
+      })
+    }
+    return out
+  }
+
+  /** 计算某人的水平朝向：优先后端 facing，其次相邻两帧位移，最后朝最近出口（否则保持原朝向） */
+  private resolveAgentCamHeading(person: AgentCamPerson): T_Vector3 | null {
+    if (person.facing != null) {
+      const f = AGENT_FACING_VEC[person.facing]
+      if (f) return new T_Vector3(f[0], 0, f[1]).normalize()
+    }
+    const prev = this.agentCamPrevPos.get(person.id)
+    if (prev) {
+      const dx = person.x - prev.x
+      const dz = person.z - prev.z
+      const len = Math.hypot(dx, dz)
+      if (len > 0.02) return new T_Vector3(dx / len, 0, dz / len)
+    }
+    const exits = this.currentData && Array.isArray((this.currentData as { exits?: unknown }).exits)
+      ? ((this.currentData as { exits?: Array<{ x?: number; y?: number }> }).exits || [])
+      : []
+    let best: { x: number; z: number; d: number } | null = null
+    for (const ex of exits) {
+      if (!ex || typeof ex.x !== 'number' || typeof ex.y !== 'number') continue
+      const exX = ex.x * this.dx + this.dx / 2
+      const exZ = ex.y * this.dx + this.dx / 2
+      const d = Math.hypot(exX - person.x, exZ - person.z)
+      if (d > 0.05 && (!best || d < best.d)) best = { x: exX, z: exZ, d }
+    }
+    if (best) return new T_Vector3(best.x - person.x, 0, best.z - person.z).normalize()
+    return null
+  }
+
+  /** 同步当前跟随者（目标消失自动切到第一位可行动人员；无人员时显示空态） */
+  private syncAgentCamTarget(): void {
+    if (!this.agentCamOpen) return
+    const people = this.readAgentCamPersons(this.currentData)
+    const oldTarget = this.agentCamTargetId
+    if (people.length === 0) {
+      this.agentCamHasPerson = false
+      this.agentCamTargetId = null
+      this.agentCamHint = '暂无行动人员（等待启动或已全部撤离）'
+      this.agentCamPrevPos.clear()
+      updateAgentCam({ state: 'no-person', following: null, index: -1, total: 0, hint: this.agentCamHint })
+      return
+    }
+    let idx = oldTarget ? people.findIndex((p) => p.id === oldTarget) : -1
+    let targetChanged = false
+    if (idx < 0) {
+      idx = 0
+      this.agentCamTargetId = people[0].id
+      targetChanged = true
+      this.agentCamHint = oldTarget
+        ? `原人员 ${oldTarget} 已撤离/失能，自动切到 ${people[0].id}`
+        : `正在跟随 ${people[0].id}（点 ‹ › 可切换人员）`
+      if (oldTarget) addLog(`📹 原人员 ${oldTarget} 已离开视野，自动切到 ${people[0].id}`, 'info')
+    }
+    const person = people[idx]
+    this.agentCamHasPerson = true
+    this.agentCamTargetPos.set(person.x, person.y, person.z)
+    const heading = this.resolveAgentCamHeading(person)
+    if (heading) this.agentCamHeadingTarget.copy(heading)
+    else if (targetChanged) this.agentCamHeadingTarget.set(0, 0, 1)
+    if (targetChanged || this.agentCamHeadingSnap) {
+      this.agentCamHeadingCur.copy(this.agentCamHeadingTarget)
+      this.agentCamHeadingSnap = false
+    }
+    // 记录本帧位置，下一帧用位移求朝向（无 facing 的引擎）
+    this.agentCamPrevPos.clear()
+    for (const p of people) this.agentCamPrevPos.set(p.id, { x: p.x, z: p.z })
+    updateAgentCam({
+      state: 'following',
+      following: person.id,
+      index: idx,
+      total: people.length,
+      hint: this.agentCamHint
+    })
+  }
+
+  attachAgentCamCanvas(canvas: HTMLCanvasElement | null): void {
+    if (!canvas) {
+      this.agentCamOpen = false
+      this.disposeAgentCamRenderer()
+      this.agentCamTargetId = null
+      this.agentCamHasPerson = false
+      this.agentCamPrevPos.clear()
+      this.agentCamHeadingSnap = true
+      return
+    }
+    this.agentCamOpen = true
+    this.agentCamTargetId = null
+    this.agentCamHint = ''
+    this.agentCamPrevPos.clear()
+    this.agentCamHeadingSnap = true
+    try {
+      const r = new T_WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'low-power' })
+      r.setPixelRatio(1)
+      r.setSize(this.agentCamW, this.agentCamH, false)
+      r.shadowMap.enabled = false
+      this.agentCamRenderer = r
+      this.agentCamCamera = new T_PerspectiveCamera(75, this.agentCamW / this.agentCamH, 0.04, 1000)
+      this.agentCamLastFrame = 0
+      this.agentCamFrames = 0
+    } catch (e) {
+      addLog(`[人视角] 小窗渲染器创建失败：${e instanceof Error ? e.message : String(e)}`, 'warn')
+      this.agentCamRenderer = null
+      this.agentCamCamera = null
+    }
+    this.syncAgentCamTarget()
+  }
+
+  private disposeAgentCamRenderer(): void {
+    const r = this.agentCamRenderer
+    this.agentCamRenderer = null
+    this.agentCamCamera = null
+    this.agentCamOpen = false
+    if (r) {
+      try {
+        r.dispose()
+        r.forceContextLoss()
+      } catch {
+        /* 释放失败忽略 */
+      }
+    }
+  }
+
+  cycleAgentCam(delta: number): void {
+    if (!this.agentCamOpen) return
+    const people = this.readAgentCamPersons(this.currentData)
+    if (people.length === 0) return
+    let idx = people.findIndex((p) => p.id === this.agentCamTargetId)
+    if (idx < 0) idx = 0
+    idx = (idx + delta + people.length) % people.length
+    this.agentCamTargetId = people[idx].id
+    this.agentCamHint = `已切换：${people[idx].id}（${idx + 1}/${people.length}）`
+    this.agentCamHeadingSnap = true
+    this.syncAgentCamTarget()
+    updateAgentCam({ hint: this.agentCamHint })
+    addLog(`📹 逃生人员视角已切换到 ${people[idx].id}`, 'info')
+  }
+
+  /** 小窗渲染一帧：同一 scene + 第二个小相机，按约 15fps 节流；烟雾体积的 uCameraPos 渲染完恢复为主相机 */
+  private renderAgentCam(ptime: number): void {
+    const r = this.agentCamRenderer
+    const cam = this.agentCamCamera
+    if (!r || !cam) return
+    r.setClearColor(this.modelMode === 'simple' ? 0xffffff : 0x070c16, 1)
+    if (!this.agentCamHasPerson) {
+      r.clear()
+      return
+    }
+    const eye = this.agentCamTargetPos
+    if (this.agentCamHeadingSnap) {
+      this.agentCamHeadingCur.copy(this.agentCamHeadingTarget)
+      this.agentCamHeadingSnap = false
+    } else {
+      this.agentCamHeadingCur.lerp(this.agentCamHeadingTarget, 0.35)
+      if (this.agentCamHeadingCur.lengthSq() < 1e-4) this.agentCamHeadingCur.copy(this.agentCamHeadingTarget)
+      this.agentCamHeadingCur.normalize()
+    }
+    cam.position.copy(eye)
+    // 视线基本水平，略向下压 2°，能看到近处地面/台阶
+    cam.lookAt(eye.x + this.agentCamHeadingCur.x, eye.y - 0.035, eye.z + this.agentCamHeadingCur.z)
+    cam.aspect = this.agentCamW / this.agentCamH
+    cam.near = 0.04
+    cam.far = Math.max(200, this.camera.far)
+    cam.updateProjectionMatrix()
+    this.volumeSmoke.updateFrame(cam, ptime)
+    r.render(this.scene, cam)
+    this.volumeSmoke.updateFrame(this.camera, ptime)
+    this.agentCamFrames++
+    if (this.agentCamFrames % 15 === 0) updateAgentCam({ frames: this.agentCamFrames })
+  }
+
   // ------------------------------------------------------------ 重置 / 切引擎
   resetScene(): void {
     this.clearVoxelMesh()
@@ -1013,6 +1254,9 @@ class RenderStageImpl implements RenderStage {
     }
     this.lastWallGridKey = null
     this.cameraFramed = false
+    // V3-17：重置后人员回到初始位置，清掉旧位移防止第一视角朝向乱跳
+    this.agentCamPrevPos.clear()
+    this.agentCamHeadingSnap = true
   }
 
   onEngineSwitch(): void {
@@ -1028,6 +1272,13 @@ class RenderStageImpl implements RenderStage {
     this.ENV = null
     this.lastParticleStep = -1
     this.lastFireSourceKey = ''
+    // V3-17：换引擎后人员 id 体系变化，小窗重新等待新引擎数据
+    this.agentCamTargetId = null
+    this.agentCamHasPerson = false
+    this.agentCamHint = '等待新引擎人员数据…'
+    this.agentCamPrevPos.clear()
+    this.agentCamHeadingSnap = true
+    if (this.agentCamOpen) updateAgentCam({ state: 'no-person', following: null, index: -1, total: 0, hint: this.agentCamHint })
     // 旧页 engApply 切换后立即 loadBuildingModel（从新的 API_BASE 重新拉楼体）
     this.loadBuildingModel()
   }
@@ -1300,6 +1551,14 @@ class RenderStageImpl implements RenderStage {
     this.renderer.setClearColor(targetBg, 1)
     this.scene.background = null
     this.renderer.render(this.scene, this.camera)
+    // V3-17：逃生人员第一视角小窗（约 15fps，独立小渲染器；关闭时此分支不执行）
+    if (this.agentCamOpen && this.agentCamRenderer && this.agentCamCamera) {
+      const nowMs = performance.now()
+      if (nowMs - this.agentCamLastFrame >= 66) {
+        this.agentCamLastFrame = nowMs
+        this.renderAgentCam(ptime)
+      }
+    }
     if (!this.firstFrameMarked) {
       this.firstFrameMarked = true
       mark('three-first-frame')
@@ -1352,7 +1611,10 @@ class RenderStageImpl implements RenderStage {
       smokeDims: this.volumeSmoke.getDims(),
       cameraFramed: this.cameraFramed,
       canvasW: this.canvas.clientWidth,
-      canvasH: this.canvas.clientHeight
+      canvasH: this.canvas.clientHeight,
+      agentCamOpen: this.agentCamOpen,
+      agentCamFollowing: this.agentCamHasPerson ? this.agentCamTargetId : null,
+      agentCamFrames: this.agentCamFrames
     }
   }
 
@@ -1392,6 +1654,7 @@ class RenderStageImpl implements RenderStage {
     document.removeEventListener('keyup', this.onKeyUp)
     this.controls.dispose()
     this.pointerLockControls.disconnect()
+    this.disposeAgentCamRenderer()
     this.fireParticles.dispose()
     this.volumeSmoke.dispose()
     this.envClearGroup()

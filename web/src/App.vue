@@ -16,6 +16,7 @@ import ControlBar from '@/components/ControlBar.vue'
 import RightPanel from '@/components/RightPanel.vue'
 import EngineModal from '@/components/EngineModal.vue'
 import MapModal from '@/components/MapModal.vue'
+import AgentCamWindow from '@/components/AgentCamWindow.vue'
 import { mountStage, type RenderStage } from '@/render3d/stage'
 import type { SmokeVolumeData } from '@/render3d/types'
 import { getJson } from '@/api/http'
@@ -29,6 +30,7 @@ import { doseSample } from '@/stores/dose'
 import { psDeepLink, refreshGuidance, refreshModuleInfo } from '@/stores/intervention'
 import { planOnState } from '@/stores/plan'
 import { ui } from '@/stores/ui'
+import { agentCam } from '@/stores/agentCam'
 import { mark } from '@/stores/perf'
 import type { DoseStateLike } from '@/core/MasonDose'
 
@@ -128,6 +130,7 @@ onBeforeUnmount(() => {
           加载3D引擎中...
         </div>
         <div id="walk-hint">按 <span class="key">V</span> 进入飞行模式</div>
+        <AgentCamWindow v-if="agentCam.open" />
         <div id="crosshair"></div>
       </div>
       <RightPanel />

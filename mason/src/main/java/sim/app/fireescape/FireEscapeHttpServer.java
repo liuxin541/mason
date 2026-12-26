@@ -1395,17 +1395,21 @@ public class FireEscapeHttpServer {
 
         if (model.showPersons) {
             sb.append("\"persons\":[");
+            StringBuilder ids = new StringBuilder();
             boolean first=true;
-            for (Person p : model.persons) {
+            for (int pi=0; pi<model.persons.length; pi++) {
+                Person p = model.persons[pi];
                 if (p!=null && p.alive && !p.escaped) {
                     if (!first) sb.append(",");
                     sb.append("[").append(p.getX()).append(",").append(p.getY()).append(",").append(p.getZ()).append("]");
+                    if (ids.length() > 0) ids.append(",");
+                    ids.append("\"p").append(pi).append("\"");
                     first=false;
                 }
             }
-            sb.append("]");
+            sb.append("],\"personIds\":[").append(ids).append("]");
         } else {
-            sb.append("\"persons\":[]");
+            sb.append("\"persons\":[],\"personIds\":[]");
         }
         sb.append("}");
         return sb.toString();

@@ -931,6 +931,28 @@ class SimHttpServerTest {
     }
 
     @Test
+    @DisplayName("V3-17: /state 暴露稳定 personIds 与 personFacing 旁路（与 persons 等长）")
+    void agentCamSidecars() throws Exception {
+        JsonNode st = state();
+        JsonNode persons = st.path("persons");
+        JsonNode ids = st.path("personIds");
+        JsonNode facing = st.path("personFacing");
+        assertTrue(persons.size() > 0, "默认场景应有活动人员");
+        assertEquals(persons.size(), ids.size(), "personIds 必须与 persons 等长");
+        assertEquals(persons.size(), facing.size(), "personFacing 必须与 persons 等长");
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        for (JsonNode id : ids) {
+            String v = id.asText();
+            assertTrue(v.startsWith("agent-"), "personId 应为稳定 agentId: " + v);
+            assertTrue(seen.add(v), "personId 不得重复: " + v);
+        }
+        for (JsonNode f : facing) {
+            int v = f.asInt();
+            assertTrue(v >= 0 && v <= 7, "facing 越界: " + v);
+        }
+    }
+
+    @Test
     @DisplayName("AC-M1-10: 在线画图端点优雅降级为只读（200 + ok:false，不 404）")
     void readOnlyEditorsDegrade() throws Exception {
         for (String p : new String[]{"/setBoundary", "/setFireSources", "/saveMap", "/uploadMapImage"}) {

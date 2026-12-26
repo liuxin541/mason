@@ -1024,6 +1024,7 @@ public final class SimHttpServer {
                 root.putArray("fire"); root.putArray("smoke"); root.putArray("obstacle");
                 root.putArray("inside"); root.putArray("fireSources"); root.putArray("exits");
                 root.putArray("floorSlabs"); root.putArray("persons");
+                root.putArray("personIds"); root.putArray("personFacing");
                 putEnvAlignment(root);
                 root.put("running", false).put("finalized", false);
                 return root;
@@ -1038,6 +1039,8 @@ public final class SimHttpServer {
             // 人员计数（含救援队，按非终态区分）
             int total = 0, escaped = 0, dead = 0, active = 0;
             List<int[]> persons = new ArrayList<int[]>();
+            ArrayNode persIds = mapper.createArrayNode();
+            ArrayNode persFacing = mapper.createArrayNode();
             try {
                 AgentOutput out = ctx.agentModule.collectOutput();
                 if (out != null && out.frames != null) {
@@ -1058,6 +1061,9 @@ public final class SimHttpServer {
                                 // 第 4 位是该 agent 的认知等级（-1 未知 / 0 已知出口 / 1 已知被指挥出口）
                                 persons.add(new int[]{f.cell[0], f.cell[1],
                                         ctx.agentModule.knowledgeLevel(f.agentId)});
+                                // V3-17：与 persons 等长的旁路数组，供第一视角小窗稳定跟随 + 朝向（不改变 persons 形状）
+                                persIds.add(f.agentId);
+                                persFacing.add(f.facing & 7);
                             }
                         }
                     }
@@ -1197,6 +1203,8 @@ public final class SimHttpServer {
             }
             root.set("persons", pers);
             root.set("personKnowledge", persKnow);
+            root.set("personIds", persIds);
+            root.set("personFacing", persFacing);
             // 认知覆盖率（活动人员中已知出口 / 已知指挥出口的人数），供面板读数
             ObjectNode know = root.putObject("knowledge");
             know.put("knownActive", knownActive);
