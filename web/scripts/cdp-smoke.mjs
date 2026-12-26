@@ -766,6 +766,31 @@ if (engine === 'noai') {
   push('three-camera-framed', th.info && th.info.cameraFramed === true, String(th.info && th.info.cameraFramed));
 }
 
+// V3-16：3D 视角预设（四档 + 平滑切换 + 可复位）
+const vp = JSON.parse(await ev(`(async () => {
+  const ids = ['iso', 'top', 'front', 'side'];
+  const btns = ids.map(id => { const b = document.getElementById('view-preset-' + id); return !!(b && b.textContent.trim()); });
+  const h = window.__mason3d ? window.__mason3d() : null;
+  if (!h || !h.camera || !h.controls) return JSON.stringify({ btns, ok: false, reason: 'no-handle' });
+  // 先点「全景」归位，后续断言不受此前交互留下的相机位置影响（noai 桩也能稳定复现）
+  document.getElementById('view-preset-iso').click();
+  await new Promise(r => setTimeout(r, 650));
+  const p0 = h.camera.position.clone();
+  document.getElementById('view-preset-top').click();
+  await new Promise(r => setTimeout(r, 650));
+  const pt = h.camera.position.clone();
+  const tt = h.controls.target.clone();
+  const topUp = pt.y > p0.y + 1;
+  const topOverTarget = Math.hypot(pt.x - tt.x, pt.z - tt.z) < Math.max(2, (pt.y - tt.y) * 0.25);
+  document.getElementById('view-preset-iso').click();
+  await new Promise(r => setTimeout(r, 650));
+  const p1 = h.camera.position.clone();
+  const back = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+  return JSON.stringify({ btns, topUp, topOverTarget, back: +back.toFixed(2), p0: p0.toArray().map(v => +v.toFixed(1)), pt: pt.toArray().map(v => +v.toFixed(1)) });
+})()`));
+push('view-presets-dom', vp.btns && vp.btns.length === 4 && vp.btns.every(Boolean), JSON.stringify(vp.btns));
+push('view-presets-switch', vp.ok !== false && vp.topUp === true && vp.topOverTarget === true && vp.back < 2.5, JSON.stringify(vp));
+
 // V3-4 性能埋点 + 隐藏页停轮询（三引擎同构）
 const perf = JSON.parse(await ev(`JSON.stringify(window.__perfDebug ? window.__perfDebug() : null)`));
 console.log('perf         :', JSON.stringify(perf && { marks: perf.marks, ttiMs: perf.ttiMs, frame: perf.frame, render: perf.render }));
