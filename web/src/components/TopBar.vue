@@ -17,11 +17,27 @@ interface SummaryFloor {
   exits: number
 }
 
+interface CoupledEstimate {
+  model: string
+  evacueesConsidered: number
+  stairMaxWaitSeconds: number
+  groundExitMaxWaitSeconds: number
+  estimatedBuildingEvacTime: number
+  independentMaxFinalTime: number
+  addedSeconds: number
+  stairDelaySeconds: number
+  stairCapacityPerSec: number
+  groundWalkSeconds: number
+  stairALastArrivalF1: number
+  stairBLastArrivalF1: number
+}
+
 interface SummaryResp {
   ok?: boolean
   error?: string
   building?: string
   floors?: SummaryFloor[]
+  coupled?: CoupledEstimate
   totals?: {
     floors: number
     agents: number
@@ -169,6 +185,21 @@ function onFloorChange(ev: Event): void {
         <div v-if="summaryData.totals" style="margin-top: 8px; color: #1a5fb4; font-weight: 600;">
           合计：{{ summaryData.totals.agents }} 人 · 撤离 {{ summaryData.totals.evacuated }} · 失能 {{ summaryData.totals.incapacitated }} · 全楼最长终点耗时
           {{ (summaryData.totals.maxFinalTime != null && summaryData.totals.maxFinalTime >= 0 ? summaryData.totals.maxFinalTime : summaryData.totals.maxEvacCompletionTime) >= 0 ? (summaryData.totals.maxFinalTime != null && summaryData.totals.maxFinalTime >= 0 ? summaryData.totals.maxFinalTime : summaryData.totals.maxEvacCompletionTime).toFixed(1) + ' s' : '—' }}
+        </div>
+        <div v-if="summaryData.coupled" style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cfd8e3;">
+          <div style="color: #1a5fb4; font-weight: 600; margin-bottom: 4px;">🪜 跨层联动估算（宏观楼梯 / 出口排队）</div>
+          <div>
+            估算全楼撤离完成：<b>{{ summaryData.coupled.estimatedBuildingEvacTime.toFixed(1) }} s</b>
+            （独立逐层最长 {{ summaryData.coupled.independentMaxFinalTime.toFixed(1) }} s，+{{ summaryData.coupled.addedSeconds.toFixed(1) }} s）
+          </div>
+          <div>
+            楼梯口最大排队 {{ summaryData.coupled.stairMaxWaitSeconds.toFixed(1) }} s；首层出口最大排队
+            {{ summaryData.coupled.groundExitMaxWaitSeconds.toFixed(1) }} s；纳入 {{ summaryData.coupled.evacueesConsidered }} 名撤离者
+          </div>
+          <div style="margin-top: 4px; color: #666; font-size: 12px;">
+            按楼梯下行延迟 {{ summaryData.coupled.stairDelaySeconds }} s/层、楼梯容量 {{ summaryData.coupled.stairCapacityPerSec }} 人/s、首层步行
+            {{ summaryData.coupled.groundWalkSeconds }} s 做流量排队估算；基于逐层微观到达时间线，不是四层人员同场微观仿真。
+          </div>
         </div>
         <div style="margin-top: 6px; color: #666; font-size: 12px;">
           说明：逐层独立推演汇总（非跨层同时耦合）；每层墙体/门/家具/出口/人员/火源由同一 GLB 生成。

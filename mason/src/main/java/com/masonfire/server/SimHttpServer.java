@@ -39,7 +39,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -2374,11 +2377,23 @@ public final class SimHttpServer {
                     int totInc = 0;
                     double maxEvacTime = -1.0;
                     double maxFinalTime = -1.0;
+                    // V3-11：收集每层撤离事件（到达各出口的时间线）与出口宽度，供跨层楼梯排队估算
+                    Map<Integer, Map<String, List<Double>>> floorEvac =
+                            new LinkedHashMap<Integer, Map<String, List<Double>>>();
+                    Map<Integer, Map<String, Double>> floorExitWidths =
+                            new LinkedHashMap<Integer, Map<String, Double>>();
                     for (int n = 1; n <= 4; n++) {
                         String name = n == 1 ? base : base + "-l" + n;
                         Path src = scenariosDir.resolve(name + ".json");
                         if (!Files.exists(src)) continue;
                         ScenarioConfig cfg = new ConfigLoader().load(src);
+                        Map<String, Double> wmap = new LinkedHashMap<String, Double>();
+                        if (cfg.exits != null) {
+                            for (ScenarioConfig.Exit e : cfg.exits) {
+                                wmap.put(e.exitId, e.width);
+                            }
+                        }
+                        floorExitWidths.put(n, wmap);
                         ObjectNode row = mapper.createObjectNode();
                         row.put("scenarioId", cfg.scenarioId);
                         row.put("storey", cfg.building != null && cfg.building.storey != null
@@ -2410,6 +2425,30 @@ public final class SimHttpServer {
                             row.put("evacuated", ev);
                             row.put("incapacitated", inc);
                             row.put("evacCompletionTime", evacTime);
+                            // 读取 events.jsonl 中 agent_evacuated 的 exitId + time（真实到达时间线）
+                            Map<String, List<Double>> evByExit = new LinkedHashMap<String, List<Double>>();
+                            Path evFile = ctx.runDir.resolve("events.jsonl");
+                            if (Files.exists(evFile)) {
+                                for (String line : Files.readAllLines(evFile, StandardCharsets.UTF_8)) {
+                                    if (line == null || line.trim().isEmpty()) continue;
+                                    try {
+                                        com.fasterxml.jackson.databind.JsonNode evt = mapper.readTree(line);
+                                        if ("agent_evacuated".equals(evt.path("eventType").asText())) {
+                                            String eid = evt.path("exitId").asText("");
+                                            double et = evt.path("time").asDouble();
+                                            List<Double> times = evByExit.get(eid);
+                                            if (times == null) {
+                                                times = new ArrayList<Double>();
+                                                evByExit.put(eid, times);
+                                            }
+                                            times.add(et);
+                                        }
+                                    } catch (Exception ignore) {
+                                        // 单行解析失败不影响汇总
+                                    }
+                                }
+                            }
+                            floorEvac.put(n, evByExit);
                             totAgents += cfg.agents.count;
                             totEvac += ev;
                             totInc += inc;
@@ -2428,6 +2467,10 @@ public final class SimHttpServer {
                         totals.put("incapacitated", totInc);
                         totals.put("maxEvacCompletionTime", maxEvacTime);
                         totals.put("maxFinalTime", maxFinalTime);
+                        ObjectNode coupled = computeCoupledEstimate(floorEvac, floorExitWidths, maxFinalTime);
+                        if (coupled != null) {
+                            resp.set("coupled", coupled);
+                        }
                     }
                 } catch (Exception e) {
                     resp.removeAll();
@@ -2436,6 +2479,127 @@ public final class SimHttpServer {
             }
             sendJson(ex, resp);
         }
+    }
+
+    /**
+     * V3-11：跨层楼梯/出口宏观耦合估算。
+     *
+     * <p>输入是逐层微观仿真得到的真实撤离时间线（events.jsonl 的 exitId + time）：
+     * 上层人员到达本层楼梯口后，按「每层下行延迟 {@code STAIR_DELAY_SEC} + 楼梯宽度×比流量容量」排队，
+     * 逐层向下传递（F4→F3→F2→F1），汇入首层两侧出口（左侧楼梯口→左侧出口、右侧→右侧出口，加步行时间），
+     * 与首层本地撤离者共用出口服务率，得到全楼撤离完成时间估算。
+     *
+     * <p><b>边界</b>：这是基于到达时间线的宏观流量/排队估算，不是四层人员同场、带个体避烟/拥堵交互的微观耦合。
+     */
+    private static final double STAIR_DELAY_SEC = 8.0;
+    private static final double GROUND_WALK_SEC = 8.0;
+    private static final double SPECIFIC_FLOW_DEFAULT = 1.3;
+
+    private ObjectNode computeCoupledEstimate(Map<Integer, Map<String, List<Double>>> ev,
+                                             Map<Integer, Map<String, Double>> widths,
+                                             double maxFinalTime) {
+        if (!ev.containsKey(1) || !ev.containsKey(2)) return null;
+        Map<String, Double> f1Widths = widths.get(1);
+        if (f1Widths == null || f1Widths.isEmpty()) return null;
+        double stairMaxWait = 0.0;
+        double lastA = 0.0;
+        double lastB = 0.0;
+        List<Double> stairAAtF1 = new ArrayList<Double>();
+        List<Double> stairBAtF1 = new ArrayList<Double>();
+        for (String stair : new String[]{"exit-stair-a", "exit-stair-b"}) {
+            List<Double> incoming = new ArrayList<Double>();
+            List<Double> result = new ArrayList<Double>();
+            // 从顶层往下逐层：本层楼梯口到达者 + 上层下行到达者，共用该层楼梯通行能力
+            for (int f = 4; f >= 2; f--) {
+                Map<String, Double> wm = widths.get(f);
+                Double w = wm == null ? null : wm.get(stair);
+                double sw = w != null && w > 0 ? w : 1.6;
+                List<Double> arrivals = new ArrayList<Double>(incoming);
+                Map<String, List<Double>> em = ev.get(f);
+                List<Double> locals = em == null ? null : em.get(stair);
+                if (locals != null) arrivals.addAll(locals);
+                if (arrivals.isEmpty()) {
+                    incoming = new ArrayList<Double>();
+                    result = incoming;
+                    continue;
+                }
+                Collections.sort(arrivals);
+                double cap = Math.max(0.1, sw * SPECIFIC_FLOW_DEFAULT);
+                double avail = 0.0;
+                List<Double> down = new ArrayList<Double>(arrivals.size());
+                for (double t : arrivals) {
+                    double start = Math.max(t, avail);
+                    stairMaxWait = Math.max(stairMaxWait, start - t);
+                    double depart = start + 1.0 / cap;
+                    avail = depart;
+                    down.add(depart + STAIR_DELAY_SEC);
+                }
+                incoming = down;
+                result = down;
+            }
+            if ("exit-stair-a".equals(stair)) {
+                stairAAtF1 = result;
+                if (!result.isEmpty()) lastA = result.get(result.size() - 1);
+            } else {
+                stairBAtF1 = result;
+                if (!result.isEmpty()) lastB = result.get(result.size() - 1);
+            }
+        }
+        // 首层出口：本地撤离时间线 + 上层到达后步行到最近侧出口（A→左侧出口，B→右侧出口）
+        Map<String, List<Double>> exitArrivals = new LinkedHashMap<String, List<Double>>();
+        for (String exitId : f1Widths.keySet()) exitArrivals.put(exitId, new ArrayList<Double>());
+        String fallbackExit = f1Widths.keySet().iterator().next();
+        Map<String, List<Double>> f1Ev = ev.get(1);
+        if (f1Ev != null) {
+            for (Map.Entry<String, List<Double>> en : f1Ev.entrySet()) {
+                List<Double> target = exitArrivals.get(en.getKey());
+                if (target == null) target = exitArrivals.get(fallbackExit);
+                target.addAll(en.getValue());
+            }
+        }
+        String targetA = f1Widths.containsKey("exit-left") ? "exit-left" : fallbackExit;
+        String targetB = f1Widths.containsKey("exit-right") ? "exit-right" : fallbackExit;
+        for (double t : stairAAtF1) exitArrivals.get(targetA).add(t + GROUND_WALK_SEC);
+        for (double t : stairBAtF1) exitArrivals.get(targetB).add(t + GROUND_WALK_SEC);
+        int evacCons = 0;
+        double exitMaxWait = 0.0;
+        double estimated = 0.0;
+        for (Map.Entry<String, List<Double>> en : exitArrivals.entrySet()) {
+            List<Double> arr = en.getValue();
+            if (arr.isEmpty()) continue;
+            Collections.sort(arr);
+            evacCons += arr.size();
+            double w = f1Widths.get(en.getKey()) == null ? 1.6 : f1Widths.get(en.getKey());
+            if (w <= 0) w = 1.6;
+            double cap = Math.max(0.1, w * SPECIFIC_FLOW_DEFAULT);
+            double avail = 0.0;
+            for (double t : arr) {
+                double start = Math.max(t, avail);
+                exitMaxWait = Math.max(exitMaxWait, start - t);
+                double depart = start + 1.0 / cap;
+                avail = depart;
+            }
+            if (avail > estimated) estimated = avail;
+        }
+        ObjectNode c = mapper.createObjectNode();
+        c.put("model", "macro-stair-exit-queue-v1");
+        c.put("stairDelaySeconds", STAIR_DELAY_SEC);
+        c.put("stairCapacityPerSec", round2(1.6 * SPECIFIC_FLOW_DEFAULT));
+        c.put("groundWalkSeconds", GROUND_WALK_SEC);
+        c.put("evacueesConsidered", evacCons);
+        c.put("stairMaxWaitSeconds", round2(stairMaxWait));
+        c.put("groundExitMaxWaitSeconds", round2(exitMaxWait));
+        c.put("stairALastArrivalF1", round2(lastA));
+        c.put("stairBLastArrivalF1", round2(lastB));
+        c.put("estimatedBuildingEvacTime", round2(estimated));
+        c.put("independentMaxFinalTime", round2(maxFinalTime));
+        c.put("addedSeconds", round2(estimated - maxFinalTime));
+        c.put("note", "基于逐层微观仿真的到达时间线，按楼梯下行延迟+容量排队与首层出口容量宏观耦合估算；非四层人员同场微观仿真");
+        return c;
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
     }
 
     private int countPlanWalls(com.masonfire.bim.BlenderPlan plan) {

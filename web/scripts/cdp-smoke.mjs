@@ -614,8 +614,9 @@ push('engine-modal-hidden-initially', sh.engineModal && sh.modalDisplay === 'non
         JSON.stringify(tm.floorBack));
       push('top-model-building-summary', tm.ok && tm.summary && Array.isArray(tm.summary.rows) && tm.summary.rows.length === 4 &&
         tm.summary.rows.join('|').indexOf('L1') >= 0 && tm.summary.rows.join('|').indexOf('L4') >= 0 &&
-        tm.summary.text.indexOf('112') >= 0,
-        JSON.stringify(tm.summary ? { rows: tm.summary.rows, text: tm.summary.text.slice(0, 240) } : null));
+        tm.summary.text.indexOf('112') >= 0 && tm.summary.text.indexOf('跨层联动估算') >= 0 &&
+        tm.summary.text.indexOf('估算全楼撤离完成') >= 0,
+        JSON.stringify(tm.summary ? { rows: tm.summary.rows, text: tm.summary.text.slice(0, 320) } : null));
     } else {
       // 旧引擎没有 /scenarios 与 /loadScenario：顶栏选教学楼只换渲染器，网格保持原样（明确降级）
       push('top-model-legacy-render-only', tm.ok && tm.envT && tm.envT.source !== 'blender-plan', JSON.stringify(tm.envT));
