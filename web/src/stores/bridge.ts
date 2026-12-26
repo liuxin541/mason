@@ -2,7 +2,7 @@
  * 渲染层桥（V3-2）：组件/store 不直接 import three 场景类，统一经此单例调用当前挂载的 RenderStage。
  * 这样 TopBar（模型下拉）、ControlBar（重置/3D 适配）、engine store（切引擎钩子）、App（/state、/smokeVolume）解耦。
  */
-import type { ModelMode, RenderStage, StageCamInfo, ViewPreset } from '@/render3d/stage'
+import type { ModelMode, RenderStage, StageCamInfo } from '@/render3d/stage'
 import type { SmokeVolumeData } from '@/render3d/types'
 
 let stage: RenderStage | null = null
@@ -21,11 +21,6 @@ export function stageSetModelMode(mode: ModelMode): void {
 
 export function stageFrameScene(): void {
   stage?.frameScene()
-}
-
-/** V3-16：视角预设（iso 全景 / top 俯视 / front 正面 / side 侧面） */
-export function stageSetViewPreset(preset: ViewPreset): void {
-  stage?.setViewPreset(preset)
 }
 
 export function stageResetScene(): void {

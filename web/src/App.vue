@@ -23,7 +23,7 @@ import { getLastState, onState, pollStateOnce } from '@/stores/sim'
 import { pollAnalystOnce, pollCommanderOnce, pollGeneratorOnce, pollBuildingReviewOnce, pollDebriefOnce } from '@/stores/llm'
 import { registerTask, startScheduler, stopScheduler } from '@/stores/scheduler'
 import { engRestore, setEngineSwitchHook } from '@/stores/engine'
-import { setActiveStage, stageApplySmokeVolume, stageSetViewPreset } from '@/stores/bridge'
+import { setActiveStage, stageApplySmokeVolume } from '@/stores/bridge'
 import { applyInitialModelMode } from '@/stores/model'
 import { doseSample } from '@/stores/dose'
 import { psDeepLink, refreshGuidance, refreshModuleInfo } from '@/stores/intervention'
@@ -128,12 +128,6 @@ onBeforeUnmount(() => {
           加载3D引擎中...
         </div>
         <div id="walk-hint">按 <span class="key">V</span> 进入飞行模式</div>
-        <div id="view-presets" class="view-presets" role="group" aria-label="视角预设">
-          <button id="view-preset-iso" type="button" title="默认 3/4 全景（双击画布也可复位）" @click="stageSetViewPreset('iso')">全景</button>
-          <button id="view-preset-top" type="button" title="俯视（教学楼可再按 C 剖切看室内布局）" @click="stageSetViewPreset('top')">俯视</button>
-          <button id="view-preset-front" type="button" title="正面（看立面与出口）" @click="stageSetViewPreset('front')">正面</button>
-          <button id="view-preset-side" type="button" title="侧面" @click="stageSetViewPreset('side')">侧面</button>
-        </div>
         <div id="crosshair"></div>
       </div>
       <RightPanel />

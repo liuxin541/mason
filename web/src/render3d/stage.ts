@@ -20,9 +20,6 @@ import { T_AMB, type EnvContract, type EnvSolid, type FireSource, type RenderSta
 
 export type ModelMode = 'simple' | 'building'
 
-/** V3-16：常用观察视角（iso=默认 3/4 全景；后续三档只改方向不改中心） */
-export type ViewPreset = 'iso' | 'top' | 'front' | 'side'
-
 const ENV_RENDERER_KEY = 'mason.envRenderer'
 
 export interface StageInfo {
@@ -62,8 +59,6 @@ export interface RenderStage {
   applySmokeVolume(data: SmokeVolumeData): void
   setModelMode(mode: ModelMode): void
   frameScene(d?: RenderState | null): void
-  /** V3-16：快速切换观察视角（iso 全景 / top 俯视 / front 正面 / side 侧面） */
-  setViewPreset(preset: ViewPreset): void
   resetScene(): void
   onEngineSwitch(): void
   /** V3-8：场景切换后重新拉 /environment，并按新网格与模型地址重绘楼体 */
@@ -125,17 +120,6 @@ class RenderStageImpl implements RenderStage {
   private lastWallGridKey: string | null = null
   private cameraFramed = false
   private personCount = 0
-  /** V3-16：最近一次取景的楼体包围盒 / 基准距离，供视角预设与复位复用 */
-  private homeView: { center: T_Vector3; radius: number; dist: number; box: T_Box3 } | null = null
-  /** V3-16：视角预设的平滑过渡（用户一操作轨道控制即取消） */
-  private viewTween: {
-    fromPos: T_Vector3
-    fromTarget: T_Vector3
-    toPos: T_Vector3
-    toTarget: T_Vector3
-    start: number
-    dur: number
-  } | null = null
 
   // 环境契约（environment-v1）
   private ENV: EnvContract | null = null
@@ -202,24 +186,9 @@ class RenderStageImpl implements RenderStage {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
-    this.controls.dampingFactor = 0.08
-    this.controls.screenSpacePanning = true
-    this.controls.rotateSpeed = 0.75
-    this.controls.zoomSpeed = 0.9
-    this.controls.panSpeed = 0.8
-    // V3-16：限制俯仰，避免转到地面以下/正上方翻面；距离上下限在 frameScene 里按楼体半径设置
-    this.controls.minPolarAngle = 0.04
-    this.controls.maxPolarAngle = Math.PI / 2 - 0.06
+    this.controls.dampingFactor = 0.05
     this.controls.target.set(19, 8, 8)
     this.controls.update()
-    // 用户开始拖拽/缩放时立即让出控制权，避免预设过渡与手操打架
-    this.controls.addEventListener('start', () => {
-      this.viewTween = null
-    })
-    // 双击画布回到默认 3/4 全景（漫游模式除外）
-    this.renderer.domElement.addEventListener('dblclick', () => {
-      if (!this.walkMode) this.setViewPreset('iso')
-    })
 
     // ★ PointerLockControls（飞行模式），共用同一个 camera
     this.pointerLockControls = new PointerLockControls(this.camera, this.renderer.domElement)
@@ -264,152 +233,49 @@ class RenderStageImpl implements RenderStage {
   // ------------------------------------------------------------ 尺寸与取景
   private resize(): void {
     const c = this.container || (this.canvas.parentElement as HTMLElement | null)
-    // V3-16：画布铺满左栏（扣掉 .canvas-container 12px padding），不再固定 1000:700 留黑边
-    const maxW = Math.max(100, (c ? c.clientWidth : 1000) - 24)
-    const maxH = Math.max(100, (c ? c.clientHeight : 700) - 24)
-    this.canvas.style.width = maxW + 'px'
-    this.canvas.style.height = maxH + 'px'
-    this.renderer.setSize(maxW, maxH)
-    this.camera.aspect = maxW / maxH
-    this.camera.updateProjectionMatrix()
-  }
-
-  /**
-   * V3-16：取景包围盒。glb 常自带整块场地/地坪（又薄又大），若把地坪算进去会把楼挤得很小；
-   * 这里按"名称排除 + 超薄且覆盖大部分场地"两条规则剔除地面，只框楼体本身。
-   */
-  private computeSceneBox(data: RenderState | null): { box: T_Box3; useModel: boolean; skipped: number } {
-    const box = new T_Box3()
-    if (this.buildingGroup) {
-      const full = new T_Box3().setFromObject(this.buildingGroup)
-      if (!full.isEmpty()) {
-        const fullSize = full.getSize(new T_Vector3())
-        const fullDiag = Math.hypot(fullSize.x, fullSize.z)
-        const union = new T_Box3()
-        const tmp = new T_Box3()
-        const size = new T_Vector3()
-        let skipped = 0
-        this.buildingGroup.updateWorldMatrix(true, true)
-        this.buildingGroup.traverse((obj) => {
-          const mesh = obj as T_Mesh
-          if (!mesh.isMesh) return
-          const n = (mesh.name || '').toLowerCase()
-          if (/(ground|site|terrain|land|outdoor|地坪|地面|场地)/.test(n)) {
-            skipped++
-            return
-          }
-          tmp.setFromObject(mesh)
-          if (tmp.isEmpty()) return
-          tmp.getSize(size)
-          const flat = size.y < Math.max(0.25, fullSize.y * 0.02)
-          const wide = fullDiag > 0 && Math.hypot(size.x, size.z) > fullDiag * 0.72
-          if (flat && wide) {
-            skipped++
-            return
-          }
-          union.union(tmp)
-        })
-        if (!union.isEmpty()) return { box: union, useModel: true, skipped }
-        return { box: full, useModel: true, skipped: 0 }
-      }
-    }
-    const gw = data && data.width ? data.width : 1
-    const gh = data && data.height ? data.height : 1
-    const gd = data && data.depth ? data.depth : 1
-    box.set(new T_Vector3(0, 0, 0), new T_Vector3(gw * this.dx, gd * this.dz, gh * this.dx))
-    return { box, useModel: false, skipped: 0 }
-  }
-
-  /** 按包围盒各轴半长投影到相机横/纵轴反算相机距离，留 6% 边距（兼顾纵横比/不同视角） */
-  private computeFraming(box: T_Box3, dir: T_Vector3): { center: T_Vector3; radius: number; dist: number } {
-    const center = box.getCenter(new T_Vector3())
-    const size = box.getSize(new T_Vector3())
-    const radius = Math.max(1, size.length() / 2)
-    const d = dir.clone().normalize()
-    const hx = size.x / 2
-    const hy = size.y / 2
-    const hz = size.z / 2
-    const right = new T_Vector3().crossVectors(new T_Vector3(0, 1, 0), d)
-    if (right.lengthSq() < 1e-6) right.set(1, 0, 0)
-    right.normalize()
-    const camUp = new T_Vector3().crossVectors(right, d.clone().negate()).normalize()
-    const halfW = Math.abs(right.x) * hx + Math.abs(right.y) * hy + Math.abs(right.z) * hz
-    const halfH = Math.abs(camUp.x) * hx + Math.abs(camUp.y) * hy + Math.abs(camUp.z) * hz
-    const depthHalf = Math.abs(d.x) * hx + Math.abs(d.y) * hy + Math.abs(d.z) * hz
-    const fovV = ((this.camera.fov || 45) * Math.PI) / 180
-    const fovH = 2 * Math.atan(Math.tan(fovV / 2) * Math.max(0.2, this.camera.aspect))
-    const distV = depthHalf + halfH / Math.tan(fovV / 2)
-    const distH = depthHalf + halfW / Math.tan(fovH / 2)
-    const dist = Math.max(radius * 1.25, Math.max(distV, distH) * 1.06)
-    return { center, radius, dist }
-  }
-
-  /** 距离上下限随楼体尺度缩放，避免滚轮把镜头推进墙里或缩到看不见 */
-  private applyCameraLimits(radius: number): void {
-    this.camera.near = Math.max(0.05, radius / 400)
-    this.camera.far = Math.max(200, radius * 40)
-    this.controls.minDistance = Math.max(1.5, radius * 0.18)
-    this.controls.maxDistance = Math.max(80, radius * 6)
+    const maxW = Math.max(100, (c ? c.clientWidth : 1000) - 20)
+    const maxH = Math.max(100, (c ? c.clientHeight : 700) - 20)
+    const ratio = 1000 / 700
+    const w = Math.min(maxW, maxH * ratio)
+    const h = w / ratio
+    this.canvas.style.width = w + 'px'
+    this.canvas.style.height = h + 'px'
+    this.renderer.setSize(w, h)
+    this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
   }
 
   frameScene = (d?: RenderState | null): void => {
     const data = d || this.currentData
-    const { box, useModel, skipped } = this.computeSceneBox(data)
-    // V3-16：默认 3/4 视角略降俯角（原 43° 太俯、像看屋顶）；现在约 28°，同时看得到立面与内部
-    const dir = new T_Vector3(0.62, 0.46, 0.64).normalize()
-    const { center, radius, dist } = this.computeFraming(box, dir)
-    this.homeView = { center: center.clone(), radius, dist, box: box.clone() }
-    this.viewTween = null
+    const box = new T_Box3()
+    let useModel = false
+    if (this.buildingGroup) {
+      box.setFromObject(this.buildingGroup)
+      useModel = !box.isEmpty()
+    }
+    if (!useModel) {
+      const gw = data && data.width ? data.width : 1
+      const gh = data && data.height ? data.height : 1
+      const gd = data && data.depth ? data.depth : 1
+      box.set(new T_Vector3(0, 0, 0), new T_Vector3(gw * this.dx, gd * this.dz, gh * this.dx))
+    }
+    const center = box.getCenter(new T_Vector3())
+    const radius = Math.max(1, box.getSize(new T_Vector3()).length() / 2)
+    const fov = ((this.camera.fov || 55) * Math.PI) / 180
+    // 距离要"够远能看全楼、又不能太远"：按 fov 反算后再夹一层上限
+    const dist = Math.min((radius / Math.sin(fov / 2)) * 1.1, radius * 1.7)
+    const dir = new T_Vector3(0.62, 0.68, 0.62).normalize()
     this.controls.target.copy(center)
     this.camera.position.copy(center).addScaledVector(dir, dist)
-    this.applyCameraLimits(radius)
+    this.camera.near = Math.max(0.05, radius / 400)
+    this.camera.far = Math.max(200, radius * 30)
+    this.camera.updateProjectionMatrix()
     this.controls.update()
     this.cameraFramed = true
     addLog(
-      `🖼️ 3D 取景：${useModel ? '按楼体包围盒' : '按仿真网格'}${skipped ? `（已排除 ${skipped} 块地面/场地）` : ''}（半径 ${radius.toFixed(1)} m，距离 ${dist.toFixed(1)} m）`,
+      `🖼️ 3D 取景：${useModel ? '按 BIM 模型包围盒' : '按仿真网格'}（半径 ${radius.toFixed(1)} m，距离 ${dist.toFixed(1)} m）`,
       'info'
     )
-  }
-
-  /** V3-16：预设视角平滑切换（400ms ease-out）；没有楼体时先取景再切 */
-  setViewPreset(preset: ViewPreset): void {
-    if (this.walkMode) return
-    if (!this.homeView) this.frameScene(this.currentData)
-    const home = this.homeView
-    if (!home) return
-    const dirs: Record<ViewPreset, [number, number, number]> = {
-      iso: [0.62, 0.46, 0.64],
-      // 俯视带一点点 z 偏移，避免 lookAt 正下方时相机 up 退化
-      top: [0, 1, 0.035],
-      front: [0, 0.24, 1],
-      side: [1, 0.24, 0.08]
-    }
-    const dir = new T_Vector3(...dirs[preset]).normalize()
-    const { dist } = this.computeFraming(home.box, dir)
-    const toPos = home.center.clone().addScaledVector(dir, dist)
-    const toTarget = home.center.clone()
-    this.viewTween = {
-      fromPos: this.camera.position.clone(),
-      fromTarget: this.controls.target.clone(),
-      toPos,
-      toTarget,
-      start: performance.now(),
-      dur: 400
-    }
-    addLog(`🎥 切换视角：${preset === 'iso' ? '全景' : preset === 'top' ? '俯视' : preset === 'front' ? '正面' : '侧面'}`, 'info')
-  }
-
-  /** V3-16：在帧循环里推进视角平滑过渡 */
-  private applyViewTween(): void {
-    if (!this.viewTween) return
-    const tw = this.viewTween
-    const t = Math.min(1, (performance.now() - tw.start) / tw.dur)
-    const e = 1 - Math.pow(1 - t, 3)
-    this.camera.position.lerpVectors(tw.fromPos, tw.toPos, e)
-    this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, e)
-    if (t >= 1) this.viewTween = null
-    this.controls.update()
   }
 
   // ------------------------------------------------------------ 模型模式
@@ -1256,7 +1122,6 @@ class RenderStageImpl implements RenderStage {
   }
 
   private enterWalkMode(): void {
-    this.viewTween = null
     const ctl = this.pointerLockControls
     // 从 OrbitControls 当前相机位置作为飞行起点
     ctl.getObject().position.copy(this.camera.position)
@@ -1427,11 +1292,8 @@ class RenderStageImpl implements RenderStage {
       }
     }
 
-    // OrbitControls 仅在非漫游模式时更新；V3-16：先推进视角预设过渡
-    if (!this.walkMode) {
-      this.applyViewTween()
-      this.controls.update()
-    }
+    // OrbitControls 仅在非漫游模式时更新
+    if (!this.walkMode) this.controls.update()
 
     // ★ 动态背景色: 简单房间白色, BIM深色
     const targetBg = this.modelMode === 'simple' ? 0xffffff : 0x111122
@@ -1464,7 +1326,6 @@ class RenderStageImpl implements RenderStage {
       this.pointerLockControls.getObject().position.set(targetX, targetY, targetZ)
       addLog(`🎯 飞行至 (${targetX.toFixed(1)}, ${targetY.toFixed(1)}, ${targetZ.toFixed(1)})`, 'info')
     } else {
-      this.viewTween = null
       this.controls.target.set(targetX, floorZ * this.dx, targetZ)
       this.camera.position.set(targetX + 15, floorZ * this.dx + 15, targetZ + 15)
       this.controls.update()
@@ -1504,7 +1365,6 @@ class RenderStageImpl implements RenderStage {
       controls: this.controls,
       buildingGroup: this.buildingGroup,
       frameScene: this.frameScene,
-      setViewPreset: (p: ViewPreset): void => this.setViewPreset(p),
       setEnvRenderer: (id: string): void => this.setEnvRenderer(id),
       getEnvRenderer: (): string => this.getEnvRenderer()
     }
